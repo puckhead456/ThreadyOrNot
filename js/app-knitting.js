@@ -1665,14 +1665,28 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
     // the store keeps the first option as chosen until she picks: ask until she has said which
     var cdA = p.craftData && typeof p.craftData === 'object' ? p.craftData : {};
     var said = cdA.altSaid && cdA.altSaid[prt.id];
-    if (!said) {
+    // round 8: where she reaches the flap (a row whose words are one of the options'), the choice
+    // is said again: asked if she has not answered, else "✓ … · change" on the flap's first rows
+    var inOption = function (row) {
+      var l = row >= 1 ? safe(function () { return Store.lineForRow(prt, row); }, null) : null;
+      var key = String(l && l.text || '').replace(/\s+/g, ' ').trim().slice(0, 28).toLowerCase();
+      if (key.length < 12) return false;
+      return alt.options.some(function (o) { return String(o.text || '').replace(/\s+/g, ' ').toLowerCase().indexOf(key) >= 0; });
+    };
+    // the flap's first rows: this row is one of the options' and the row 4 back is not
+    var atAlt = inOption(W) && !inOption(W - 4);
+    // asked at the start of the part and again where she reaches the options' rows; not on every row between
+    if (!said && (W <= 3 || atAlt || inOption(W))) {
       var card = mine(mk('div', 'knit-calc knit-alt'));
       card.setAttribute('role', 'group');
-      card.appendChild(mk('div', 'knit-alt-q', String(alt.question || 'Which one will you work?')));
-      card.appendChild(mk('div', 'knit-alt-why', 'The pattern gives a choice here; work one of them, not both.'));
+      // a question she can answer: the engine's words are often a statement ("The pattern gives two ways: …")
+      var qA = String(alt.question || '').trim();
+      card.appendChild(mk('div', 'knit-alt-q', /\?$/.test(qA) ? qA : 'Which one will you knit?'));
+      card.appendChild(mk('div', 'knit-alt-why', (qA && !/\?$/.test(qA) ? qA.replace(/\.?$/, '. ') : '') + 'Work one of them, not both; you can change it later.' +
+        (chosen !== null ? ' Until you pick, the rows shown are for ' + String(alt.options[chosen].label || 'the first option').toLowerCase() + '.' : '')));
       var row = mk('div', 'knit-stretch-btns');
       alt.options.forEach(function (o, i) {
-        var b = btn('btn ' + (i === (chosen === null ? 0 : chosen) ? 'primary' : '') + ' knit-alt-pick', String(o.label || ('Option ' + (i + 1))), 'Work ' + (o.label || 'option ' + (i + 1)));
+        var b = btn('btn knit-alt-pick', String(o.label || ('Option ' + (i + 1))), 'Work ' + (o.label || 'option ' + (i + 1)));
         b.addEventListener('click', function (e) { e.stopPropagation(); chooseAlt(p.id, prt.id, i, o.label); });
         row.appendChild(b);
       });
@@ -1680,7 +1694,7 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
       host.extra.appendChild(card);
       return;
     }
-    if (W > 3) return;
+    if (W > 3 && !atAlt) return;
     var chip = mine(btn('knit-chip knit-alt-chip', '✓ ' + String(alt.options[chosen].label || 'Option ' + (chosen + 1)) + ' · change',
       'You chose ' + (alt.options[chosen].label || 'option ' + (chosen + 1)) + '. Change it'));
     chip.addEventListener('click', function (e) { e.stopPropagation(); openAltSheet(p.id, prt.id); });
@@ -2558,6 +2572,15 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
     }
     var notes = [];
     if (mi.moved) notes.push('moved with this row’s increases');
+    // round 8 (W16, knit-engine §16e): the row places more markers than the app read: no gap
+    // counts are shown (never "1 | 113"), and the strip says why instead of looking merely bare
+    if (mi.incomplete) {
+      var segsI = strip.querySelector('.knit-segments');
+      if (segsI) segsI.hidden = true;
+      var inc = mine(mk('div', 'knit-marker-incomplete', 'This row places more markers than the app could read, so the stitches between them are not counted here: follow the row’s words.'));
+      inc.setAttribute('role', 'note');
+      strip.appendChild(inc);
+    }
     if (mi.source === 'carried' && mi.from) notes.push('carried on from ' + mi.from);
     if (notes.length) {
       var n = mine(mk('div', 'knit-marker-moved', notes.join(' · ')));

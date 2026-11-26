@@ -367,3 +367,12 @@ Suites at the end (11-26, together): crafts **417 / 0**, sw 59, checksheet 64, s
 39, templates 159, sewing-app 292, xstitch-app 360: 0 failed. workmode 273 / 1 ("a repeat to a length
 says repeat 3 alone", counter-ux's readout) and knit-ui 225 / 1 ("Which heel flap?", knit-ux's new
 heel-flap choice) were mid-edit by their owners; none of my files are on those paths.
+
+## Round 8 fix (11-26): an Undo toast never outlives its step
+Owner's re-walk (knit-ux): after the heel-flap choice was changed and undone from the bottom bar, the
+toast "Working Linen stitch heel · Undo" stayed up. Now every toast whose action is "Undo" (any craft,
+`ctx.toast` or `ctx.undoToast`) remembers the step it was made for (`Store.undoLabel()`); a newer Undo
+toast replaces it at once, and on every render (bottom-bar Undo, keyboard, a newer change) any Undo toast
+whose step is no longer the latest undoable one closes. crafts.test 420 / 0 (3 new: shown, gone after the
+bottom-bar Undo, replaced by a second change); workmode 277, knit-ui 234, sewing-app 292, xstitch-app
+367, all 0 failed. `js/checksheet.js` not touched.

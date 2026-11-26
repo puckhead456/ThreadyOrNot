@@ -389,3 +389,4 @@
 @media (max-height: 860px) {
   .project-body > .knit-extra:has(> .knit-unread) { order: 0; }
 }
+.knit-marker-incomplete { font-size: calc(14px * var(--text-scale, 1)); color: var(--text); margin-top: 4px; max-width: 36em; text-align: center; }

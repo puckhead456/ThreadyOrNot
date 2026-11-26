@@ -478,3 +478,29 @@ The knitter tester's 17 wrong things, as seen on screen now:
 | W15 | needle changes after the row | **fixed**: "When this is done: Change to larger needles …" / "First: …" |
 | W16 | lace border marker bar 1 \| 113 | **not re-walked**; the engine lists the marker bar across parts as not done |
 | W17 | Bernat Neckband "No count printed" | **now not sure → right number, wrong words**: 72 (≈, worked out), still labelled "No count printed" though the pattern prints 68 (72-…) |
+
+## Round 8 (2026-11-26): the four fixes closed by tests, walked on screen through the New project sheet
+| fixture | the screen now | the pattern | verdict |
+|---|---|---|---|
+| W12 Flying Trapeze 8" (sock book) | at row 65 (the flap's first row): "Which one will you knit? The pattern gives two ways: either linen st or traditional heel st. Work one of them, not both; you can change it later. Until you pick, the rows shown are for linen stitch heel." · [Linen stitch heel] [Traditional heel stitch]; Traditional → row 65 "Row 1: (RS) *Sl 1, k1; rep from * across.", "✓ Traditional heel stitch · change"; change → Linen "Sl 1, *k1, sl 1 with yarn in front (wyf) …"; Undo → Traditional again | either linen st or traditional heel st | right |
+| W8 Bernat M, Part 1 check | "Row 2 · 38", "Row 4 · 46", "Row 6 · 54" (≈); counter row 4 "stitch 0 of ≈ 46" | purl rows 38 / 46 / 54 | right (rows listed 1, 2, 4, 6, 3, 5, 7, 8: out of order) |
+| W17 Bernat Neckband | check "✓ Round 1 · printed 72 · read 72"; counter "Repeat 1 of 36 · stitch 0 of 2", no "No count printed" | 68 (72-…) sts | right |
+| W16 Japanese lace Border row 1 | marker strip "● m1 · 1 → m1" and "This row places more markers than the app could read, so the stitches between them are not counted here: follow the row’s words." | Sl1, pm, … pm, k1 (1 \| 112 \| 1) | right (honest, said) |
+
+Changed (my files, each asserted in knit-ui.test): the choice is asked at the part's start and again
+where the options' rows begin, not on every round between (it stays in ⋯ → Working); the engine's
+statement becomes a question ("Which one will you knit?") with its words underneath and which
+option is shown until she picks; both buttons equal (neither looks recommended). A marker row whose
+markers were not all read (`markerInfo.incomplete`) hides any gap counts and says why.
+
+Pictures (headless, read): r8-w12-ask-375.png, r8-w12-chosen-320.png, r8-w8-check-375.png,
+r8-w8-counter-320.png, r8-w17-check-320.png, r8-w17-counter-375.png, r8-w16-375.png,
+r8-w16-320.png (in my temp folder, scratchpad/knitux/png).
+
+Seen on the way, not mine:
+- js/app.js / the toast (shell-ux): after Undo of a change, the earlier toast "Working Linen stitch
+  heel · Undo" stays up while the screen shows Traditional (r8-w12-chosen-320.png). When an Undo runs,
+  close every toast whose step no longer exists (or the one it came from).
+- engine / counter: row 65 (the flap) still carries the leg's note "Work Rnds 1-44 of chart once."
+  under its line.
+- js/checksheet.js: the per-row split lists rows 2, 4, 6 before 3, 5, 7: sort the check's rows by row number.

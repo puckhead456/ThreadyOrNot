@@ -134,9 +134,16 @@
     var total = Number(r.rows) || 0;
     var dis = Array.isArray(r.disagree) ? r.disagree : [];
     var rows = [];
+    // Rows split out of a run ("2nd and alt rows" → 2, 4, 6) wait here so the lines printed
+    // between them (rows 3, 5) land in row order: 1, 2, 3, 4, 5, 6, not 1, 2, 4, 6, 3, 5.
+    var held = [], heldLo = 0, heldHi = 0;
+    var flushHeld = function (before) {
+      while (held.length && (before === null || held[0].row < before)) rows.push(held.shift().entry);
+    };
     if (Array.isArray(opts.lines) && opts.lines.length) {
       opts.lines.forEach(function (l) {
         if (!l || l.kind !== 'row' || !(l.row >= 1)) return;
+        if (held.length) flushHeld(l.row > heldLo && l.row < heldHi ? l.row : null);
         var end = l.rowEnd === null || l.rowEnd === undefined ? l.row : l.rowEnd;
         // wave L round 5 (crochet-engine ask): each line says Row or Round from its own workedIn
         var LW = l.workedIn === 'rounds' ? 'Round' : l.workedIn === 'rows' ? 'Row' : Word;
@@ -148,13 +155,16 @@
         if (per && per.every(function (c) { return typeof c === 'number'; }) && per.some(function (c) { return c !== per[0]; })) {
           var explicit = l.countSource === 'explicit';
           l.rowList.forEach(function (rw, k) {
-            rows.push({
+            held.push({ row: rw, entry: {
               label: LW + ' ' + rw, printed: explicit ? per[k] : null, read: per[k],
               verdict: explicit ? 'exact' : 'computed',
               why: explicit ? '' : 'No count printed; worked out from the instructions (≈).',
               page: typeof l.page === 'number' ? l.page : null
-            });
+            } });
           });
+          held.sort(function (a, b) { return a.row - b.row; });
+          heldLo = held[0].row;
+          heldHi = held[held.length - 1].row;
           return;
         }
         var v, why = '', printed = null, read = null;
@@ -181,6 +191,7 @@
         }
         rows.push({ label: label, printed: printed, read: read, verdict: v, why: why, page: typeof l.page === 'number' ? l.page : null });
       });
+      flushHeld(null);
     } else {
       dis.forEach(function (d) {
         var end = d.rowEnd === null || d.rowEnd === undefined ? d.row : d.rowEnd;

@@ -102,6 +102,18 @@ var C = window.CheckSheet;
   eq(c3b.rows.map(function (r) { return r.label + ':' + r.read + ':' + r.verdict; }),
     ['Row 2:38:computed', 'Row 4:46:computed', 'Row 6:54:computed', 'Row 7–9:20:computed'],
     'a run of rows with different counts gives each row its own count; a run with one count stays one line');
+  // the rows printed between a split run's rows land in row order (the Bernat raglan: 1, 2, 3 ... 8)
+  var c3c = C.fromCountReport({ rows: 8, printed: 4, computed: 4, missing: 0, unresolved: 0, disagree: [] }, { word: 'Row', lines: [
+    { kind: 'row', row: 1, rowEnd: 1, countSource: 'computed', count: 38 },
+    { kind: 'row', row: 2, rowEnd: 6, countSource: 'computed', count: 54, rowList: [2, 4, 6], counts: [38, null, 46, null, 54], countsFrom: 2 },
+    { kind: 'row', row: 3, rowEnd: 3, countSource: 'explicit', count: 46 },
+    { kind: 'row', row: 5, rowEnd: 5, countSource: 'explicit', count: 54 },
+    { kind: 'row', row: 7, rowEnd: 7, countSource: 'explicit', count: 62 },
+    { kind: 'row', row: 8, rowEnd: 8, countSource: 'explicit', count: 80 }
+  ] });
+  eq(c3c.rows.map(function (r) { return r.label + ':' + r.read; }),
+    ['Row 1:38', 'Row 2:38', 'Row 3:46', 'Row 4:46', 'Row 5:54', 'Row 6:54', 'Row 7:62', 'Row 8:80'],
+    'split rows and the rows printed between them come out in row order');
 
   group('fromXStitch: the wave J contract §3');
   var xs = { hasCounts: true, verdict: 'off', summary: '4 of 6 colours match; DMC 310 reads 1,812 of 1,839.',

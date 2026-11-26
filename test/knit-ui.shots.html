@@ -280,6 +280,8 @@ async function walk(w) {
       var dls = d.querySelectorAll('dialog.sheet[open]'), top = dls[dls.length - 1];
       if (top && top !== sheet) {
         say('CHECK ' + (ci + 1) + ': ' + tx(top).slice(0, 900));
+        // &checkShot=N: leave check N open in the frame (for a picture) and stop here
+        if (qs.checkShot && Number(qs.checkShot) === ci + 1) { f.style.left = '0px'; f.style.position = 'fixed'; walkOut.style.display = 'none'; return 1; }
         var closeB = Array.prototype.filter.call(top.querySelectorAll('button'), function (b) { return /^(Close|Done|OK|×|✕)$/.test(tx(b)) || /close/i.test(b.getAttribute('aria-label') || ''); })[0];
         if (closeB) closeB.click(); else if (top.close) top.close();
         await sleep(250);
@@ -364,7 +366,29 @@ async function walk(w) {
       total++;
       // &alt=1: answer "Which …?" with the second option, show it, then Undo from the toast (as a maker would)
       var altPick = qs.alt ? d.querySelectorAll('#screen-project .knit-extra:not(.work-hint) .knit-alt-pick') : [];
-      if (altPick.length >= 2 && !walk.altDone) {
+      // &alt=flap: say nothing until the row is the flap's own ("Sl 1 …"), then pick, change, Undo
+      if (qs.alt === 'flap' && altPick.length >= 2 && !walk.altDone && /\bSl 1\b/.test(tx(d.getElementById('pattern-line-text')))) {
+        walk.altDone = true;
+        say('  AT THE FLAP, NOT YET ANSWERED: ' + rowDump(d));
+        if (qs.askShot) { await notNow(d); f.style.left = '0px'; f.style.position = 'fixed'; walkOut.style.display = 'none'; return 1; }
+        say('  [tap ' + tx(altPick[1]) + ']');
+        altPick[1].click(); await sleep(250);
+        say('  AFTER CHOICE: ' + rowDump(d));
+        var cur0 = S.activePart(S.project(p.id));
+        say('  FLAP TEXT NOW: ' + String(cur0.patternText).split('\n').filter(function (l) { return /Sl 1|heel/i.test(l); }).slice(0, 4).join(' / '));
+        var chg = d.querySelector('#screen-project .knit-extra:not(.work-hint) .knit-alt-chip');
+        if (chg) {
+          chg.click(); await sleep(300);
+          var opts = d.querySelectorAll('dialog.sheet[open] .knit-alt-option');
+          say('  CHANGE SHEET: ' + tx(d.querySelector('dialog.sheet[open]')).slice(0, 400));
+          if (opts[0]) { opts[0].click(); await sleep(300); }
+          say('  AFTER CHANGE: ' + rowDump(d));
+          var undo2 = Array.prototype.filter.call(d.querySelectorAll('.toast button, [role="status"] button'), function (b) { return /^Undo$/.test(tx(b)); })[0];
+          if (undo2) { undo2.click(); await sleep(250); say('  AFTER UNDO: ' + rowDump(d)); } else say('  (no Undo in the toast)');
+        } else say('  (no change chip at the flap)');
+        if (qs.shotHere) { await notNow(d); f.style.left = '0px'; f.style.position = 'fixed'; walkOut.style.display = 'none'; return 1; }
+      }
+      if (qs.alt === '1' && altPick.length >= 2 && !walk.altDone) {
         walk.altDone = true;
         say('  [tap ' + tx(altPick[1]) + ']');
         altPick[1].click(); await sleep(200);
@@ -400,6 +424,10 @@ async function walk(w) {
   try { S.deleteProject(p.id); } catch (e) { /* ignore */ }
   clean();
   return total;
+}
+async function notNow(d) {
+  var nn = Array.prototype.filter.call(d.querySelectorAll('button'), function (b) { return tx(b) === 'Not now' && vis(b); })[0];
+  if (nn) { nn.click(); await sleep(300); }
 }
 function rowDump(d) {
   var scr = d.getElementById('screen-project');

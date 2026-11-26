@@ -525,6 +525,26 @@
    * @param {string} msg
    * @param {{ actionText?: string, onAction?: Function, ms?: number }} [opts]
    */
+  /* wave L round 8: the open Undo toasts, each with the undo step it was made for */
+  var undoToasts = [];
+
+  /** What Undo would undo right now: the store's label, else '' (no label API) or null (nothing). */
+  function undoStepLabel() {
+    try {
+      if (!(Store.canUndo && Store.canUndo())) return null;
+      return typeof Store.undoLabel === 'function' ? String(Store.undoLabel() || '') : '';
+    } catch (e) { return ''; }
+  }
+
+  /** Close every Undo toast whose step is no longer the latest undoable one. */
+  function syncUndoToasts() {
+    if (!undoToasts.length) return;
+    var now = undoStepLabel();
+    undoToasts.slice().forEach(function (u) {
+      if (now === null || (u.label && now !== u.label)) u.dismiss();
+    });
+  }
+
   function toast(msg, opts) {
     opts = opts || {};
     if (!els.toasts) return;
@@ -545,6 +565,22 @@
     }
     // wave L round 4: a tap on the message itself puts it away
     on(node.firstChild, 'click', function () { dismiss(); });
+    // wave L round 8 (knit-ux re-walk): an Undo toast belongs to ONE step. A newer Undo toast
+    // replaces it, and once that step is no longer the latest undoable one (undone from the
+    // bottom bar or the keyboard, or a newer change on top) it goes (syncUndoToasts, on render).
+    if (opts.actionText && opts.onAction && /^undo$/i.test(String(opts.actionText).trim())) {
+      undoToasts.slice().forEach(function (u) { u.dismiss(); });
+      var entry = { node: node, dismiss: null, label: undoStepLabel() };
+      entry.dismiss = function () { dismiss(); };
+      undoToasts.push(entry);
+      var plain = dismiss;
+      dismiss = function () {
+        plain();
+        var at = undoToasts.indexOf(entry);
+        if (at >= 0) undoToasts.splice(at, 1);
+      };
+      entry.dismiss = function () { dismiss(); };
+    }
     els.toasts.appendChild(node);
     // wave L: a toast with an action (Undo above all) stays long enough to reach it,
     // and never more than three stack up
@@ -2339,6 +2375,7 @@
     syncStorageBanner();
     syncUpdateBanner();   // wave L: held while a project is open
     syncOpenMark();       // wave L: which project this tab has open (data §5)
+    syncUndoToasts();     // wave L round 8: an Undo toast never outlives its step
     // wave L round 4: toasts move clear of the counter's actions row on a project screen
     var cpS = currentProject();
     document.body.setAttribute('data-screen', cpS ? (isCraftProject(cpS) ? 'craft' : 'project') : 'home');

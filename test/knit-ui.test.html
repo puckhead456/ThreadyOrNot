@@ -1038,7 +1038,7 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
       if (hf && hf.alternatives) {
         S.setActivePart(pa.id, hf.id); App.render(); await sleep(30);
         var ac = q(d, '#screen-project .knit-alt');
-        ok(ac && /Which heel flap\?/.test(ac.textContent) && /work one of them, not both/.test(ac.textContent), 'asked once, plainly, where she reaches it', ac && ac.textContent);
+        ok(ac && /Which heel flap\?/.test(ac.textContent) && /Work one of them, not both/.test(ac.textContent), 'asked once, plainly, where she reaches it', ac && ac.textContent);
         ok(AK.menuItems(S.project(pa.id)).some(function (it) { return it.id === 'knit-choice'; }), '... and in ⋯ → Working');
         var pick2 = d.querySelectorAll('#screen-project .knit-alt-pick')[1];
         if (pick2) {
@@ -1050,7 +1050,38 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
           ok(S.part(S.project(pa.id), hf.id).alternatives.chosen === 0 && /✓ Linen stitch heel · change/.test(txt(d, '#screen-project .knit-alt-chip') || ''), 'one Undo puts the other flap back (and says so)', txt(d, '#screen-project .knit-alt-chip'));
         }
       }
+      // round 8: a part whose leg comes before the choice: asked at its start and at the flap, not on every leg round
+      var pl8 = knitProject(w, 'choice later', 'Sock', 'Sock');
+      S.importPatternSections(pl8.id, [{ name: 'Sock', text: 'Sock\nRnds 1-10: Knit.\nLinen stitch heel:\nRow 11 (RS): Sl 1, *k1, sl 1 wyf; rep from * to last st, k1.\nRow 12 (WS): Sl 1, purl to end.',
+        alternatives: { question: 'The pattern gives two ways: either linen st or traditional heel st', options: [{ label: 'Linen stitch heel', text: 'Linen stitch heel:\nRow 11 (RS): Sl 1, *k1, sl 1 wyf; rep from * to last st, k1.\nRow 12 (WS): Sl 1, purl to end.' },
+          { label: 'Traditional heel stitch', text: 'Traditional heel stitch:\nRow 11 (RS): *Sl 1, k1; rep from * across.\nRow 12 (WS): Sl 1, purl to end.' }] } }]);
+      var sk8 = S.project(pl8.id).parts.filter(function (x) { return x.name === 'Sock'; })[0];
+      if (sk8 && sk8.alternatives) {
+        S.setActivePart(pl8.id, sk8.id); S.jumpToRow(pl8.id, sk8.id, 1); App.render(); await sleep(30);
+        var a81 = q(d, '#screen-project .knit-alt');
+        ok(a81 && /^Which one will you knit\?/.test(txt(d, '#screen-project .knit-alt-q') || '') && /The pattern gives two ways: either linen st or traditional heel st\./.test(a81.textContent),
+          'the engine\'s statement becomes a question she can answer', a81 && a81.textContent);
+        S.jumpToRow(pl8.id, sk8.id, 6); App.render(); await sleep(30);
+        ok(!q(d, '#screen-project .knit-alt'), 'not on every leg round in between (it stays in ⋯ → Working)');
+        S.jumpToRow(pl8.id, sk8.id, 11); App.render(); await sleep(30);
+        ok(q(d, '#screen-project .knit-alt'), 'asked again where she reaches the flap', txt(d, '#pattern-line-text'));
+      } else log(true, 'the store did not keep these alternatives: skipped');
     } else log(true, 'Store.chooseAlternative not here: skipped');
+    // round 8 (W16): a row that places more markers than were read says so, no gap counts
+    {
+      var pmk = S.createProject({ name: 'KUI markers incomplete', craft: 'knitting' });
+      made.push(pmk.id);
+      S.updatePart(pmk.id, pmk.parts[0].id, { patternText: 'Set-up row (WS): P3, pm, p12, pm, p3.\nRow 1 (RS): Knit. (18 sts)' });
+      S.setActiveProject(pmk.id);
+      var realMI = S.markerInfo;
+      S.markerInfo = function () { var r = realMI.apply(S, arguments); if (r) { r = JSON.parse(JSON.stringify(r)); r.incomplete = true; } return r; };
+      App.render(); await sleep(30);
+      var inc = q(d, '#screen-project .knit-markers:not(.work-markers) .knit-marker-incomplete');
+      ok(inc && /more markers than the app could read/.test(inc.textContent), 'W16: "This row places more markers than the app could read …" instead of a bare strip', inc && inc.textContent);
+      var sg = q(d, '#screen-project .knit-markers:not(.work-markers) .knit-segments');
+      ok(!sg || sg.hidden, '... and no gap counts ("1 | 113" can never show)');
+      S.markerInfo = realMI;
+    }
     eq(AK.ui.repeatText({ via: {}, k: 2, n: 4, cycle: 3, of: null, pattern: 'Box St Pat' }, 'row'), 'Box st pat row 2 of 4', 'a named stitch block inside a stretch: "Box st pat row 2 of 4" (no bare "repeat 3")');
 
     group('9. crochet is untouched');
