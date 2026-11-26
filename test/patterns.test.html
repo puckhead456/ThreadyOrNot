@@ -3394,6 +3394,89 @@ group('wave I: the counter counts a round in its repeat groups');
   }
 })();
 
+// ---------------------------------------------------------------- wave L (crochet-engine)
+// Crochet garments: synthetic patterns written for this test (Yarnspirations
+// house style, our own numbers).
+(function () { try {
+  group('wave L: crochet garments (wrapped rows, the "sp between" fabric, stretches, repeats)');
+  var G = 'Note: Vest is worked side to side in 1 piece.\n' +
+    'GAUGE: 12 hdc and 10 rows = 4" [10 cm].\n' +
+    'VEST\n' +
+    'Beg at side edge, ch 22\n(22-26).\n' +
+    'Foundation row: (RS). 1 hdc in 3rd ch from hook. 1 hdc in each ch to end of chain. Turn.\n' +
+    '20 (20-24) hdc.\n' +
+    '1st row: Ch 2. 1 hdc in sp between\nfirst 2 hdc. *1 hdc in sp between\nnext 2 hdc. Rep from * to last hdc.\n1 hdc in last hdc. Turn.\n' +
+    'Rep last row 2 times more.\n' +
+    'Shape edge: 1st row: (RS).\nCh 2. 2 hdc in sp between first 2 hdc.\n*1 hdc in sp between next 2 hdc.\nRep from * to last hdc. 2 hdc in last\nhdc. Turn.\n' +
+    '2nd row: Ch 2. 1 hdc in sp between first 2 hdc. *1 hdc in sp between next 2 hdc. Rep from * to last hdc. 1 hdc in last hdc. Turn.\n' +
+    'Rep last 2 rows 3 times more.\n' +
+    '28 (28-32) hdc.\n' +
+    'Cont even in pat until work from\nbeg measures 6" [15 cm], ending\non a WS row.\n' +
+    'Next 4 rows: Ch 4. 1 hdc in 3rd ch from\nhook. 1 hdc in next ch. *1 hdc in sp between next\n2 hdc. Rep from * to last\nhdc. 1 hdc in last hdc. Turn.\n' +
+    '36 (36-40) hdc at end of\n4th row.\n' +
+    'Next row: (RS). Skip first 6 (6-8) hdc. Join yarn with sl st in sp between next 2 hdc. Ch 2. 1 hdc in same sp. *1 hdc in sp between next 2 hdc. Rep from * to last\n' +
+    '6 (6-8) hdc. Turn.\nLeave rem sts unworked.\n24 (24-26) hdc rem.\n';
+  var L = P.parse(G, { size: 1, sizeCount: 3 });
+  function row(n) { for (var i = 0; i < L.length; i++) if (L[i].row >= 1 && n >= L[i].row && n <= (L[i].rowEnd || L[i].row)) return L[i]; return null; }
+  assertEqual([row(1).count, row(1).countSource], [20, 'computed'], 'the even "sp between" row works out to the foundation\'s 20 (≈)');
+  var r5 = row(4);
+  assertTrue(/2 hdc in last hdc\. Turn\.$/.test(r5.text), 'a shaping heading\'s "1st row" wrapped over five lines is ONE row, to its "Turn."');
+  assertEqual([r5.row, r5.count], [4, 22], '...numbered on in the one piece (rows 1-3 before it) and worked out as 20 + 2 = 22');
+  var rep = L.filter(function (l) { return l.kind === 'repeat' && /3 times more/.test(l.text); })[0];
+  assertEqual(rep && [rep.repeatFrom, rep.repeatTo, rep.printedEnd, rep.counts], [6, 11, 28, [24, 24, 26, 26, 28, 28]],
+    '"Rep last 2 rows 3 times more." / "28 (...) hdc.": rows 6-11 counted from the rows\' own change, ending on the printed 28');
+  var st = L.filter(function (l) { return /^Cont even in pat until work from beg measures 6/.test(l.text); })[0];
+  assertEqual(st && st.stretch && [st.stretch.open, st.stretch.ends.kind, st.stretch.ends.value, st.until.fromStart], [true, 'length', 6, true],
+    'the wrapped "Cont even ... measures 6"" is one sentence and an open stretch from the beginning');
+  var n4 = L.filter(function (l) { return /^Next 4 rows/.test(l.text); })[0];
+  assertEqual(n4 && [n4.counts, !!n4.countsComputed, /Turn\. 36 \(36-40\) hdc at end of 4th row\.$/.test(n4.text)], [[30, 32, 34, 36], true, true],
+    '"Next 4 rows ... 36 at end of 4th row": +2 a row, 30 32 34 then the printed 36 (never 36 on every row)');
+  var sk = L.filter(function (l) { return /^Next row: \(RS\)\. Skip first/.test(l.text); })[0];
+  assertEqual(sk && sk.count, 24, '"Skip first 6 ... to last 6 hdc. Turn. Leave rem sts unworked. 24 hdc rem." counts 24, not the 6 skipped');
+  var secs = P.splitSections(G);
+  assertEqual(secs.map(function (s) { return s.name; }), ['Vest'], 'a one-piece garment is one part; its shaping heading stays inside it');
+  assertTrue(/^Vest is worked side to side in 1 piece\./.test(secs[0].text), '...and the part carries the pattern\'s own "worked in 1 piece" sentence');
+  // never a count from half a line
+  assertEqual(P.parse('Row 1: Ch 2. 2 hdc in sp between first 2 hdc. *1 hdc in sp between\n')[0].count, null,
+    'a row that stops mid-instruction gets no computed count');
+  // amigurumi rounds are untouched
+  var ami = P.parse('Rnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)\nRnd 3: sc around\nStuff the head.\nRnd 4: (sc, inc) x6 (18)');
+  assertEqual(ami.filter(function (l) { return l.kind === 'row'; }).map(function (l) { return [l.row, l.count]; }), [[1, 6], [2, 12], [3, 12], [4, 18]],
+    'amigurumi rounds keep their counts and the note between them stays a note');
+  // titles
+  assertEqual([P.title('=== PAGE 1 ===\nCrochet Garment\nWheat Stitch\nCrochet Cardigan\n\nMaterials'),
+               P.title('=== PAGE 1 ===\nBULKY\nCROCHET I SKILL LEVEL: EASY\n5\nABBREVIATIONS'),
+               P.title('=== PAGE 1 ===\nSHOP KIT\nCrochet Mesh Vest PAC0001-0000M | April 1, 2026\nA. Designer\nDesigner'),
+               P.title('LOG CABIN THROW\nSkill Level: EASY')],
+    ['Wheat Stitch Crochet Cardigan', null, 'Crochet Mesh Vest', 'Log Cabin Throw'],
+    'Patterns.title: the printed title (two lines joined, codes and designers dropped), null when page 1 opens on front matter');
+
+  // the store: a NEW import numbers the stretch on its own; repeats resolve
+  if (window.Store) {
+    var proj = Store.createProject({ name: 'wave L synthetic vest', templateId: 'blank' });
+    try {
+      Store.importPatternSections(proj.id, P.splitSections(G), { mode: 'parts', text: G, size: 1 });
+      var p = Store.project(proj.id), prt = p.parts[0];
+      assertEqual(p.rowPhases, true, 'Store: a fresh crochet import is numbered in stretch phases');
+      function at(n) { Store.jumpToRow(proj.id, prt.id, n); return Store.part(Store.project(proj.id), prt.id); }
+      var li8 = Store.lineInfo(at(7), 7);
+      assertEqual(li8 && [/^2nd row:/.test(li8.shown.text), li8.k, li8.n, li8.cycle, li8.of], [true, 2, 2, 2, 4],
+        'Store.lineInfo: row 7 under "Rep last 2 rows 3 times more" is the plain row, repeat 2 of 4');
+      var si = Store.stretchInfo(at(12));
+      assertEqual(si && [si.state, si.row, si.count], ['open', 1, 28], 'Store.stretchInfo: row 12 is the open 6" stretch on 28 sts');
+      assertTrue(si && si.estimate && si.estimate.approx && si.estimate.rows === 4, 'its estimate is ≈ 4 rows (6" at 10 rows / 4" = 15 rows from the beginning, 11 done)', JSON.stringify(si && si.estimate));
+      at(14);
+      var end = Store.endStretch(proj.id, prt.id);
+      assertEqual(end && end.rows, 2, 'Store.endStretch after 2 rows');
+      var ti = Store.currentTargetInfo(at(14));
+      assertEqual([ti.value, ti.computed], [30, true], 'the first of the "Next 4 rows" (row 14) is ≈ 30');
+      assertEqual(Store.currentTargetInfo(at(17)).value, 36, 'its 4th row (17) is the printed 36');
+      assertEqual(Store.sectionAt(Store.part(Store.project(proj.id), prt.id), 6), { name: 'Shape Edge', index: 1, of: 2, from: 4, row: 3 },
+        'Store.sectionAt: row 6 is row 3 of the "Shape edge" section');
+    } finally { try { Store.deleteProject(proj.id); } catch (e) { /* scratch */ } }
+  }
+} catch (eL) { log(false, 'wave L block threw', String(eL && eL.stack || eL)); } })();
+
 var summaryEl = document.getElementById('summary');
 var finalLine = passed + ' passed, ' + failed + ' failed';
 summaryEl.textContent = finalLine;

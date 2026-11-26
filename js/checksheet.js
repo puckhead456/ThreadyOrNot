@@ -138,7 +138,25 @@
       opts.lines.forEach(function (l) {
         if (!l || l.kind !== 'row' || !(l.row >= 1)) return;
         var end = l.rowEnd === null || l.rowEnd === undefined ? l.row : l.rowEnd;
-        var label = Word + ' ' + l.row + (end > l.row ? '–' + end : '');
+        // wave L round 5 (crochet-engine ask): each line says Row or Round from its own workedIn
+        var LW = l.workedIn === 'rounds' ? 'Round' : l.workedIn === 'rows' ? 'Row' : Word;
+        var label = LW + ' ' + l.row + (end > l.row ? '–' + end : '');
+        // wave L (knit-engine W8): a run of rows with different counts ("2nd and alt rows: Purl."
+        // on 38, 46, 54) gives each row its own line, never the last count for the whole run.
+        var per = !l.sizeUnresolved && !l.deviation && Array.isArray(l.counts) && Array.isArray(l.rowList) && l.rowList.length
+          ? l.rowList.map(function (rw) { return l.counts[rw - (l.countsFrom || l.row)]; }) : null;
+        if (per && per.every(function (c) { return typeof c === 'number'; }) && per.some(function (c) { return c !== per[0]; })) {
+          var explicit = l.countSource === 'explicit';
+          l.rowList.forEach(function (rw, k) {
+            rows.push({
+              label: LW + ' ' + rw, printed: explicit ? per[k] : null, read: per[k],
+              verdict: explicit ? 'exact' : 'computed',
+              why: explicit ? '' : 'No count printed; worked out from the instructions (≈).',
+              page: typeof l.page === 'number' ? l.page : null
+            });
+          });
+          return;
+        }
         var v, why = '', printed = null, read = null;
         if (l.sizeUnresolved) {
           v = 'unknown';
@@ -193,8 +211,10 @@
     if (dis.length) bits.push(dis.length + (dis.length === 1 ? ' count disagrees' : ' counts disagree') + ' with the pattern');
     return normalize({
       verdict: verdict,
-      title: (opts.name ? opts.name + ': ' : '') + 'counts against the pattern',
-      summary: bits.length ? bits.join(' · ') : 'No counted ' + word + 's.',
+      title: (opts.name ? opts.name + ': ' : '') + 'counts against the pattern' + (opts.size ? ' · size ' + opts.size : ''),
+      // wave L round 5: say which size the numbers are for (never a tick on another size's number)
+      summary: (opts.size ? 'Size ' + opts.size + ': ' : opts.sizePending ? 'Pick your size to check its numbers. Shown for the first size: ' : '') +
+        (bits.length ? bits.join(' · ') : 'No counted ' + word + 's.'),
       rows: rows,
       note: 'Printed: the count in the pattern. Read: what the app reads or works out from the instructions.'
     });

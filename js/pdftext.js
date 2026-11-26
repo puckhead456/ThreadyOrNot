@@ -2278,6 +2278,26 @@
     return false;
   }
 
+  /* ...nor when it is the next entry of a column of codes that runs down into
+   * the band (wave L, xs-core): an Anchor key's "Color No." column (0074, 0041,
+   * … 0240, 1045) reaches the bottom 8% of xs-anchor-new-home p2 and its last
+   * two rows were read as page numbers. Kept only when the two lines straight
+   * above it in its column are bare numbers of the same width, set the same
+   * size, and this one sits at their spacing; a folio under body text, or one
+   * number under a chart, never is. */
+  function continuesNumberColumn(kept, row, text) {
+    var n = kept.length;
+    if (n < 2) return false;
+    var a = kept[n - 1], b = kept[n - 2];
+    var w = String(text).trim().length;
+    if (!BARE_NUMBER_RE.test(a.text) || !BARE_NUMBER_RE.test(b.text)) return false;
+    if (a.text.trim().length !== w || b.text.trim().length !== w) return false;
+    var h = rowInkHeight(row) || 0, ha = rowInkHeight(a.row) || 0, hb = rowInkHeight(b.row) || 0;
+    if (!(h > 0) || Math.abs(ha - h) > h * 0.2 || Math.abs(hb - h) > h * 0.2) return false;
+    var gap = Math.abs(a.row.y - row.y), step = Math.abs(b.row.y - a.row.y);
+    return step > 0 && gap > 0 && Math.abs(gap - step) <= step * 0.4;
+  }
+
   /* A side heading: capitals only, three letters at least ("NOTIONS", "FABRIC
    * REQUIREMENTS"). */
   var SIDE_HEADING_RE = /^(?=(?:[^A-Za-z]*[A-Z]){3})[A-Z0-9 &'’\/:,.()-]+$/;
@@ -2350,7 +2370,8 @@
         if (!text || (isFurniture(text.replace(INVISIBLE_RE, '')) && !isSpacedHeading(row, text, bodyH))) return;
         var at0 = row.y - keyLo;
         var inMargin = at0 >= h * (1 - MARGIN_BAND) || at0 <= h * MARGIN_BAND;
-        if (inMargin && BARE_NUMBER_RE.test(text) && !inNumberRun(sorted, ri, text)) return;     // a page number
+        if (inMargin && BARE_NUMBER_RE.test(text) && !inNumberRun(sorted, ri, text) &&
+            !continuesNumberColumn(kept, row, text)) return;     // a page number
         kept.push({ row: row, text: text });
       });
       return kept;
@@ -2831,18 +2852,46 @@
     return out;
   }
 
+  /* Wave L: every failure carries `code` and `words` (what happened, what to
+   * do next); `message` stays exactly what it was (fixtures pin it). */
+  var FAIL_WORDS = {
+    password: 'That PDF is locked with a password. Open it in a PDF app, save a copy without the password, and import that copy.',
+    damaged: 'That file is damaged or isn’t a PDF. Download it again and try once more; nothing was changed.',
+    scanned: 'That PDF has no text in it: its pages are pictures. You can still keep the page pictures, or read them with the text reader.',
+    cancelled: 'Stopped. Nothing was changed.',
+    unreadable: 'That PDF could not be read. Nothing was changed; try downloading it again.'
+  };
+
+  function coded(e, code) {
+    e.code = code;
+    e.words = FAIL_WORDS[code] || FAIL_WORDS.unreadable;
+    return e;
+  }
+
   function friendlyError(err) {
     var name = (err && err.name) || '';
     var msg = (err && err.message) || '';
-    if (name === 'AbortError') return err;   // the user pressed Cancel
+    if (name === 'AbortError') return coded(err, 'cancelled');   // the user pressed Cancel
     if (name === 'PasswordException' || /password/i.test(msg)) {
-      return new Error('That PDF is password protected.');
+      return coded(new Error('That PDF is password protected.'), 'password');
     }
-    if (name === 'InvalidPDFException' || /invalid pdf/i.test(msg)) {
-      return new Error('That file isn’t a readable PDF.');
+    if (name === 'InvalidPDFException' || name === 'MissingPDFException' || /invalid pdf|missing pdf/i.test(msg)) {
+      return coded(new Error('That file isn’t a readable PDF.'), 'damaged');
     }
-    if (/reader|has been closed/i.test(msg)) return err instanceof Error ? err : new Error(msg);
-    return new Error('Couldn’t read that PDF (it may be scanned images).');
+    if (/reader|has been closed/i.test(msg)) return coded(err instanceof Error ? err : new Error(msg), 'unreadable');
+    if (err && err.code === 'scanned') return err;
+    return coded(new Error('Couldn’t read that PDF (it may be scanned images).'), 'scanned');
+  }
+
+  /** onProgress(page, total, info) + onStatus(info): plain stage words. */
+  function reportStage(opts, stage, page, total) {
+    var words = stage === 'opening' ? 'Opening the PDF'
+      : stage === 'reading' ? 'Reading page ' + page + ' of ' + total
+      : stage === 'checking' ? 'Checking the pages'
+      : 'Done';
+    var info = { stage: stage, page: page || 0, total: total || 0, words: words };
+    if (typeof opts.onStatus === 'function') { try { opts.onStatus(info); } catch (e) { /* UI */ } }
+    return info;
   }
 
   /**
@@ -2880,8 +2929,9 @@
     var makeStep = function (p) {
       return function () {
         if (isCancelled(signal)) throw abortError();
+        var info = reportStage(opts, 'reading', p, total);   // wave L
         if (onProgress) {
-          try { onProgress(p, total); } catch (e) { /* UI errors are not our problem */ }
+          try { onProgress(p, total, info); } catch (e) { /* UI errors are not our problem */ }
         }
         // wave K: OCR lines attached to an image-only page (handle.setPageText)
         var given = typeof opts.pageText === 'function' ? opts.pageText(p) : null;
@@ -2897,6 +2947,7 @@
               return { text: normUnicode(l.text), margin: !!l.margin, edge: l.edge == null ? 1 : l.edge, pos: l.pos == null ? 0.5 : l.pos };
             })
           });
+          pageOut(pages[pages.length - 1]);
           return null;
         }
         return doc.getPage(p).then(function (page) {
@@ -2925,12 +2976,28 @@
               })
             });
             if (typeof page.cleanup === 'function') page.cleanup();
+            pageOut(pages[pages.length - 1]);
           });
         });
       };
     };
 
-    for (var p = 1; p <= total; p++) chain = chain.then(makeStep(p));
+    /* wave L: hand each page to the caller as soon as it is read, so a craft can
+       stream what it finds. Provisional: the cross-page passes (running heads and
+       footers dropped, hyphens joined across lines) run once the last page is in,
+       and the final `text` is what to keep. */
+    var onPage = typeof opts.onPage === 'function' ? opts.onPage : null;
+    function pageOut(pg) {
+      if (!onPage || !pg) return;
+      var ls = pg.lines.map(function (l) { return l.text; });
+      try {
+        onPage({ page: pg.number, total: total, lines: ls, text: ls.join('\n'), ocr: !!pg.ocr, provisional: true });
+      } catch (e) { /* the caller's problem */ }
+    }
+
+    // wave L: the browser gets a turn between pages (a message, not a timer),
+    // so a long book never holds the page for more than one page's work
+    for (var p = 1; p <= total; p++) chain = (p > 1 ? chain.then(pause) : chain).then(makeStep(p));
 
     // Text placed on one page and shown on another: re-read both pages
     // with their hidden runs removed (see section 3a).
@@ -2983,7 +3050,10 @@
       return again;
     };
 
-    return chain.then(recheck).then(recase).then(function () {
+    return chain.then(function () {
+      if (isCancelled(signal)) throw abortError();
+      reportStage(opts, 'checking', total, total);
+    }).then(recheck).then(recase).then(function () {
       if (isCancelled(signal)) throw abortError();
       var cleaned = dropRunningFurniture(pages);
       var numbers = pages.map(function (pg) { return pg.number; });
@@ -2996,8 +3066,9 @@
       // `allowEmpty`: a caller that also has the page IMAGES (a scanned
       // cross-stitch chart) still wants the result, empty text and all.
       if (!body.length && !opts.allowEmpty) {
-        throw new Error('Couldn’t read that PDF (it may be scanned images).');
+        throw coded(new Error('Couldn’t read that PDF (it may be scanned images).'), 'scanned');
       }
+      reportStage(opts, 'done', total, total);
       return {
         text: text,
         pages: total,
@@ -3029,6 +3100,7 @@
     if (isCancelled(signal)) return Promise.reject(abortError());
 
     var lib, doc;
+    reportStage(opts, 'opening', 0, 0);   // wave L
     return loadLib()
       .then(function (l) {
         lib = l;
@@ -3567,6 +3639,8 @@
           });
           return readDoc(doc, {
             onProgress: xopts.onProgress,
+            onStatus: xopts.onStatus,   // wave L
+            onPage: xopts.onPage,       // wave L: each page as it is read
             maxPages: xopts.maxPages,
             allowEmpty: !!xopts.allowEmpty,
             pageText: function (p) { return attached[p] || null; },
@@ -5411,6 +5485,7 @@
     _garbleScore: garbleScore,
     _ocrNoise: ocrNoise,
     _joinHyphenated: joinHyphenated,
+    _friendlyError: friendlyError,   // wave L: tests only
     _isPageStamp: isPageStamp,
     _findGaps: findGaps,
     _columnize: function (rows, x0, x1) { return columnize(rows, x0, x1, { left: MAX_COLUMNS - 1 }); },

@@ -169,3 +169,7 @@
   .swx-bar > * { width: auto; flex: 1 1 220px; }
 }
 .swx-row > .swx-flag { flex: 1 1 100%; margin-top: 0; }
+.swx-row.is-alt-off { opacity: 0.55; }
+.swx-fab-or .swx-or { font-weight: 700; color: var(--text-muted); text-transform: uppercase; font-size: 13px; letter-spacing: .5px; }
+.swx-row.is-unsure { border-left: 3px dashed var(--accent-2); }
+.swx-waits { margin: 4px 0 0; padding-left: 18px; font-size: 14px; } .swx-waits li { margin: 2px 0; }

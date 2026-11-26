@@ -18,7 +18,7 @@
   --primary-glow: rgba(68, 131, 89, 0.5);
   --accent: #f4a46b;
   --accent-text: #4a3728;
-  --accent-2: #e6a23c;
+  --accent-2: #b26f12;   /* wave L: 4.0:1 on white (was 2.2): the focus ring and switches must show */
   --danger: #b65b5b;
   --success: #448359;
   --radius: 18px;
@@ -53,7 +53,7 @@ html[data-theme="stardew-spring"] {
   --primary-glow: rgba(68, 131, 89, 0.5);
   --accent: #f4a46b;
   --accent-text: #4a3728;
-  --accent-2: #e6a23c;
+  --accent-2: #b26f12;   /* wave L: 4.0:1 on white (was 2.2) */
   --danger: #b65b5b;
   --success: #448359;
   --radius: 18px;
@@ -125,7 +125,7 @@ html[data-theme="stardew-harvest"] {
   --font-display: 'Fredoka', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --counter-size: 94px;
   --tap-border: 4px solid rgba(255, 255, 255, 0.7);
-  --header-bg: linear-gradient(135deg, #f3c775, #d9622b);
+  --header-bg: linear-gradient(135deg, #f3c775, #e88a4f);
   --header-text: #4a2e1d;
   --mascot: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cellipse cx='32' cy='38' rx='24' ry='18' fill='%23d9622b'/%3E%3Cpath d='M24 22a18 18 0 0 1 0 32M32 20a18 18 0 0 1 0 36M40 22a18 18 0 0 1 0 32' stroke='%23b8501f' stroke-width='1.5' fill='none'/%3E%3Crect x='29' y='6' width='6' height='12' rx='2' fill='%235b7a3a'/%3E%3Cpath d='M35 10 Q46 6 44 16 Q38 16 35 12Z' fill='%237cb88f'/%3E%3C/svg%3E");
   --overlay: rgba(74, 46, 29, 0.4);
@@ -181,9 +181,9 @@ html[data-theme="dragon-throne"] {
   --primary-glow: rgba(139, 30, 43, 0.5);
   --accent: #1a1a1a;
   --accent-text: #f3e4c4;
-  --accent-2: #c9a227;
+  --accent-2: #9a7a12;   /* wave L: 3.7:1 on the surface (was 2.2) */
   --danger: #a5303d;
-  --success: #4f7a4a;
+  --success: #426a3c;   /* wave L: 4.9:1 under the pill text (was 4.15) */
   --radius: 14px;
   --radius-sm: 8px;
   --shadow: 0 6px 18px rgba(43, 23, 18, 0.25);
@@ -265,3 +265,14 @@ html[data-theme="dragon-pixel"] .card {
     scroll-behavior: auto !important;
   }
 }
+
+/* Wave L (shell-ux, measured): on the light danger / success fills of the night
+   themes white text was 3.0:1 and 1.7:1. Dark text there is 5.4:1 and 10:1. */
+html[data-theme="stardew-night"] .btn.danger,
+html[data-theme="stardew-night"] .pill.frogged,
+html[data-theme="stardew-night"] .pill.finished,
+html[data-theme="stardew-night"] .banner-danger,
+html[data-theme="dragon-fury"] .btn.danger,
+html[data-theme="dragon-fury"] .pill.frogged,
+html[data-theme="dragon-fury"] .pill.finished,
+html[data-theme="dragon-fury"] .banner-danger { color: #14162e; }

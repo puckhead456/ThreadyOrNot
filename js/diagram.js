@@ -1144,6 +1144,55 @@
   }
   var _tiltM = new Array(9);
   var PIECES_BUDGET = 140000;  // vertices for a whole garment at the lowest relief tier (wave K)
+  /* wave L: the share of PIECES_BUDGET this device's quality tier allows; set by
+     the handle just before it normalises a whole-garment model (single-threaded) */
+  var piecesK = 1;
+
+  /* ---- wave L: quality per device (docs/wave-l/api/data.md §7) ----
+     Nobody has measured a phone GPU, so the app measures this one: about a
+     second of the real model on the first open of a 3D view, then a tier
+     remembered on this device (never in a backup: it is the phone's). */
+  var QUALITY = {
+    high: { budgetK: 1, maxTier: null, pieces: 1, bake: true },
+    mid: { budgetK: 0.6, maxTier: 2, pieces: 0.7, bake: true },
+    low: { budgetK: 0.35, maxTier: 1, pieces: 0.45, bake: false },
+    simple: { budgetK: 0.35, maxTier: 0, pieces: 0.45, bake: false, flat: true }
+  };
+  var QUALITY_KEY = 'thready.3dQuality';
+  var qualitySubs = [];
+
+  function qualityRead() {
+    try {
+      var o = JSON.parse(global.localStorage.getItem(QUALITY_KEY) || 'null');
+      if (o && QUALITY[o.tier]) return o;
+    } catch (e) { /* none */ }
+    return null;
+  }
+
+  function qualityWrite(o) {
+    try {
+      if (o) global.localStorage.setItem(QUALITY_KEY, JSON.stringify(o));
+      else global.localStorage.removeItem(QUALITY_KEY);
+    } catch (e) { /* private mode: this session only */ }
+    for (var i = 0; i < qualitySubs.length; i++) { try { qualitySubs[i](o); } catch (e2) { /* host */ } }
+  }
+
+  /** The tier a second of frame times calls for (pure). Uses the slower of the
+   *  median frame gap and the median submit time, so a GPU-bound phone and a
+   *  CPU-bound one both show. */
+  function qualityPick(frames, submits) {
+    function med(a) {
+      if (!a || !a.length) return 0;
+      var s = a.slice().sort(function (x, y) { return x - y; });
+      return s[Math.floor(s.length / 2)];
+    }
+    var ms = Math.max(med(frames), med(submits));
+    if (!(ms > 0)) return 'high';
+    if (ms <= 22) return 'high';
+    if (ms <= 34) return 'mid';
+    if (ms <= 60) return 'low';
+    return 'simple';
+  }
   var TILT_SHADOW_OFF = 0.3;   // rad of tilt by which the contact shadow is gone
   function mat3v(m, x, y, z, out) {
     out[0] = m[0] * x + m[1] * y + m[2] * z;
@@ -1248,7 +1297,7 @@
      has reached (with hysteresis around the tier it is already at), then
      stepped down until the whole piece fits the purpose's vertex budget.
      Pure, so the test page can check it without a GL context. */
-  function lodFor(px, cur, purpose, rounds, thick, bands) {
+  function lodFor(px, cur, purpose, rounds, thick, bands, q) {
     cur = cur | 0;
     var tier = 0, i;
     for (i = LOD_TIERS.length - 1; i > 0; i--) {
@@ -1256,8 +1305,10 @@
       if (px >= th) { tier = i; break; }
     }
     var cap = LOD_MAX[purpose] != null ? LOD_MAX[purpose] : LOD_MAX.button;
+    // wave L: this device's quality tier lowers the ceiling and the budget
+    if (q && q.maxTier != null && cap > q.maxTier) cap = q.maxTier;
     if (tier > cap) tier = cap;
-    var budget = LOD_BUDGET[purpose] || LOD_BUDGET.button;
+    var budget = (LOD_BUDGET[purpose] || LOD_BUDGET.button) * (q && q.budgetK ? q.budgetK : 1);
     while (tier > 0 && piecesVerts(rounds, tier, thick, bands) > budget) tier--;
     return tier;
   }
@@ -1541,7 +1592,7 @@
       if (!pk || !pk.model || !pk.model.rounds) continue;
       want += pk.model.rounds.length * lowVps * (pk.model.mode === 'rows' ? 2 : 1);
     }
-    var cap = want > 0 ? clamp(Math.floor(PIECES_BUDGET / want), 6, MAX_SLICES) : MAX_SLICES;
+    var cap = want > 0 ? clamp(Math.floor(PIECES_BUDGET * piecesK / want), 6, MAX_SLICES) : MAX_SLICES;
     // a host (or a test) may ask for a coarser drawing outright
     if (m.sliceCap > 0) cap = clamp(Math.floor(m.sliceCap), 2, cap);
     for (k = 0; k < list.length; k++) {
@@ -1680,9 +1731,15 @@
      never changes the shape. Stitch arrays are compared by identity (Store
      hands the same array back), so this is O(rounds), never O(stitches) — a
      60 x 60 piece costs ~0.9 ms to classify and a tap must not pay that. */
+  function shapeKey(s) {
+    if (!s) return '';
+    try { return JSON.stringify(s); } catch (e) { return String(Math.random()); }
+  }
+
   function sameGeoInput(prev, mode, raw, shape) {
     if (!prev.geo || prev.mode !== mode || !prev.geoRaw) return false;
-    if (prev.geoShape !== shape) return false;
+    // wave L: Store builds a new (equal) shape record on every row change
+    if (prev.geoShape !== shape && shapeKey(prev.geoShape) !== shapeKey(shape)) return false;
     if (prev.geoRaw.length !== raw.length) return false;
     var counts = prev.geoCounts;
     if (!counts || counts.length !== raw.length) return false;
@@ -2351,7 +2408,9 @@
     unavailable: "Showing a simple outline — 3D isn't available on this device.",
     lost: "Showing a simple outline — 3D stopped and had to be released.",
     blank: "Showing a simple outline — 3D isn't available right now.",
-    restored: ''
+    restored: '',
+    // wave L: the maker chose it (or this phone measured too slow for 3D)
+    simple: 'Showing the simple view. You can switch 3D back on in Settings.'
   };
 
   function createGL(canvas) {
@@ -2488,8 +2547,13 @@
   function mount(canvas, options) {
     if (!canvas) throw new Error('Diagram.mount: canvas required');
     var opts = options || {};
+    // wave L: this device's quality tier (the host's choice, else the measured one)
+    var qTier = QUALITY[opts.quality] ? opts.quality : ((qualityRead() || {}).tier || 'high');
 
     var state = {
+      quality: qTier,
+      q: QUALITY[qTier],
+      bench: null,
       canvas: canvas,
       palette: {},
       reducedMotion: !!opts.reducedMotion,
@@ -2551,7 +2615,7 @@
          extents seen through that target tilt (the fit reads those). */
       tiltV: [0, 0, 0], tiltC: [0, 0, 0], tiltAnim: null,
       tiltTo: null, tiltExt: null, tiltBand: -1,
-      bakes: [], bakeProg: null, bakeMs: 0, noBake: opts.bake === false,
+      bakes: [], bakeProg: null, bakeMs: 0, noBake: opts.bake === false || !QUALITY[qTier].bake,
       /* Follow mode (wave F): the piece turns with the taps instead of on a
          clock. `followAnim` eases the yaw to the stitch being worked;
          `followKey` is what the last sync followed (round, row, done, count),
@@ -2622,6 +2686,8 @@
     /* ------------------------------------------------------- GL lifecycle */
 
     function initGL() {
+      // wave L: "Use the simple view": no WebGL at all, the flat outline
+      if (state.q && state.q.flat) { state.gl = null; state.fallback2d = canvas.getContext('2d'); return false; }
       var gl = createGL(canvas);
       if (!gl) { state.gl = null; state.fallback2d = canvas.getContext('2d'); return false; }
       state.gl = gl;
@@ -2733,7 +2799,7 @@
       if (tier == null) {
         var fitNow = computeFit();
         state.lodPx = stitchPxAt(fitNow.scale);
-        tier = lodFor(state.lodPx, state.lod, state.fitPurpose, rounds, mode === 'rows', bands);
+        tier = lodFor(state.lodPx, state.lod, state.fitPurpose, rounds, mode === 'rows', bands, state.q);
       }
       if (tier !== state.lod) state.hashes = [];
       state.lod = tier;
@@ -3209,7 +3275,7 @@
       if (state.model.rounds.length) {
         var lodPx = stitchPxAt(state.fitTo.scale);
         var want = lodFor(lodPx, state.lod, state.fitPurpose, state.model.rounds,
-          state.model.mode === 'rows', state.bands);
+          state.model.mode === 'rows', state.bands, state.q);
         // a snapshot (wave K) renders bigger for a moment: never re-tier for it
         if (want !== state.lod && !state.snapping) {
           state.lodPx = lodPx;
@@ -4101,6 +4167,7 @@
 
     function needsFrame(t) {
       if (state.dirty) return true;
+      if (state.bench) return true;   // wave L: the quality self-check draws every frame
       if (state.fitT0) return true;
       if (state.anim || state.glowAnim) return true;
       if (state.dragging) return true;
@@ -4161,7 +4228,21 @@
       if (bakeBusy() && bakeStep(BAKE_STEP_MS)) state.dirty = true;
       tickFit(t);
       state.dirty = false;
+      var bench = state.bench;
+      if (bench) state.yaw += 0.8 * dt;   // turn the real model, as a person would see it
+      var r0 = bench ? now() : 0;
       render(t);
+      if (bench) {
+        // wave L: one sample per frame; the GPU's share shows in the gap between frames
+        // once readPixels forces the frame to finish (finish() is not reliable everywhere)
+        if (state.gl && bench.sync) {
+          try { state.gl.readPixels(0, 0, 1, 1, state.gl.RGBA, state.gl.UNSIGNED_BYTE, bench.px); } catch (e) { bench.sync = false; }
+        }
+        bench.submits.push(now() - r0);
+        if (bench.lastT) bench.frames.push(t - bench.lastT);
+        bench.lastT = t;
+        if (now() >= bench.until) { state.bench = null; bench.done(); }
+      }
 
       /* An honest handle (05 #7): a frame that submitted nothing while the
          model has fabric in it means there is no piece on screen, whatever
@@ -4492,12 +4573,27 @@
       }
       if (o && o.finished !== undefined) state.fitFinished = !!o.finished;
       var prev = state.model;
-      var next = normalizeModel(model, prev);
+      state.lastModelIn = model;
+      piecesK = state.q ? state.q.pieces : 1;   // wave L: the whole garment's budget on this device
+      /* wave L: on a lower tier a single big piece is drawn with fewer slices a
+         round as well (tier 0 alone cannot bring a 300-round blanket under it) */
+      if (state.q && state.q.budgetK < 1 && model && !model.pieces && Array.isArray(model.rounds) && model.rounds.length) {
+        var lowVps = (LOD_TIERS[0].segs + 1) * (LOD_TIERS[0].rows[0] + 1) * (model.mode === 'rows' ? 2 : 1);
+        var qb = (LOD_BUDGET[state.fitPurpose] || LOD_BUDGET.button) * state.q.budgetK;
+        _sliceCap = clamp(Math.floor(qb / (model.rounds.length * lowVps)), 6, MAX_SLICES);
+      }
+      var next;
+      var tN0 = now();
+      try { next = normalizeModel(model, prev); } finally { piecesK = 1; _sliceCap = MAX_SLICES; }
+      var tN1 = now();
       state.model = next;
       rebuild(next);
+      var tN2 = now();
       updateTilt(!prev.rounds.length || state.reducedMotion);
       applyFit(computeFit(), !prev.rounds.length);
       planBakes();    // wave K (K2): after the fit, which sets the bake's resolution
+      // wave L: where a push's time goes (the counter's row tap)
+      state.stats.setMs = { normalize: tN1 - tN0, build: tN2 - tN1, fit: now() - tN2, geoReused: !!(prev.geo && next.geo === prev.geo) };
       /* Follow mode: the first model a canvas sees is faced at once; every
          later push eases to the absolute angle of the stitch being worked
          (a tap, an undo, a finished row, a jump — all the same rule). */
@@ -4578,7 +4674,7 @@
     if (!ok) {
       /* asynchronously, so the host has its handle (and its DOM) before it is
          told to put a message up */
-      global.setTimeout(function () { if (!state.destroyed) report('unavailable'); }, 0);
+      global.setTimeout(function () { if (!state.destroyed) report(state.q.flat ? 'simple' : 'unavailable'); }, 0);
     }
 
     var handle = {
@@ -4646,6 +4742,56 @@
       /* Wave K: move the progress of an assembled view (a whole garment, a
          chained sock) or any model WITHOUT a rebuild. See setDone(). */
       setDone: function (ref, round, done, o) { return setDone(ref, round, done, o); },
+      /* Wave L: draw the real model for about `ms` (default 1000), turning,
+         and report the frame times. Never blocks: it only watches frames, so
+         a tap during it is handled as usual. Resolves { frames, frameMs,
+         submitMs, tier } (tier null when no frame was drawn, e.g. a hidden page). */
+      benchmark: function (o) {
+        var ms = Math.max(200, Math.min(5000, (o && o.ms) || 1000));
+        return new Promise(function (resolve) {
+          if (state.destroyed || !state.gl) { resolve({ frames: 0, frameMs: null, submitMs: null, tier: state.gl ? null : 'simple' }); return; }
+          var b = { frames: [], submits: [], lastT: 0, until: now() + ms, sync: true, px: new Uint8Array(4) };
+          var settled = false;
+          var finish = function () {
+            if (settled) return;
+            settled = true;
+            if (state.bench === b) state.bench = null;
+            var s = b.frames.slice().sort(function (x, y) { return x - y; });
+            var u = b.submits.slice().sort(function (x, y) { return x - y; });
+            resolve({
+              frames: b.frames.length,
+              frameMs: s.length ? Math.round(s[Math.floor(s.length / 2)] * 10) / 10 : null,
+              frameP90: s.length ? Math.round(s[Math.floor(s.length * 0.9)] * 10) / 10 : null,
+              submitMs: u.length ? Math.round(u[Math.floor(u.length / 2)] * 100) / 100 : null,
+              verts: state.stats.verts, tier: s.length >= 5 ? qualityPick(b.frames, b.submits) : null
+            });
+          };
+          b.done = finish;
+          state.bench = b;
+          kick();
+          global.setTimeout(finish, ms + 1500);   // a hidden page draws nothing: give up honestly
+        });
+      },
+      /* Wave L: change this canvas's tier. 'simple' cannot be entered or left
+         on a live canvas (a canvas keeps the kind of context it first had):
+         the result says { remount: true } and the host mounts a fresh canvas. */
+      setQuality: function (tier) {
+        if (!QUALITY[tier] || state.destroyed) return { ok: false };
+        var wasFlat = !!state.q.flat;
+        if (!!QUALITY[tier].flat !== wasFlat) return { ok: false, remount: true };
+        state.quality = tier;
+        state.q = QUALITY[tier];
+        state.noBake = opts.bake === false || !state.q.bake;
+        state.hashes = [];
+        if (state.lastModelIn) {
+          var keep = state.model;
+          state.model = normalizeModel(null);   // re-normalise from scratch at the new budget
+          setModel(state.lastModelIn, { animate: 'none' });
+          if (!state.model) state.model = keep;
+        }
+        kick();
+        return { ok: true, remount: false };
+      },
       snapshotBlob: function (o) {
         var c = snapshot(o);
         return new Promise(function (res) {
@@ -4674,6 +4820,13 @@
           buildMs: Math.round(s.buildMs * 100) / 100,
           rebuilt: s.rebuilt || 0,
           rebuilds: s.rebuilds || 0,      // wave K: how many times the geometry was rebuilt in all
+          setMs: s.setMs || null,         // wave L: the last setModel, split (normalize / build / fit, geo reused?)
+          // wave L: this canvas's quality tier and what it allows
+          quality: {
+            tier: state.quality,
+            budget: Math.round((LOD_BUDGET[state.fitPurpose] || LOD_BUDGET.button) * state.q.budgetK),
+            maxTier: state.q.maxTier, bake: !state.noBake
+          },
           triangles: s.triangles,
           drawCalls: s.drawCalls,
           chunks: s.chunks,
@@ -4806,7 +4959,41 @@
 
   global.Diagram = {
     mount: mount,
-    version: '1.8.0',
+    version: '1.9.0',
+    /* Wave L: the quality tier of this device (docs/wave-l/api/data.md §7).
+       get() → { tier, frameMs, at, source } | null; set(tier | null) is the
+       "Looks slow? Use the simple view" switch (source 'chosen');
+       measure(handle, { ms }) runs handle.benchmark and remembers the pick
+       unless the maker chose one; pick(frames, submits) is the pure rule. */
+    quality: {
+      TIERS: ['high', 'mid', 'low', 'simple'],
+      get: function () { return qualityRead(); },
+      set: function (tier) {
+        if (tier === null || tier === undefined) { qualityWrite(null); return null; }
+        if (!QUALITY[tier]) return qualityRead();
+        var o = { tier: tier, frameMs: null, at: Date.now(), source: 'chosen' };
+        qualityWrite(o);
+        return o;
+      },
+      pick: qualityPick,
+      measure: function (handle, o) {
+        if (!handle || typeof handle.benchmark !== 'function') return Promise.resolve(null);
+        return handle.benchmark(o).then(function (res) {
+          var cur = qualityRead();
+          if (res && res.tier && !(cur && cur.source === 'chosen')) {
+            qualityWrite({ tier: res.tier, frameMs: res.frameMs, submitMs: res.submitMs, verts: res.verts, at: Date.now(), source: 'measured' });
+          }
+          return res;
+        });
+      },
+      onChange: function (fn) {
+        if (typeof fn !== 'function') return function () {};
+        qualitySubs.push(fn);
+        return function () { var i = qualitySubs.indexOf(fn); if (i >= 0) qualitySubs.splice(i, 1); };
+      },
+      budgets: function (tier) { var q = QUALITY[tier] || QUALITY.high; return { budgetK: q.budgetK, maxTier: q.maxTier, pieces: q.pieces, bake: q.bake, flat: !!q.flat }; },
+      lodFor: lodFor
+    },
     /* Follow mode's pure arithmetic (wave F), for hosts and the test page.
        angle(index, count[, a0, aw])  ring angle of the working point
        yawFor(angle)                  camera yaw that puts that angle in front

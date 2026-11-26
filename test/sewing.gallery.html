@@ -56,12 +56,22 @@ var CARDS = [
   ['x-swatches', 'Extras: fabric colours'],
   ['x-timer', 'Extras: press and fuse timer'],
   ['x-glossary', 'Extras: words in this pattern'],
-  ['x-fitting', 'Extras: fitting log']
+  ['x-fitting', 'Extras: fitting log'],
+  ['ready', 'Wave L: a fresh garment opens on Get ready'],
+  ['ready-sheet', 'Wave L: the Get ready sheet, two done, one skipped'],
+  ['alt', 'Wave L: cutting list with a piece listed two ways, one chosen'],
+  ['note', 'Wave L: a note and two photos of your make on a step'],
+  ['explain', 'Wave L: a set-up chip explains itself'],
+  ['finished', 'Wave L: the last step done, a photo of the make offered'],
+  ['menu-garment', 'Wave L: the grouped ⋯ menu of a garment'],
+  ['sample', 'Wave L: the sample tote bag (def.sample)'],
+  ['missed', 'Wave L: import review with a missing step, and the fixes']
 ];
 var Q = new URLSearchParams(location.search);
 var CARD = Q.get('card');
 var THEME = Q.get('theme') || 'stardew-night';
 var H = parseInt(Q.get('h') || '812', 10) || 812;
+var W = parseInt(Q.get('w') || '375', 10) || 375;
 
 if (!CARD) {
   var idx = document.createElement('div');
@@ -182,15 +192,15 @@ function boot() {
   try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
   var f = document.createElement('iframe');
   f.id = 'app';
-  f.style.width = '375px';
+  f.style.width = W + 'px';
   f.style.height = H + 'px';
-  f.title = 'The app at 375 × ' + H;
+  f.title = 'The app at ' + W + ' × ' + H;
   var made = [], blobs = [];
   function cleanup() {
     try {
       var w = f.contentWindow;
       made.forEach(function (id) { try { w.Store.deleteProject(id); } catch (e) { /* ignore */ } });
-      if (w.BlobStore && blobs.length) blobs.forEach(function (k) { try { w.BlobStore.delete(k); } catch (e) { /* ignore */ } });
+      if (w.BlobStore && blobs.length) blobs.forEach(function (k) { try { if (/:$/.test(k)) w.BlobStore.deletePrefix(k); else w.BlobStore.delete(k); } catch (e) { /* ignore */ } });
     } catch (e) { /* ignore */ }
     try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
   }
@@ -231,6 +241,7 @@ async function scene(w, d, KEY, made, blobs) {
   App.closeAllSheets();
   App.applyTheme(THEME, false);
   try { Store.setSetting('welcomed', true); } catch (e) { /* ignore */ }
+  try { Store.setCraftSetting('sewing', 'tipsSeen', { sewModeKeys: true }); } catch (e) { /* ignore */ }
   function mk(name, cd) { var p = Store.createProject({ craft: 'sewing', name: name, craftData: cd }); made.push(p.id); return p; }
   function show(p) { Store.setActiveProject(p.id); App.render(); }
   function sheetBody() { var all = d.querySelectorAll('dialog[open]'); var s = all[all.length - 1]; return s && s.querySelector('.sheet-body'); }
@@ -294,6 +305,155 @@ async function scene(w, d, KEY, made, blobs) {
     if (c === 'x-glossary') { w.SewingExtras.open('glossary', Store.project(p.id)); await sleep(150); }
     if (c === 'x-fitting') { w.SewingExtras.open('fitting', Store.project(p.id), { add: true }); await sleep(150); }
     if (c === 'x-timer') { w.SewingExtras.open('timer', Store.project(p.id), { step: 0 }); await sleep(150); }
+  } else if (c === 'ready' || c === 'ready-sheet' || c === 'alt' || c === 'note' || c === 'explain' || c === 'finished' || c === 'menu-garment') {
+    // Wave L (sew-ux) scenes on the synthetic wrap dress.
+    p = await garment(c !== 'ready' && c !== 'ready-sheet');
+    if (c === 'alt' || c === 'ready' || c === 'ready-sheet') {
+      Store.updateCraftData(p.id, function (cd) {
+        cd.cutting = [{ id: 'g1', piece: 'Front Bodice', qty: 2, material: 'main', note: 'Curvy size only' }, { id: 'g2', piece: 'Front Bodice', qty: 2, material: 'main', note: 'Standard size' },
+          { id: 'g3', piece: 'Back Bodice', qty: 1, material: 'main', onFold: true }, { id: 'g4', piece: 'Sleeve', qty: 2, material: 'main', note: 'Long sleeve view' },
+          { id: 'g5', piece: 'Sleeve', qty: 2, material: 'main', note: 'Short sleeve view' }, { id: 'g6', piece: 'Facing', qty: 2, material: 'interfacing' }];
+      }, { undo: false });
+    }
+    if (c === 'ready-sheet') {
+      SA.__test.setPrep(p.id, function (x) { x.ready.shop = 'done'; x.ready.print = 'skip'; });
+      Store.updateCraftData(p.id, function (cd) { cd.cutting.forEach(function (r) { r.cutCount = r.qty; }); }, { undo: false });
+    }
+    if (c === 'alt') SA.__test.setPrep(p.id, function (x) { x.alt.g1 = 'no'; x.alt.g4 = 'yes'; x.alt.g5 = 'no'; });
+    if (c === 'note') {
+      Store.updateCraftData(p.id, function (cd) { cd.steps[1].note = 'Pressed the darts down, not to the centre: looked better on this fabric.'; }, { undo: false });
+      toStep(p, 1);
+      for (var ph = 0; ph < 2; ph++) {
+        var pb = await fakeFigure(w);
+        var k = await SA.__test.addStepPhoto(p.id, Store.project(p.id).craftData.steps[1].id, new w.File([pb], 'photo.png', { type: 'image/png' }));
+        if (k) blobs.push(k);
+      }
+    }
+    if (c === 'finished') toStep(p, 4);
+    if (c === 'explain') toStep(p, 4);
+    show(Store.project(p.id));
+    await sleep(200);
+    if (c === 'ready-sheet') { SA.openSheet('ready', p.id); await sleep(200); }
+    if (c === 'alt') { SA.openSheet('cutting', p.id); await sleep(200); }
+    if (c === 'note') { SA.openSheet('note', p.id); await sleep(600); }
+    if (c === 'explain') { var ch = d.querySelector('button.sw-setup-topstitch'); if (ch) ch.click(); await sleep(200); }
+    if (c === 'finished') { SA.__test.stepDone(p.id); await sleep(400); blobs.push('p:' + p.id + ':made'); }
+    if (c === 'menu-garment') { d.getElementById('c-menu').click(); await sleep(200); }
+  } else if (c === 'real') {
+    // Wave L: a real booklet (tmp-pdf/, gitignored, read at run time, never copied) through the
+    // import sheet's own drop zone: &pdf=sew-swoon-mabel-bag&stage=review|step|ready|cutting|size|board|menu|work|quilttop
+    var PDF = Q.get('pdf'), STAGE = Q.get('stage') || 'step';
+    var res = await fetch('../tmp-pdf/' + PDF + '.pdf');
+    if (!res.ok) throw new Error('no fixture ' + PDF);
+    var buf = await res.arrayBuffer();
+    p = mk('Real ' + PDF, {});
+    show(p);
+    SA.openSheet('import', p.id);
+    await sleep(200);
+    var dlg = d.querySelector('dialog[open]');
+    var zone = Array.prototype.filter.call(dlg.querySelectorAll('*'), function (n) { return typeof n.take === 'function'; })[0];
+    var t0r = Date.now();
+    zone.take(new w.File([buf], PDF + '.pdf', { type: 'application/pdf' }));
+    while (!dlg.querySelector('.sw-review-list') && Date.now() - t0r < 60000) await sleep(200);
+    w.__galleryTimes = { text: Date.now() - t0r };
+    if (STAGE !== 'review') {
+      if (Q.get('pages') === '0') {
+        Array.prototype.forEach.call(dlg.querySelectorAll('.sw-pages-row .check, .sw-figs-row .check'), function (b) { b.click(); });
+      }
+      var imp = Array.prototype.filter.call(dlg.querySelectorAll('.sheet-foot button'), function (b) { return /^Import$/.test(b.textContent); })[0];
+      var captured = false;
+      d.addEventListener('sewingapp:captured', function () { captured = true; });
+      var t1 = Date.now();
+      imp.click();
+      await sleep(400);
+      // an "off" check asks first: go ahead
+      var ask = d.querySelector('dialog[open].sheet-confirm');
+      if (ask) { var go = ask.querySelectorAll('.sheet-foot button'); go[go.length - 1].click(); await sleep(300); }
+      // wait for the page images (if kept) to land
+      var lastN = -1, still = 0;
+      while (Date.now() - t1 < 150000) {
+        await sleep(1000);
+        var n = ((Store.project(p.id).craftData || {}).pages || []).length;
+        var busy = !!d.querySelector('dialog[open] .sheet-import, dialog[open].sheet-import');
+        if (n === lastN && !busy) { if (++still >= 3) break; } else still = 0;
+        lastN = n;
+      }
+      // the quilt model, swatches and unit pictures land after the pages (wave L)
+      var t3 = Date.now();
+      while (!captured && Q.get('pages') !== '0' && Date.now() - t3 < 90000) await sleep(500);
+      w.__galleryTimes.import = Date.now() - t1;
+      w.__galleryTimes.captured = captured;
+      App.closeAllSheets();
+      var mm = Q.get('meas');
+      if (mm) { var v3 = mm.split(','); try { ['bust', 'waist', 'hip'].forEach(function (k, i) { if (v3[i] && isFinite(+v3[i])) Store.setMeasurement(k, +v3[i], 'cm'); }); } catch (e) { /* ignore */ } }
+      if (Q.get('alldone')) Store.updateCraftData(p.id, function (cd) { (cd.steps || []).forEach(function (s) { s.done = true; }); }, { undo: false });
+      var madeN = parseInt(Q.get('made') || '0', 10);
+      if (madeN) Store.updateCraftData(p.id, function (cd) { (cd.units || []).slice(0, madeN).forEach(function (u) { u.done = u.target; }); }, { undo: false });
+      var at = parseInt(Q.get('at') || '0', 10);
+      if (at) toStep(Store.project(p.id), at);
+      show(Store.project(p.id));
+      await sleep(400);
+      if (STAGE === 'ready') { SA.openSheet('ready', p.id); await sleep(300); }
+      if (STAGE === 'cutting') { SA.openSheet('cutting', p.id); await sleep(300); }
+      if (STAGE === 'size') { SA.openSheet('size', p.id); await sleep(300); }
+      if (STAGE === 'menu') { d.getElementById('c-menu').click(); await sleep(300); }
+      if (STAGE === 'work') { d.querySelector('.sw-work-open').click(); await sleep(400); }
+      if (STAGE === 'board' || STAGE === 'quilttop' || STAGE === 'fabric') { w.SewingExtras.open(STAGE, Store.project(p.id)); await sleep(1500); }
+      if (Q.get('size')) { SA.__test.chooseSize(p.id, Q.get('size')); App.closeAllSheets(); if (STAGE === 'fabric') { w.SewingExtras.open('fabric', Store.project(p.id)); await sleep(800); } }
+      // Get ready → Print: the pattern-sheet PDF (&sheetpdf=<fixture>) through "Add the pattern sheets"
+      if (STAGE === 'addsheet' || STAGE === 'sheet' || STAGE === 'sheetreview') {
+        var SPDF = Q.get('sheetpdf');
+        if (SPDF) {
+          var sres = await fetch('../tmp-pdf/' + SPDF + '.pdf');
+          var sbuf = await sres.arrayBuffer();
+          SA.openSheet('addSheet', p.id);
+          await sleep(250);
+          var sdlg = d.querySelectorAll('dialog[open]'); sdlg = sdlg[sdlg.length - 1];
+          var szone = Array.prototype.filter.call(sdlg.querySelectorAll('*'), function (n) { return typeof n.take === 'function'; })[0];
+          var t2 = Date.now();
+          szone.take(new w.File([sbuf], SPDF + '.pdf', { type: 'application/pdf' }));
+          var addB = null;
+          while (Date.now() - t2 < 90000) {
+            await sleep(400);
+            addB = Array.prototype.filter.call(sdlg.querySelectorAll('.sheet-foot button'), function (b) { return /Add to the project/.test(b.textContent); })[0];
+            if (addB && !addB.disabled) break;
+          }
+          w.__galleryTimes.sheet = Date.now() - t2;
+          if (STAGE !== 'sheetreview' && addB && !addB.disabled) {
+            addB.click();
+            await sleep(500);
+            var sask = d.querySelector('dialog[open].sheet-confirm');
+            if (sask) { var sgo = sask.querySelectorAll('.sheet-foot button'); sgo[sgo.length - 1].click(); await sleep(500); }
+            if (STAGE === 'addsheet') { App.closeAllSheets(); SA.openSheet('ready', p.id); await sleep(300); }
+          }
+        } else if (STAGE === 'sheet') { SA.openSheet('sheet', p.id); await sleep(400); }
+      }
+      var pr = Store.project(p.id);
+      var pd = S.normalize(pr.craftData, pr);
+      (pd.pages || []).forEach(function (pg) { blobs.push(pg.blobKey); });
+      (pd.steps || []).forEach(function (s) { if (s.fig && s.fig.blobKey) blobs.push(s.fig.blobKey); });
+      w.__galleryTimes.pages = (pd.pages || []).length;
+      w.__galleryTimes.steps = pd.steps.length;
+      w.__galleryTimes.cutting = pd.cutting.length;
+      w.__galleryTimes.figs = pd.steps.filter(function (s) { return s.fig && s.fig.kind === 'crop'; }).length;
+      w.__galleryTimes.kind = pd.kind;
+      w.__galleryTimes.unitPics = (pd.units || []).filter(function (u) { return u.pic; }).length;
+      w.__galleryTimes.name = pr.name;
+      w.__galleryTimes.ready = SA.readySteps(p.id).map(function (r) { return r.key + ':' + r.state; }).join(',');
+      w.__galleryTimes.alts = SA.__test.altGroups(p.id).map(function (g) { return g.piece + '[' + g.rows.map(function (r) { return r.label; }).join('/') + ']'; }).join(';');
+    }
+    // The whole BlobStore prefix of this project goes on pagehide (quilt model, swatches too).
+    blobs.push('p:' + p.id + ':');
+  } else if (c === 'sample') {
+    var sm = SA.__test.sample();
+    p = Store.createProject({ craft: 'sewing', name: sm.name, emoji: sm.emoji, craftData: sm.craftData });
+    made.push(p.id);
+    show(p);
+    await sleep(200);
+  } else if (c === 'missed') {
+    p = mk('Test Wrap Dress', {});
+    show(p);
+    await importText(p, GARMENT_TEXT.replace('3. Insert the invisible zip', 'Insert the invisible zip'));
   } else if (c === 'import') {
     p = mk('Test Wrap Dress', {});
     show(p);
@@ -314,9 +474,13 @@ async function scene(w, d, KEY, made, blobs) {
   }
   // Toasts fade; give the figure blob and fonts a moment, then report the layout.
   await sleep(400);
+  // A toast left over from the set-up is not part of the screen being reviewed.
+  if (!/^(finished)$/.test(c)) Array.prototype.forEach.call(d.querySelectorAll('.toast'), function (t) { t.remove(); });
   var btn = d.getElementById('sw-step-btn'), link = d.querySelector('.sw-step-link');
   var r = function (n) { if (!n || n.hidden || !n.getClientRects().length) return null; var b = n.getBoundingClientRect(); return Math.round(b.top) + '–' + Math.round(b.bottom); };
-  w.__galleryReport = { card: c, button: r(btn), link: r(link), scrollW: d.documentElement.scrollWidth };
+  var tapeHost = d.querySelector('.sw-tape-host');
+  w.__galleryReport = { card: c, button: r(btn), link: r(link), scrollW: d.documentElement.scrollWidth, real: w.__galleryTimes || undefined,
+    tape: tapeHost ? { h: Math.round(tapeHost.getBoundingClientRect().height), html: tapeHost.innerHTML.slice(0, 400) } : undefined };
   document.body.setAttribute('data-report', JSON.stringify(w.__galleryReport));
 }
 </script>

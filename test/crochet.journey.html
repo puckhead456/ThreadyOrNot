@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Crochet journey audit (wave L, crochet-engine)</title>
+<style>
+  body { font: 13px/1.4 Menlo, Consolas, monospace; background:#111; color:#eee; padding:16px; }
+  .pass { color:#7bd389; }
+  .fail { color:#ff6b6b; background:#2a1414; }
+  .skip { color:#c9a96b; }
+  .group { margin-top:18px; font-weight:bold; color:#9cf; border-bottom:1px solid #333; padding-bottom:4px; }
+  #summary { margin-top:20px; font-size:18px; font-weight:bold; }
+  #summary.ok { color:#7bd389; }
+  #summary.bad { color:#ff6b6b; }
+  .note { color:#aaa; }
+  table { border-collapse: collapse; margin: 6px 0 14px; }
+  td, th { border: 1px solid #333; padding: 1px 5px; vertical-align: top; font-size: 12px; }
+  th { color: #9cf; }
+</style>
+</head>
+<body>
+<h1>Crochet journey audit (wave L, crochet-engine)</h1>
+<p class="note">
+  Drives the store the way the app does for one size per crochet garment: the PDF's text through
+  <code>PdfText</code>, <code>Store.splitSections(text)</code>, <code>Store.importPatternSections</code>
+  with the size into a NEW project (stretch numbering on, as the app creates it), then the counter
+  row by row (<code>jumpToRow</code>, "I'm at the length") and asserts the line, count, target,
+  repeat position and unit word against the pattern. Fixtures are read from <code>../tmp-pdf</code>
+  at run time (copyrighted, never committed); a missing file skips its group.
+  <code>?dump=&lt;file&gt;&amp;size=N&amp;rows=N[&amp;part=re][&amp;lines=1][&amp;end=row,row]</code>
+  prints what the counter shows per row.
+</p>
+<div id="out">Loading fixtures...</div>
+<div id="summary"></div>
+
+<script src="../js/patterns.js"></script>
+<script src="../js/vendor/pdf.min.js"></script>
+<script src="../js/vendor/pdf.worker.min.js"></script>
+<script src="../js/pdftext.js"></script>
+<script src="../js/store.js"></script>
+<script>
+'use strict';
+
+(function () {
+  if (!window.pdfjsLib || !window.pdfjsLib.GlobalWorkerOptions) return;
+  var src = '../js/vendor/pdf.worker.min.js';
+  try {
+    Object.defineProperty(window.pdfjsLib.GlobalWorkerOptions, 'workerSrc', {
+      get: function () { return src; }, set: function () {}, configurable: true
+    });
+  } catch (e) { window.pdfjsLib.GlobalWorkerOptions.workerSrc = src; }
+})();
+
+var out = document.getElementById('out');
+out.textContent = '';
+var passed = 0, failed = 0, skipped = 0;
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function log(ok, label, detail) {
+  if (ok) passed++; else failed++;
+  out.appendChild(el('div', ok ? 'pass' : 'fail', (ok ? 'PASS' : 'FAIL') + ' - ' + label + (detail ? '  (' + detail + ')' : '')));
+  if (!ok) console.error(label, detail || '');
+}
+function skip(label) { skipped++; out.appendChild(el('div', 'skip', 'SKIP - ' + label)); }
+function group(t) { out.appendChild(el('div', 'group', t)); }
+function js(x) { return JSON.stringify(x); }
+function eq(a, b, label) { var A = js(a), B = js(b); log(A === B, label, A === B ? '' : 'expected ' + B + ' got ' + A); }
+function ok(c, label, detail) { log(!!c, label, c ? '' : detail); }
+
+var TEST_KEY = 'stitchkeeper-wavel-crochet-journey';
+try { localStorage.removeItem(TEST_KEY); } catch (e) { /* ignore */ }
+Store.__setKeyForTests(TEST_KEY);
+
+function cacheGet(key) { try { return sessionStorage.getItem(key); } catch (e) { return null; } }
+function cacheSet(key, v) { try { sessionStorage.setItem(key, v); } catch (e) { /* quota */ } }
+
+/** The fixture's text (the same sessionStorage cache as the other fixture pages). */
+function extract(name) {
+  if (/\.txt$/i.test(name)) {
+    return fetch('../tmp-pdf/' + name, { cache: 'no-store' }).then(function (r) {
+      if (r.status === 404) return { missing: true };
+      return r.text().then(function (t) { return { text: t }; });
+    }, function () { return { missing: true }; });
+  }
+  var key = 'pfx.v1:' + name;
+  var hit = cacheGet(key);
+  if (hit) { try { var o0 = JSON.parse(hit); if (o0 && o0.text) return Promise.resolve(o0); } catch (e) { /* re-read */ } }
+  var path = '../tmp-pdf/' + name;
+  return fetch(path, { method: 'HEAD', cache: 'no-store' }).then(function (res) {
+    if (res.status === 404) return { missing: true };
+    return fetch(path, { cache: 'no-store' }).then(function (r) { return r.blob(); })
+      .then(function (b) { return window.PdfText.extract(b); })
+      .then(function (r) {
+        var o = { text: r.text, pages: r.pages };
+        cacheSet(key, JSON.stringify(o));
+        return o;
+      }, function (err) { return { error: (err && err.message) || String(err) }; });
+  }, function () { return { missing: true }; });
+}
+
+/**
+ * Import a fixture as the New project sheet does for crochet: every section,
+ * the picked size, the whole text for sizes / gauge / abbreviations.
+ * `opts.old` makes the project the way a project saved before this wave is
+ * (no stretch numbering).
+ */
+function importFixture(name, opts) {
+  opts = opts || {};
+  return extract(name).then(function (x) {
+    if (!x || x.missing || x.error || !x.text) return null;
+    var secs = Store.splitSections(x.text);
+    if (opts.group) {
+      var g = String(opts.group).toLowerCase();
+      secs = secs.filter(function (s) { return s.group && String(s.group).toLowerCase().indexOf(g) >= 0; });
+    }
+    var p = Store.createProject({ name: name, templateId: 'blank' });
+    if (opts.old && Store.setRowPhases) Store.setRowPhases(p.id, false);
+    Store.importPatternSections(p.id, secs, { mode: 'parts', text: x.text, size: typeof opts.size === 'number' ? opts.size : null });
+    return { project: Store.project(p.id), sections: secs, text: x.text };
+  });
+}
+
+function partNamed(proj, re) {
+  var ps = Store.project(proj.id).parts;
+  for (var i = 0; i < ps.length; i++) if (re.test(ps[i].name)) return ps[i];
+  return null;
+}
+function fresh(proj, prt) { return Store.part(Store.project(proj.id), prt.id); }
+/** Put the counter on row `row` (the row being worked) and return the fresh part. */
+function at(proj, prt, row) { Store.jumpToRow(proj.id, prt.id, row); return fresh(proj, prt); }
+function shown(prt, row) {
+  var li = Store.lineInfo ? Store.lineInfo(prt, row) : null;
+  var l = li ? li.shown : Store.lineForRow(prt, row);
+  return l ? String(l.text || '') : null;
+}
+
+/* ---- ?dump= : what the counter shows, row by row ----------------------- */
+var Q = {};
+location.search.replace(/^\?/, '').split('&').forEach(function (kv) { if (!kv) return; var p = kv.split('='); Q[decodeURIComponent(p[0])] = decodeURIComponent(p[1] || ''); });
+
+function dumpFixture() {
+  group('dump ' + Q.dump);
+  return importFixture(Q.dump, { size: Q.size ? +Q.size : null, old: !!Q.old }).then(function (r) {
+    if (!r) { skip(Q.dump + ' not found'); return; }
+    var proj = r.project;
+    out.appendChild(el('div', 'note', 'sizes ' + js(proj.sizes) + ' size ' + js(proj.size) + ' rowPhases ' + js(proj.rowPhases) +
+      ' sections ' + js(r.sections.map(function (s) { return s.name + (s.group ? ' [' + s.group + ']' : ''); }))));
+    if (Q.text) { var pt = el('pre'); pt.textContent = r.text; out.appendChild(pt); }
+    var rows = Q.rows ? +Q.rows : 40;
+    proj.parts.forEach(function (prt) {
+      if (Q.part && !new RegExp(Q.part, 'i').test(prt.name)) return;
+      if (Q.end) Q.end.split(',').forEach(function (n) { at(proj, prt, +n + 1); if (Store.endStretch) Store.endStretch(proj.id, prt.id); });
+      out.appendChild(el('h3', null, prt.name + ' ×' + prt.makeCount + ' target ' + prt.targetRows + ' group ' + prt.group + ' word ' + (prt.rowWord || '')));
+      if (Q.lines) {
+        var pre = el('pre');
+        var ls = Store.linesFor ? Store.linesFor(prt) : [];
+        pre.textContent = ls.filter(function (l) { return !l.consumed; }).map(function (l) {
+          return [l.index, l.row, l.rowEnd, l.kind, l.count, l.countSource || '', l.repeatOf ? js([l.repeatOf, l.repeatFrom, l.repeatTo, l.repeatTimes]) : '',
+            l.counts ? 'C' + (l.countsFrom || '') + js(l.counts) : '', l.prevCount != null ? 'P' + l.prevCount : '',
+            l.lengthEstimate ? 'LEN' + js(l.lengthEstimate) : '', l.until ? 'UNTIL' + js(l.until) : '', l.approxRow ? '≈row' : '', l.stretch ? 'ST' + js({ key: l.stretch.key, start: l.stretch.start, end: l.stretch.end }) : '',
+            String(l.text)].join(' | ');
+        }).join('\n');
+        out.appendChild(pre);
+      }
+      var t = el('table'), head = el('tr');
+      ['row', 'line (shown)', 'repeat', 'target', 'stretch'].forEach(function (x) { head.appendChild(el('th', null, x)); });
+      t.appendChild(head);
+      for (var r0 = 1; r0 <= rows; r0++) {
+        var p = at(proj, prt, r0);
+        var tr = el('tr');
+        var li = Store.lineInfo ? Store.lineInfo(p, r0) : null;
+        var st = Store.stretchInfo ? Store.stretchInfo(p) : null;
+        var ti = Store.currentTargetInfo ? Store.currentTargetInfo(p) : null;
+        [r0, (shown(p, r0) || '—'), li && li.via ? js([li.k, li.n, li.cycle, li.of]) : (li && li.unsure ? 'unsure' : ''),
+          ti ? (ti.value === null ? '' : (ti.computed ? '≈' : '') + ti.value) : Store.targetFor(p, r0),
+          st ? js([st.state, st.row, st.of, st.estimate && st.estimate.rows]) : ''].forEach(function (v) { tr.appendChild(el('td', null, v === null || v === undefined ? '' : String(v))); });
+        t.appendChild(tr);
+      }
+      out.appendChild(t);
+    });
+  });
+}
+
+/* ---- the audit ---------------------------------------------------------- */
+
+var JOURNEYS = [];
+function journey(title, fn) { JOURNEYS.push({ title: title, fn: fn }); }
+
+function run() {
+  var chain = Promise.resolve();
+  if (Q.dump) chain = chain.then(dumpFixture);
+  else JOURNEYS.forEach(function (j) {
+    chain = chain.then(function () {
+      group(j.title);
+      try { return Promise.resolve(j.fn()).catch(function (e) { log(false, j.title + ' threw', e && e.stack ? e.stack : String(e)); }); }
+      catch (e) { log(false, j.title + ' threw', e && e.stack ? e.stack : String(e)); }
+    });
+  });
+  chain.then(function () {
+    try { localStorage.removeItem(TEST_KEY); } catch (e) { /* ignore */ }
+    var s = document.getElementById('summary');
+    s.textContent = passed + ' passed, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : '');
+    s.className = failed ? 'bad' : 'ok';
+  });
+}
+
+// JOURNEYS-START
+function walk(proj, prt, row) {
+  var p = at(proj, prt, row);
+  var li = Store.lineInfo(p, row);
+  var ti = Store.currentTargetInfo(p);
+  var si = Store.stretchInfo(p);
+  return { p: p, text: li ? String(li.shown.text || '') : null, li: li, target: ti.value, approx: !!ti.computed, si: si };
+}
+
+journey('Caron cuff-to-cuff cardigan, size M: the counter follows the pattern (tester friction 1-5, 8)', function () {
+  return importFixture('crochet-caron-cuff-cardigan.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('crochet-caron-cuff-cardigan.pdf is not in tmp-pdf'); return; }
+    var proj = r.project;
+    eq(proj.rowPhases, true, 'a new crochet import numbers its stretches on their own');
+    eq(proj.parts.map(function (q) { return q.name; }), ['Cardigan', 'Cuffs', 'Collar Edging'],
+      'one-piece cardigan: one "Cardigan" part (the pattern: "worked side to side in 1 piece"), then the cuffs and the collar');
+    var c = partNamed(proj, /^Cardigan$/);
+    // pattern truth (M): foundation 40; 1st row even; rep 6 more -> rows 1-7 at 40
+    var w1 = walk(proj, c, 1);
+    eq([w1.target, w1.approx], [40, true], 'row 1 works even on the foundation\'s 40 (≈, worked out; never "count unknown")');
+    var w4 = walk(proj, c, 4);
+    eq([/^1st row: Ch 2/.test(w4.text), w4.li.cycle, w4.li.of], [true, 4, 7], 'row 4 shows the 1st row, "repeat 4 of 7"');
+    // Shape sleeve row 1 = row 8: the whole row, 40 + an increase each end = 42
+    var w8 = walk(proj, c, 8);
+    ok(/2 hdc in last hdc\. Turn\.$/.test(w8.text), 'row 8 (Shape sleeve 1st row) is the whole wrapped row, to its "Turn."', w8.text);
+    eq([w8.target, w8.approx], [42, true], 'row 8 is ≈ 42 (never ≈ 2 from half a line)');
+    var w10 = walk(proj, c, 10), w11 = walk(proj, c, 11);
+    eq([/^1st row: \(RS\)/.test(w10.text), w10.li.k, w10.li.n, w10.li.cycle, w10.li.of, w10.target], [true, 1, 2, 2, 12, 44],
+      'row 10 under "Rep last 2 rows 11 times more" is the increase row, repeat 2 of 12, ≈ 44');
+    eq([/^2nd row:/.test(w11.text), w11.li.k, w11.target], [true, 2, 44], 'row 11 is the plain row, ≈ 44');
+    eq(walk(proj, c, 31).target, 64, 'row 31 ends the sleeve increases on 64 (printed "64 (64-68-68-72-72) hdc")');
+    // the 13" stretch is a step on the counter
+    var w32 = walk(proj, c, 32);
+    ok(/^Cont even in pat until work from beg measures 13/.test(w32.text), 'row 32 is "Cont even ... measures 13"" (it used to be skipped)', w32.text);
+    eq(w32.si && [w32.si.state, w32.si.row, w32.si.count], ['open', 1, 64], 'an open stretch on 64 sts');
+    ok(w32.si && w32.si.estimate && w32.si.estimate.approx && w32.si.estimate.rows >= 1 && w32.si.estimate.rows <= 4,
+      'its gauge estimate (12 hdc and 10 rows = 4") is a ≈ hint of a few rows, not a target', JSON.stringify(w32.si && w32.si.estimate));
+    eq(Store.project(proj.id).parts[0].targetRows, null, 'no row target while the stretch is open');
+    eq(walk(proj, c, 40).text && /^Cont even/.test(walk(proj, c, 40).text), true, 'every row from 32 on is the stretch until it is ended');
+    at(proj, c, 34);
+    var end = Store.endStretch(proj.id, c.id);
+    eq(end && [end.event, end.rows], ['stretchEnd', 2], '"I\'m at the length" after 2 rows ends the stretch');
+    var n = [34, 35, 36, 37, 38, 39].map(function (k) { var x = walk(proj, c, k); return [/^Next 6 rows/.test(x.text), x.target, x.approx]; });
+    eq(n, [[true, 68, true], [true, 72, true], [true, 76, true], [true, 80, true], [true, 84, true], [true, 88, false]],
+      '"Next 6 rows" are rows 34-39 after the stretch, +4 a row: ≈68 ... ≈84, then the printed 88 (not 88 on every row)');
+    eq([walk(proj, c, 40).target, walk(proj, c, 40).approx, walk(proj, c, 41).target], [114, true, 140], 'Shape sides: ≈114, then the printed 140');
+    var w42 = walk(proj, c, 42);
+    var w44 = walk(proj, c, 44);
+    eq([w42.li.unsure, /^Work a further 14 \(16/.test(w42.text), w42.li.span, w44.li.span, w42.target], [false, true, { k: 1, of: 16 }, { k: 3, of: 16 }, 140],
+      '"Work a further 14 (16-...) rows even" shows its own sentence with "row k of 16" (M reads 16), on ≈140');
+    var w58 = walk(proj, c, 58);
+    eq([/Skip first 71/.test(w58.text), w58.target, w58.approx], [true, 69, false], 'row 58 shapes the back neck: printed 69');
+    var w91 = walk(proj, c, 91);
+    eq([/Skip first 26/.test(w91.text), /hdc rem\.$/.test(w91.text), w91.target, w91.approx], [true, true, 88, false],
+      'row 91: the printed count at the end of the step is 88 ("hdc rem"), never the 26 stitches skipped');
+    var w93 = walk(proj, c, 93), w94 = walk(proj, c, 94);
+    // pattern truth: "Rep last 2 rows twice more. 64 hdc." - three workings take 88 to 64
+    eq([/Sl st across first 4/.test(w93.text), w93.target, w93.approx, w94.target], [true, 80, true, 80],
+      'rows 93-94 (left sleeve decrease + plain row) are ≈ 80, worked out from the printed 64 three workings on (never a stale 88)');
+    eq([walk(proj, c, 95).target, walk(proj, c, 97).target], [72, 64], '...then ≈ 72 and ≈ 64');
+    eq(walk(proj, c, 98).target, 64, 'row 98 ends "Rep last 2 rows twice more" on the printed 64');
+    var w99 = walk(proj, c, 99);
+    eq(w99.si && [w99.si.state, w99.si.line.stretch.parser.ends.kind, w99.si.line.stretch.parser.ends.of], ['open', 'sameAs', 'Right Sleeve'],
+      'row 99 is the "same length as Right Sleeve" stretch');
+    // sections inside the one part
+    var secs = Store.partSections(Store.project(proj.id).parts[0]).map(function (s) { return s.name; });
+    eq(secs, ['Cardigan', 'Shape Sleeve', 'Shape Sides', 'Shape Back Neck', 'Shape Sides', 'Shape Left Sleeve'],
+      'the shaping headings are sections inside the part');
+    var sa = Store.sectionAt(Store.project(proj.id).parts[0], 10);
+    eq(sa && [sa.name, sa.row], ['Shape Sleeve', 3], 'row 10 is row 3 of "Shape Sleeve" (the counter can say so)');
+  });
+});
+
+journey('Caron: a project saved before wave L keeps its numbering (no stretch phases)', function () {
+  return importFixture('crochet-caron-cuff-cardigan.pdf', { size: 1, old: true }).then(function (r) {
+    if (!r) { skip('crochet-caron-cuff-cardigan.pdf is not in tmp-pdf'); return; }
+    var c = partNamed(r.project, /^Cardigan$/);
+    Store.setRowPhases(r.project.id, false);
+    var p = fresh(r.project, c);
+    eq([Store.isPhasePart(p), Store.stretchInfo(at(r.project, c, 32)), /^Next 6 rows/.test(Store.lineForRow(p, 32).text)], [false, null, true],
+      'without rowPhases: no stretch, row 32 is "Next 6 rows" as the parser numbers it (≈ rows)');
+    ok(Store.setRowPhases(r.project.id, true) && Store.stretchInfo(at(r.project, c, 32)), 'the ⋯ switch (Store.setRowPhases) turns the stretch numbering on, one undo step');
+  });
+});
+journey('Patons mesh cardigan, size M: repeats, the V-neck\'s "then 1st row once", stretches', function () {
+  return importFixture('crochet-patons-mesh-cardigan.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('crochet-patons-mesh-cardigan.pdf is not in tmp-pdf'); return; }
+    var proj = r.project;
+    var rf = partNamed(proj, /^Right Front$/), vn = partNamed(proj, /^Shape V-Neck$/), sv = partNamed(proj, /^Sleeves: Body Of Sleeve$/), rib = partNamed(proj, /^Ribbing$/);
+    ok(rf && vn && sv && rib, 'the pieces are imported');
+    if (!rf || !vn || !sv || !rib) return;
+    // "Rep last row 1 (1-3-3-5-5) time(s) more. 6 (8-7-8-8-10) X-sts." at M: one more row
+    var w3 = walk(proj, rf, 3);
+    eq([/^2nd row:/.test(w3.text), w3.target], [true, 8], 'Right Front row 3 repeats the 2nd row once (M: "1 time more"), on the printed 8');
+    eq(fresh(proj, rf).targetRows, 3, 'Right Front is 3 rows at M (the times were read for this size)');
+    // V-neck M: rows 1-2, "Rep last 2 rows 2 times more, then 1st row once" = rows 3-7, Next 2 rows 8-9
+    var v7 = walk(proj, vn, 7), v8 = walk(proj, vn, 8);
+    eq([/^1st row: \(WS\)/.test(v7.text), /^Next 2 rows/.test(v8.text), fresh(proj, vn).targetRows], [true, true, 9],
+      'V-neck row 7 is the 1st row once more, the "Next 2 rows" are 8-9 (they were one row early)');
+    // Body of Sleeve: "Rep 3rd to 5th rows 3 times more" grows 2 every working
+    var s8 = walk(proj, sv, 8), s7 = walk(proj, sv, 7);
+    eq([/^5th row:/.test(s8.text), s8.li.k, s8.li.n, s8.li.cycle, s8.li.of, s8.target, s8.approx], [true, 3, 3, 2, 4, 19, true],
+      'sleeve row 8 under "Rep 3rd to 5th rows" is the 5th row, repeat 2 of 4, ≈ 19 (never row 5\'s 17: each working ends 2 more)');
+    eq(s7.target, null, '...the rows inside a working have no count the app can vouch for');
+    var s14 = walk(proj, sv, 14);
+    eq(s14.target, 23, 'sleeve row 14 ends the repeat on the printed 23 (the size list wrapped onto the next line)');
+    // "Next row: ..." / "Rep last row until work from beg measures 17" ...": no number of times
+    var s18 = walk(proj, sv, 18);
+    eq([/^Next row:/.test(s18.text), s18.li.cycle >= 2, s18.li.of], [true, true, null],
+      'sleeve row 18 is the "Next row" again, "repeat k" with no total (the pattern says "until it measures", the 82 was the gauge\'s rows)');
+    // the ribbing's length, turned into rows by the pattern's own gauge, keeps
+    // its ≈ row target (as the collar's 6" ≈ 15 rows the tester liked)
+    var b3 = walk(proj, rib, 3);
+    eq([b3.si, b3.target], [null, 10], 'the ribbing "until it measures" keeps the ≈ rows its gauge gives, on 10 sc');
+  });
+});
+
+journey('Wheat Stitch cardigan, size S: wrapped rows, size-own sleeve blocks', function () {
+  return importFixture('cardigan.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('cardigan.pdf is not in tmp-pdf'); return; }
+    var proj = r.project;
+    var fs = partNamed(proj, /^First Section$/), sl = partNamed(proj, /^Sleeves$/);
+    ok(fs && sl, 'First Section and Sleeves are imported');
+    if (!fs || !sl) return;
+    ok(/blo sc 10, turn\./.test(walk(proj, fs, 1).text), 'rows 1-2 end "...blo sc 10, turn." (were cut before "10, turn")', walk(proj, fs, 1).text);
+    ok(/across, turn\.$/.test(walk(proj, fs, 3).text), 'rows 3-4 end "across, turn." (the "turn." had wrapped)');
+    var w9 = walk(proj, fs, 9);
+    eq([/^Rows 5-6:/.test(w9.text), w9.li.k, w9.li.n], [true, 1, 4], 'row 9 under "Repeat Rows 5-8" is the puff row (row 1 of 4)');
+    var w20 = walk(proj, sl, 20);
+    ok(/^Size Small:/.test(w20.text) && /36 sts/.test(w20.text) && w20.target === null,
+      'sleeve round 20 at S shows the Size Small block (decrease to 36), with no target - never the XS sentence on 58', w20.text + ' / ' + w20.target);
+  });
+});
+
+journey('Lion Brand log cabin pullover, size M: a size\'s own last row', function () {
+  return importFixture('crochet-lionbrand-logcabin-pullover.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('crochet-lionbrand-logcabin-pullover.pdf is not in tmp-pdf'); return; }
+    var fr = partNamed(r.project, /^Front$/);
+    ok(fr, 'Front is imported');
+    if (!fr) return;
+    eq([fresh(r.project, fr).targetRows, /^Rows 2-24 \(26/.test(walk(r.project, fr, 26).text)], [26, true],
+      '"Rows 2-24 (26, 28, ...)" runs to row 26 at M (was 24 for every size)');
+  });
+});
+journey('Blankets and accessories: repeats name their row, no count from a round the app cannot fill', function () {
+  return importFixture('crochet-premier-sparkling-wrap.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('crochet-premier-sparkling-wrap.pdf is not in tmp-pdf'); return; }
+    var w = r.project.parts[0], x5 = walk(r.project, w, 5);
+    eq([/^Row 3:/.test(x5.text), x5.li.k, x5.li.n], [true, 1, 2], 'wrap row 5 under "Rows 5-44: Rep Rows 3 and 4." is Row 3 (the line\'s own "Rows 5-44" is not the rows it repeats)');
+    ok(/rep from \* across; turn\.$/.test(walk(r.project, w, 2).text), 'wrap row 2 is whole to its "turn." (was cut at "...sc in next sc; rep")', walk(r.project, w, 2).text);
+  }).then(function () {
+    return importFixture('crochet-stylecraft-hex-socks.pdf', { size: 1 }).then(function (r) {
+      if (!r) { skip('crochet-stylecraft-hex-socks.pdf is not in tmp-pdf'); return; }
+      var leg = partNamed(r.project, /^Leg Lengthening/);
+      if (!leg) { skip('no Leg Lengthening part'); return; }
+      eq(walk(r.project, leg, 1).target, null, 'hex socks leg round 1 ("3tr in spaces between each 3tr group to last corner space") is not ≈ 7: no count from a round with nothing to go round');
+    });
+  });
+});
+
+journey('Amigurumi bee (3 sizes): lines the PDF cut are whole, the title is the pattern\'s', function () {
+  return importFixture('crochet-bee-sizes.pdf', {}).then(function (r) {
+    if (!r) { skip('crochet-bee-sizes.pdf is not in tmp-pdf'); return; }
+    var wings = r.project.parts.filter(function (q) { return /^Wings?$/.test(q.name); });
+    ok(wings.length >= 2, 'the wings of each size are imported');
+    var cut = wings.filter(function (w) { return /on the loop that$/.test(String(Store.lineForRow(w, 1).text)); });
+    eq(cut.length, 0, 'every size\'s wing round 1 reads to "...is currently on your hook" (was cut at "the loop that")');
+    var notes = [];
+    r.project.parts.forEach(function (q) { Store.linesFor(q).forEach(function (l) { if (!l.consumed && l.kind === 'row') notes = notes.concat(l.notes || []); }); });
+    ok(notes.some(function (n) { return /safety eyes \(see photo\) and start stuffing/.test(n); }) &&
+       !notes.some(function (n) { return /^start stuffing$/.test(n); }),
+      'the side note split over two lines is ONE note ("... and start stuffing"), never a stray "start stuffing"');
+    var halves = [];
+    r.project.parts.forEach(function (q) { Store.linesFor(q).forEach(function (l) { if (l.kind === 'note' && /^start stuffing$/.test(String(l.text).trim())) halves.push(!!l.noteAttached); }); });
+    ok(halves.length && halves.every(Boolean), 'the note lines folded into that row note carry noteAttached (the sheet shows the note once)', JSON.stringify(halves));
+    eq(Patterns.title(r.text), 'Amigurumi Bee', 'Patterns.title: "Amigurumi Bee" (not the file name)');
+  });
+});
+// JOURNEYS-END
+
+run();
+</script>
+</body>
+</html>

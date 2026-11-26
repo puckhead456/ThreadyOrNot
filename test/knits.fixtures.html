@@ -1327,7 +1327,8 @@ function runWaveK() {
     eq(lb && lb[3].pages, { from: 12, to: 15 }, 'P7 Icelandic shawl: pages 12-15 (research §4d) - only charts on these pages are its own');
     eq(lb && lb[2].sizes, ['32 1/2"', '35"', '39"', '42 1/2"', '46 1/2"', '51"'], 'P7 Henley: its own six sizes');
     var lps = waveParts(lc);
-    eq(lps.filter(function (s) { return s.unread; }).map(function (s) { return s.name + '@' + s.group.index; }), ['Oriel Lace Blouse@1', 'Spectrum Scarf@4', 'Arrowhead Shawl@8'],
+    ok(lps.some(function (s) { return s.unread && s.proseWhy && s.name === 'Hem'; }), 'Henley Hem (mostly sentences before its first numbered row) is offered as its text, in order (proseWhy)');
+    eq(lps.filter(function (s) { return s.unread && !s.proseWhy; }).map(function (s) { return s.name + '@' + s.group.index; }), ['Oriel Lace Blouse@1', 'Spectrum Scarf@4', 'Arrowhead Shawl@8'],
       'E12 lace book: the three patterns with no rows read are offered as one unread part each, at their book index');
     eq(partNamed(lps, 'Icelandic Lace Shawl', 'Shawl').group.index, 3, 'P7: group.index is the place in the contents (Icelandic = 3)');
   }
@@ -1450,8 +1451,12 @@ function runWaveK() {
     var scf = partNamed(sbp, 'Stranded Boot Stockings', 'Cuff'), scl = scf ? K.parse(scf.text) : [];
     eq(scl.filter(function (l) { return l.kind === 'row'; }).length, 0, 'KS4 Stranded Boot: the Cuff holds no heel rows now');
     var cst = (scl.stretches || [])[0], cstL = cst ? scl[cst.line] : null;
-    eq(cst && [cst.ends.value, cst.count, cstL.kind === 'setup' ? cst.within : 'own line'], [3, 84, 'own line'],
-      'KS5 Stranded Boot Cuff: the 3" rib stretch is on its own line, after the cast-on (84 sts)');
+    // (wave L: the wrapped "place / marker (pm), and join" is one sentence now,
+    // so the cast-on and the rib are one line: the cast-on first, then the stretch)
+    eq(cst && [cst.ends.value, cst.count, cstL.kind === 'setup' ? cst.within : 'own line'], [3, 84, true],
+      'KS5 Stranded Boot Cuff: the 3" rib stretch comes after the cast-on (84 sts), inside its sentence');
+    ok(cstL && /^Cuff: With MC, CO 84 sts\..*place marker \(pm\), and join in the rnd/.test(cstL.text),
+      'KS5b Stranded Boot Cuff: the line starts with the cast-on, never mid-sentence ("marker (pm), and join ...")', cstL && cstL.text.slice(0, 80));
   }
   // ---- release audit (docs/wave-k/knit-audit.md)
   if (bf) {

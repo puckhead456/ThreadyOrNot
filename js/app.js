@@ -178,12 +178,28 @@
   }
 
   function rowWordAt(project, prt, row, caps) {
-    var w = rowModeAt(project, prt, row) === 'rounds' ? 'Round' : 'Row';
+    var kw = knitRowWord(project, prt, row);
+    var w = kw ? (kw === 'rnd' ? 'Round' : 'Row') : (rowModeAt(project, prt, row) === 'rounds' ? 'Round' : 'Row');
     return caps ? w.toUpperCase() : w;
   }
 
   function shortRowWordAt(project, prt, row) {
+    var kw = knitRowWord(project, prt, row);
+    if (kw) return kw === 'rnd' ? 'Rnd' : 'Row';
     return rowModeAt(project, prt, row) === 'rounds' ? 'Rnd' : 'Row';
+  }
+
+  /**
+   * Round 7 (counter-ux, knit-engine §16d): a knitting part's word for one row
+   * ('rnd' | 'row') — a sock part can be rounds (the leg) then rows (the heel
+   * flap). Null for crochet, an older store, or a row it cannot say.
+   */
+  function knitRowWord(project, prt, row) {
+    if (!project || project.craft !== 'knitting' || !prt || typeof Store.rowWordAt !== 'function' || !(row >= 1)) return null;
+    try {
+      var w = Store.rowWordAt(prt, row);
+      return w === 'rnd' || w === 'row' ? w : null;
+    } catch (e) { return null; }
   }
 
   /** Wave G: the size groups of a project ([] for a one-size pattern). */
@@ -193,7 +209,11 @@
 
   /** Wave G: "Medium · " in front of a part's name when the project has sizes. */
   function groupPrefix(p, prt) {
-    return prt && prt.group && projectGroups(p).length ? prt.group + ' · ' : '';
+    if (!(prt && prt.group && projectGroups(p).length)) return '';
+    // round 7: a part named like its group ("Flying Trapeze Socks · Flying
+    // Trapeze Socks") says it once
+    if (String(prt.group).trim().toLowerCase() === String(prt.name || '').trim().toLowerCase()) return '';
+    return prt.group + ' · ';
   }
 
   /* ---- Which way up a piece was worked (3D wave C) ---- */
@@ -346,6 +366,7 @@
 
     els.homeEmpty = $('#home-empty');
     els.welcome = $('#welcome-card');
+    els.fab = $('#btn-new');
     els.homeList = $('#home-list');
     els.finishedWrap = $('#home-finished');
     els.finishedToggle = $('#finished-toggle');
@@ -522,8 +543,14 @@
       });
       node.appendChild(act);
     }
+    // wave L round 4: a tap on the message itself puts it away
+    on(node.firstChild, 'click', function () { dismiss(); });
     els.toasts.appendChild(node);
-    timer = setTimeout(dismiss, opts.ms || 2600);
+    // wave L: a toast with an action (Undo above all) stays long enough to reach it,
+    // and never more than three stack up
+    var ms = opts.ms || (opts.actionText ? 6000 : 2600);
+    timer = setTimeout(dismiss, ms);
+    while (els.toasts.childNodes.length > 3) els.toasts.removeChild(els.toasts.firstChild);
     return dismiss;
   }
 
@@ -621,7 +648,7 @@
   }
 
   /** One banner, whatever kind of write failure put it there. */
-  function showStorageBanner(kind) {
+  function showStorageBanner(kind, words) {
     var calm = kind === 'private';
     storageBannerKind = kind || 'quota';
     var actions = [];
@@ -633,7 +660,8 @@
     showBanner({
       id: 'storage',
       tone: calm ? 'calm' : 'danger',
-      text: calm ? PRIVATE_TEXT : QUOTA_TEXT,
+      // wave L (data Â§3): the store's own sentence (what is saved, up to when, what to do)
+      text: calm ? PRIVATE_TEXT : (words || QUOTA_TEXT),
       actions: actions
     });
   }
@@ -735,6 +763,27 @@
     }
   }
 
+  /* wave L (data §5): tell the store which project this tab has open; when the
+     same project is open in another tab, say once that both are kept. */
+  var openMarked = undefined;
+  var elsewhereSaid = {};
+  function syncOpenMark() {
+    if (typeof Store.markOpen !== 'function') return;
+    var p = currentProject();
+    var id = p ? p.id : null;
+    if (id === openMarked) return;
+    openMarked = id;
+    try { Store.markOpen(id); } catch (e) { return; }
+    if (id && !elsewhereSaid[id] && typeof Store.openElsewhere === 'function') {
+      var also = false;
+      try { also = Store.openElsewhere(id); } catch (e2) { also = false; }
+      if (also) {
+        elsewhereSaid[id] = true;
+        toast('This project is open in another tab too. Changes from both are kept.', { ms: 5000 });
+      }
+    }
+  }
+
   /** 'takeTheirs' re-emits onExternalChange; one toast is enough. */
   var resolvingConflict = false;
 
@@ -755,7 +804,8 @@
     showBanner({
       id: 'conflict',
       tone: 'danger',
-      text: 'This app is open in another tab and both made changes.',
+      // only with Store.setConflictPolicy('ask'); merging (the default) never shows this
+      text: 'This app is open in another tab and both changed the same thing. Which copy should stay?',
       actions: [
         { text: 'Keep mine', onClick: function () { resolveConflictWith('keepMine'); } },
         { text: 'Use the other tab’s', onClick: function () { resolveConflictWith('takeTheirs'); } }
@@ -780,14 +830,34 @@
     if (Store.isCorrupt()) openCorruptSheet();
 
     Store.onStorageError(function (e) {
-      showStorageBanner(e && e.kind);
+      // wave L (data Â§3): 'nearly full' is a warning while there is still room: a calm toast
+      if (e && (e.warning || e.kind === 'nearlyFull')) {
+        toast(e.words || 'This phone is nearly out of space for the app. A backup now is a good idea.', {
+          ms: 8000, actionText: 'See space', onAction: function () { openSettingsSheet('backup'); }
+        });
+        return;
+      }
+      showStorageBanner(e && e.kind, e && e.words);
     });
 
-    // Another tab wrote and we had nothing in flight: take it and say so.
+    // wave L (data Â§5): merging is the default. When both tabs changed the same project the
+    // newer change was kept and the other is a safety copy: said once, kindly, here.
+    if (typeof Store.onMerge === 'function') {
+      Store.onMerge(function (e) {
+        render();
+        if (!e || !e.words) return;
+        toast(e.words, { ms: 9000, actionText: 'Safety copies', onAction: function () { openSettingsSheet('backup'); } });
+      });
+    }
+
+    // Another tab wrote and we had nothing in flight: take it and say so (once a minute at most).
+    var lastExternalToast = 0;
     Store.onExternalChange(function () {
       if (resolvingConflict) return; // resolveConflictWith says it itself
       render();
-      toast('Updated from another tab');
+      if (Date.now() - lastExternalToast < 60000) return;
+      lastExternalToast = Date.now();
+      toast('Brought in the changes from your other tab');
     });
     // Both tabs changed things: the user picks.
     Store.onConflict(showConflictBanner);
@@ -971,7 +1041,10 @@
 
     var bar = el('div', 'nag-bar');
     bar.setAttribute('role', 'note');
-    var text = 'Your work lives only on this phone. Save a backup →';
+    // wave L: say what is at stake, in the data worker's words ("2 projects changed since")
+    var facts = null;
+    try { facts = typeof Store.backupFacts === 'function' ? Store.backupFacts() : null; } catch (eF) { facts = null; }
+    var text = '💾 Your work lives only on this phone' + (facts && facts.words ? ' (' + facts.words.charAt(0).toLowerCase() + facts.words.slice(1) + ')' : '') + '. A backup file keeps it safe.';
     if (iosNotInstalled()) text += ' Add to Home Screen keeps it safer.';
     bar.appendChild(el('p', 'nag-text', text));
 
@@ -1083,12 +1156,29 @@
     dlg.appendChild(inner);
     document.body.appendChild(dlg);
 
+    /* wave L round 6: leaving a half-done sheet (a pattern read, nothing saved) asks once.
+       opts.confirmClose(api) -> null (just close) | Promise<boolean> (close when true). */
+    var asking = false;
+    function askClose() {
+      if (opts.locked || asking) return;
+      var q = null;
+      if (typeof opts.confirmClose === 'function') { try { q = opts.confirmClose(api); } catch (e) { q = null; } }
+      if (!q) { api.close(); return; }
+      asking = true;
+      Promise.resolve(q).then(function (ok) { asking = false; if (ok) api.close(); }, function () { asking = false; });
+    }
+    api.requestClose = askClose;
     on(closeBtn, 'click', function () {
-      api.close();
+      askClose();
     });
     on(dlg, 'click', function (e) {
       if (opts.locked) return;
-      if (e.target === dlg) api.close();
+      if (e.target === dlg) askClose();
+    });
+    on(dlg, 'cancel', function (e) {
+      if (typeof opts.confirmClose !== 'function') return;
+      e.preventDefault();
+      askClose();
     });
     on(dlg, 'close', teardown);
     // Escape normally arrives as the dialog's own `cancel`, but only when
@@ -1100,7 +1190,7 @@
       if (e.defaultPrevented) return;
       if (e.key === 'Escape' || e.key === 'Esc') {
         e.preventDefault();
-        if (!opts.locked) api.close();
+        if (!opts.locked) askClose();
       }
     });
     // A locked sheet (the corrupt-state recovery) must not be dismissed by the
@@ -1528,8 +1618,13 @@
     if (def.parser && window.Store && typeof Store.registerCraftParser === 'function') {
       try { Store.registerCraftParser(id, def.parser, def.parserExtras || null); } catch (e) { /* no parser: a plain counter */ }
     }
-    // wave H: `faq: [{q, a}]` joins Settings → Help (same as ctx.addFaq)
-    if (Array.isArray(def.faq)) def.faq.forEach(function (it) { addFaq(it); });
+    // wave H: `faq: [{q, a}]` joins Settings → Help (same as ctx.addFaq);
+    // wave L: under the craft's own heading
+    if (Array.isArray(def.faq)) {
+      faqCraft = id;
+      def.faq.forEach(function (it) { addFaq(it); });
+      faqCraft = null;
+    }
     // wave K: a craft's template hook (and settings defaults) reach the Store's
     // side (docs/wave-k/api/shell-data.md §1: Store.setCraftHooks)
     if ((def.template || def.settings) && window.Store && typeof Store.setCraftHooks === 'function') {
@@ -1542,7 +1637,9 @@
     // up straight away.
     if (booted) {
       if (typeof def.onInit === 'function') {
+        faqCraft = id;
         try { def.onInit(ctx); } catch (e) { /* a broken module is not fatal */ }
+        faqCraft = null;
       }
       render();
     }
@@ -1599,6 +1696,114 @@
     if (typeof own === 'string' && own.trim()) return own.trim();
     var b = BUILTIN_COPY[cid];
     return b && typeof b[key] === 'string' ? b[key] : '';
+  }
+
+  /**
+   * wave L round 4 (crocheter: "does reopening say where I was?"): the app reopens on the
+   * project you were in (every craft); after a break of 5 minutes or more it says where
+   * you were, once: "Welcome back · Body · Rnd 12 of 29 · 3/42 sts".
+   */
+  var WELCOME_BACK_MS = 5 * 60 * 1000;
+  function welcomeBack(force) {
+    var p = currentProject();
+    if (!p) return null;
+    var last = p.updatedAt || 0;
+    if (!force && Date.now() - last < WELCOME_BACK_MS) return null;
+    var where = '';
+    try { where = projectSummary(p) || ''; } catch (e) { where = ''; }
+    var text = 'Welcome back to ' + p.name + (where ? ': ' + where : '');
+    toast(text, { ms: 5000 });
+    announce(text);
+    return text;
+  }
+
+  /**
+   * wave L round 5 (sewist #58): "frogged" is a yarn word. Sewing and cross-stitch
+   * call the same status "Set aside" (the stored id stays 'frogged').
+   */
+  function statusInfoFor(p, s) {
+    if (s.id !== 'frogged' || counterCraft(p && p.craft)) return s;
+    return { id: s.id, label: 'Set aside', desc: 'Stopped for good. Kept for the record.' };
+  }
+
+  function statusWord(p) {
+    var s = STATUS_INFO.filter(function (x) { return x.id === p.status; })[0];
+    return s ? statusInfoFor(p, s).label.toLowerCase() : p.status;
+  }
+
+  /** A settings change in a restore preview, in plain words ("Text size and samples", "Knitting settings"). */
+  function settingChangeWords(c) {
+    var key = c && c.key ? String(c.key) : '';
+    var m = /^crafts\.(.+)$/.exec(key);
+    if (m) {
+      if (m[1] === 'shell') return 'text size and samples';
+      return craftInfo(m[1]).name.toLowerCase() + ' settings';
+    }
+    var plain = { theme: 'theme', haptics: 'buzz', sounds: 'sounds', keepAwake: 'keep awake', autoAdvance: 'auto-advance',
+      liveDiagram: 'live 3D', profile: 'your profile' };
+    return plain[key] || (c && c.label ? String(c.label).replace(/^Settings for /, '') : key);
+  }
+
+  /** wave L round 4: "AmigurumiBeePatterns_v2-final" → "Amigurumi Bee Patterns". */
+  function tidyFileName(base) {
+    var b = String(base || '').replace(/\.(pdf|txt|oxs|xml|png|jpe?g|webp|heic|gif)$/i, '')
+      .replace(/[_\-.+]+/g, ' ')
+      .replace(/\b(?:v\d+|final|copy|print|printable|download|pdf)\b/gi, '')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Za-z])(\d)/g, '$1 $2')
+      .replace(/\s+/g, ' ').trim();
+    if (!b) return '';
+    return b.charAt(0).toUpperCase() + b.slice(1);
+  }
+
+  /** The name an imported project gets: the reader's own title, else the tidied file name. */
+  function importedName(text, fileBase, craftId) {
+    var api = parserOf(craftId);
+    if (api && typeof api.title === 'function') {
+      try {
+        var t = api.title(text);
+        if (t && String(t).trim() && !nameFragment(String(t).trim())) return String(t).trim();
+      } catch (e) { /* the file name */ }
+    }
+    return tidyFileName(fileBase);
+  }
+
+  /** wave L round 4: after an import, open on the size the maker was looking at. */
+  function openOnGroup(projectId, name) {
+    if (!name || typeof Store.setActiveGroup !== 'function') return;
+    var pr = Store.project(projectId);
+    if (!pr || !(pr.groups || []).some(function (g) { return g.name === name; })) return;
+    try { Store.setActiveGroup(projectId, name); } catch (e) { /* stays on the first size */ }
+  }
+
+  /**
+   * wave L: one voice for getting a pattern in, in every craft: "Add your …"
+   * with the craft's own noun (`def.copy.importLabel`, e.g. "Add your chart").
+   */
+  function importLabelFor(craftId) {
+    return craftCopy(craftId, 'importLabel') || 'Add your pattern';
+  }
+
+  /**
+   * wave L round 3: the counter crafts' import preview from the pages read so
+   * far: "Found: Head, Body, Arms ×2" (never shown as final). Parses at most
+   * every other page on a long PDF so a 40-page read stays smooth.
+   */
+  function counterImportPreview(craftId) {
+    var calls = 0;
+    return function (pg, soFar) {
+      calls++;
+      if (pg && pg.total > 12 && calls % 2 === 0 && pg.page !== pg.total) return null;
+      var secs = [];
+      try { secs = Store.splitSections(soFar, craftId) || []; } catch (e) { secs = []; }
+      var names = [];
+      secs.forEach(function (s) {
+        var n = s && s.name ? String(s.name).trim() : '';
+        if (n && names.indexOf(n) === -1) names.push(n + (s.makeCount > 1 ? ' ×' + s.makeCount : ''));
+      });
+      if (!names.length) return null;
+      return 'Found: ' + names.slice(0, 6).join(', ') + (names.length > 6 ? ' and ' + (names.length - 6) + ' more' : '');
+    };
   }
 
   /** True once more than one craft can be picked. */
@@ -1769,9 +1974,333 @@
     var a = typeof entry.a === 'string' ? entry.a.trim() : '';
     if (!q || !a) return false;
     for (var i = 0; i < FAQ.length; i++) if (FAQ[i].q === q) return false;
-    FAQ.push({ q: q, a: a });
+    var item = { q: q, a: a };
+    // wave L: an entry belongs to the craft that registered it (shown under its heading)
+    if (typeof entry.craft === 'string' && entry.craft) item.craft = entry.craft;
+    else if (faqCraft) item.craft = faqCraft;
+    if (typeof entry.topic === 'string' && entry.topic) item.topic = entry.topic;
+    FAQ.push(item);
     return true;
   }
+
+  /* ================================================================== *
+   * 9d. Wave L shared building blocks (shell-ux; docs/wave-l/api/shell-ux.md)
+   *
+   * Small builders every craft uses so the five crafts feel like one app:
+   * a section heading, a list row, a chip, the four button kinds, an empty
+   * state that teaches, progress with words, a toast with a real Undo, the
+   * "?" help button and the grouped "⋯" menu. They return nodes; none of
+   * them renders anything on its own.
+   * ================================================================== */
+
+  function uiHeading(text, opts) {
+    opts = opts || {};
+    var lvl = opts.level >= 2 && opts.level <= 4 ? opts.level : 3;
+    var h = el('h' + lvl, 'ui-heading', text);
+    if (!opts.sub) return h;
+    var wrap = el('div', 'ui-heading-wrap');
+    wrap.appendChild(h);
+    wrap.appendChild(el('p', 'ui-sub', opts.sub));
+    return wrap;
+  }
+
+  function uiRow(o) {
+    o = o || {};
+    var clickable = typeof o.onClick === 'function';
+    var row = clickable ? button('ui-row' + (o.danger ? ' danger' : '')) : el('div', 'ui-row static');
+    if (o.focusKey) row.setAttribute('data-focus-key', o.focusKey);
+    if (o.pressed !== undefined && clickable) row.setAttribute('aria-pressed', o.pressed ? 'true' : 'false');
+    if (o.icon) {
+      var ic = el('span', 'ui-row-icon', o.icon);
+      ic.setAttribute('aria-hidden', 'true');
+      row.appendChild(ic);
+    }
+    var main = el('span', 'ui-row-main');
+    main.appendChild(el('span', 'ui-row-label', o.label || ''));
+    if (o.sub) main.appendChild(el('span', 'ui-row-sub', o.sub));
+    row.appendChild(main);
+    if (o.trailing !== undefined && o.trailing !== null && o.trailing !== '') {
+      row.appendChild(el('span', 'ui-row-trail', o.trailing));
+    } else if (clickable && o.chevron !== false) {
+      var ch = el('span', 'ui-row-chev', '›');
+      ch.setAttribute('aria-hidden', 'true');
+      row.appendChild(ch);
+    }
+    if (clickable) on(row, 'click', function (e) { o.onClick(e, row); });
+    return row;
+  }
+
+  function uiList(rows) {
+    var l = el('div', 'ui-list');
+    (rows || []).forEach(function (r) { if (r) l.appendChild(r); });
+    return l;
+  }
+
+  function uiChip(label, o) {
+    o = o || {};
+    var c = button('chip ui-chip', label);
+    if (o.title) c.title = o.title;
+    if (o.pressed !== undefined) c.setAttribute('aria-pressed', o.pressed ? 'true' : 'false');
+    if (typeof o.onClick === 'function') on(c, 'click', function (e) { o.onClick(e, c); });
+    return c;
+  }
+
+  var UI_BTN_KIND = { primary: 'primary', secondary: '', quiet: 'ghost', danger: 'danger' };
+
+  function uiButton(label, o) {
+    o = o || {};
+    var kind = UI_BTN_KIND.hasOwnProperty(o.kind) ? UI_BTN_KIND[o.kind] : '';
+    var cls = 'btn' + (kind ? ' ' + kind : '') + (o.block ? ' block' : '') + (o.big ? ' big' : '');
+    var b = button(cls, label, o.ariaLabel);
+    if (typeof o.onClick === 'function') on(b, 'click', function (e) { o.onClick(e, b); });
+    return b;
+  }
+
+  /** An empty state that teaches: what goes here, the one button, maybe a second way. */
+  function uiEmpty(o) {
+    o = o || {};
+    var box = el('div', 'ui-empty');
+    if (o.icon) {
+      var ic = el('div', 'ui-empty-icon', o.icon);
+      ic.setAttribute('aria-hidden', 'true');
+      box.appendChild(ic);
+    }
+    if (o.title) box.appendChild(el('h3', 'ui-empty-title', o.title));
+    if (o.text) box.appendChild(el('p', 'ui-empty-text', o.text));
+    if (o.action && typeof o.action.run === 'function') {
+      box.appendChild(uiButton(o.action.label || 'Start', { kind: 'primary', onClick: o.action.run }));
+    }
+    if (o.more && typeof o.more.run === 'function') {
+      var m = button('linkish', o.more.label || 'More');
+      on(m, 'click', o.more.run);
+      box.appendChild(m);
+    }
+    return box;
+  }
+
+  /** Progress with words: "Reading page 3 of 12". */
+  function uiProgress(o) {
+    o = o || {};
+    var node = el('div', 'ui-progress');
+    var words = el('div', 'ui-progress-words', o.label || '');
+    words.setAttribute('aria-hidden', 'true');
+    var bar = el('div', 'bar');
+    var fill = el('div', 'bar-fill');
+    bar.appendChild(fill);
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-label', o.label || 'Progress');
+    node.appendChild(words);
+    node.appendChild(bar);
+    function setWords(t) {
+      words.textContent = t || '';
+      bar.setAttribute('aria-valuetext', t || '');
+    }
+    return {
+      node: node,
+      set: function (done, total, text) {
+        var pct = total > 0 ? Math.max(0, Math.min(100, Math.round(done / total * 100))) : 0;
+        fill.style.width = pct + '%';
+        bar.setAttribute('aria-valuenow', String(pct));
+        node.classList.toggle('indeterminate', !(total > 0));
+        if (text !== undefined) setWords(text);
+      },
+      words: setWords,
+      done: function (text) {
+        fill.style.width = '100%';
+        bar.setAttribute('aria-valuenow', '100');
+        node.classList.remove('indeterminate');
+        node.classList.add('is-done');
+        if (text) setWords(text);
+      },
+      fail: function (text) {
+        node.classList.remove('indeterminate');
+        node.classList.add('is-failed');
+        setWords(text || 'Stopped');
+      }
+    };
+  }
+
+  /** "Step 4 done · Undo" — 6 s, a real 44 px Undo. */
+  function undoToast(msg, undoFn, o) {
+    o = o || {};
+    return toast(msg, {
+      actionText: o.actionText || 'Undo',
+      onAction: typeof undoFn === 'function' ? undoFn : function () { undoWithWords(); },
+      ms: o.ms || 6000,
+      undo: true
+    });
+  }
+
+  /**
+   * wave L round 3 (data §6): Undo that says what it undid, in the store's
+   * words ("Undone: Finished rows 12–14 on Body"), with Redo one tap away.
+   * @returns {boolean} whether anything was undone
+   */
+  function undoWithWords() {
+    if (!(Store.canUndo && Store.canUndo())) { toast('Nothing to undo'); return false; }
+    var label = typeof Store.undoLabel === 'function' ? Store.undoLabel() : null;
+    if (!Store.undo()) return false;
+    fb('undo');
+    render();
+    var said = label ? 'Undone: ' + label : 'Undone';
+    if (typeof Store.canRedo === 'function' && Store.canRedo() && typeof Store.redo === 'function') {
+      toast(said, { actionText: 'Redo', onAction: function () {
+        var rl = typeof Store.redoLabel === 'function' ? Store.redoLabel() : null;
+        if (Store.redo()) { render(); toast(rl ? 'Redone: ' + rl : 'Redone'); }
+      } });
+    } else {
+      toast(said);
+    }
+    announce(said);
+    return true;
+  }
+
+  /** The "?" button: Help, opened on this craft (or topic). */
+  function uiHelp(topic, o) {
+    o = o || {};
+    var b = button('ui-help', '?', o.label || 'Help');
+    on(b, 'click', function () { openHelpSheet(topic || helpCraftNow()); });
+    return b;
+  }
+
+  /* ---- The grouped "⋯" menu (BUILD.md point 7) ---- */
+
+  var MENU_GROUPS = [
+    { id: 'work', heading: 'Working' },
+    { id: 'pattern', heading: 'The pattern' },
+    { id: 'tools', heading: 'Tools' },
+    { id: 'project', heading: 'This project' },
+    { id: 'share', heading: 'Save and share' },
+    { id: 'help', heading: 'Help' }
+  ];
+
+  /** Items (each may carry `group`) → [{ id, heading, items }] in the fixed order. */
+  function groupMenuItems(items, opts) {
+    opts = opts || {};
+    var order = (opts.groups || MENU_GROUPS).map(function (g) {
+      var heading = g.heading;
+      if (g.id === 'tools' && opts.toolsHeading) heading = opts.toolsHeading;
+      return { id: g.id, heading: heading, items: [] };
+    });
+    var byId = {};
+    order.forEach(function (g) { byId[g.id] = g; });
+    (items || []).forEach(function (it) {
+      if (!it || !it.label || typeof it.run !== 'function') return;
+      var g = byId[it.group] || byId.tools || order[order.length - 1];
+      g.items.push(it);
+    });
+    return order.filter(function (g) { return g.items.length; });
+  }
+
+  /** One menu row (used by the ⋯ menu and ctx.menuSheet). */
+  function menuRow(it, api) {
+    var b = button('menu-item' + (it.danger ? ' danger-item' : ''));
+    if (it.id) b.setAttribute('data-menu', it.id);
+    var ic = el('span', 'menu-icon', it.icon || '•');
+    ic.setAttribute('aria-hidden', 'true');
+    b.appendChild(ic);
+    var main = el('span', 'menu-main');
+    main.appendChild(el('span', 'menu-label', it.label));
+    if (it.sub) main.appendChild(el('span', 'menu-sub', it.sub));
+    b.appendChild(main);
+    if (it.disabled) b.disabled = true;
+    on(b, 'click', function () {
+      if (api) api.close();
+      it.run();
+    });
+    return b;
+  }
+
+  /**
+   * A grouped menu in a sheet. Fewer than 8 items and no `group` anywhere:
+   * one plain list. Otherwise one heading per non-empty group.
+   */
+  function menuSheet(opts) {
+    opts = opts || {};
+    var items = (opts.items || []).filter(function (it) { return it && it.label && typeof it.run === 'function'; });
+    var anyGroup = items.some(function (it) { return !!it.group; });
+    return openSheet({
+      subject: opts.subject,
+      title: opts.title || 'Menu',
+      cls: 'sheet-menu' + (opts.cls ? ' ' + opts.cls : ''),
+      build: function (body, api) {
+        if (opts.lead) body.appendChild(opts.lead);
+        if (!anyGroup && items.length < 8) {
+          var list = el('div', 'list');
+          items.forEach(function (it) { list.appendChild(menuRow(it, api)); });
+          body.appendChild(list);
+          return;
+        }
+        groupMenuItems(items, opts).forEach(function (g) {
+          var sec = el('section', 'menu-group');
+          sec.setAttribute('data-menu-group', g.id);
+          var h = uiHeading(g.heading);
+          h.id = 'menu-group-' + g.id + '-' + (++autoIdSeq);
+          sec.setAttribute('aria-labelledby', h.id);
+          sec.appendChild(h);
+          var list2 = el('div', 'list');
+          g.items.forEach(function (it) { list2.appendChild(menuRow(it, api)); });
+          sec.appendChild(list2);
+          body.appendChild(sec);
+        });
+      }
+    });
+  }
+
+  /**
+   * wave L (api/shell-ux.md §11): a craft's own words for a milestone.
+   * `def.milestone(ev) → string | null`, ev = { kind: 'piece'|'part'|'group'|'project'|<craft's own>,
+   * project, part?, name?, n?, of? }. Null / throw / no hook → the shell's default text.
+   */
+  function milestoneText(p, ev, fallback) {
+    var def = p ? (craftFor(p) || counterCraftDef(p.craft)) : null;
+    if (def && typeof def.milestone === 'function') {
+      try {
+        var t = def.milestone(ev);
+        if (typeof t === 'string' && t.trim()) return t.trim();
+      } catch (e) { /* the default words */ }
+    }
+    return fallback;
+  }
+
+  /**
+   * The one way a screen craft marks a milestone: celebration (respecting
+   * reduced motion and Settings), buzz, one announcement and a toast, in the
+   * craft's words. ev as above plus `text` (the default words) and `celebrate`
+   * ('piece'|'part'|'project'|false).
+   */
+  function ctxMilestone(ev) {
+    ev = ev || {};
+    var p = ev.project || currentProject();
+    var text = milestoneText(p, ev, ev.text || '');
+    var kind = ev.celebrate === false ? null : (ev.celebrate || (ev.kind === 'project' ? 'project' : ev.kind === 'piece' ? 'piece' : 'part'));
+    fb('done');
+    if (kind) celebrate(kind);
+    if (text) {
+      announce(text);
+      toast(text, { ms: 3600 });
+    }
+    return text;
+  }
+  ctx.milestone = ctxMilestone;
+  ctx.milestoneText = function (ev, fallback) { return milestoneText((ev && ev.project) || currentProject(), ev || {}, fallback || ''); };
+
+  ctx.ui = {
+    heading: uiHeading,
+    row: uiRow,
+    list: uiList,
+    chip: uiChip,
+    button: uiButton,
+    empty: uiEmpty,
+    progress: uiProgress,
+    mark: function (v, o) { return ctx.check.badge(v, o); },
+    help: uiHelp
+  };
+  ctx.undoToast = undoToast;
+  ctx.undoWithWords = undoWithWords;
+  ctx.menuSheet = menuSheet;
 
   /* ================================================================== *
    * 10. Current selection helpers
@@ -1808,6 +2337,11 @@
   function renderNow() {
     closeOrphanSheets();
     syncStorageBanner();
+    syncUpdateBanner();   // wave L: held while a project is open
+    syncOpenMark();       // wave L: which project this tab has open (data §5)
+    // wave L round 4: toasts move clear of the counter's actions row on a project screen
+    var cpS = currentProject();
+    document.body.setAttribute('data-screen', cpS ? (isCraftProject(cpS) ? 'craft' : 'project') : 'home');
     var p = currentProject();
     if (p && isCraftProject(p)) {
       // A craft module owns this screen.
@@ -1863,6 +2397,13 @@
 
     var prt = Store.activePart(p);
     if (!prt) return '';
+    // wave L round 4 (crocheter #26): a part you only looked at is not "where you are":
+    // when it is untouched, the card speaks for the part you last counted on
+    if (!prt.row && !prt.stitch && !prt.piecesDone && Array.isArray(p.history) && p.history.length) {
+      var lastH = p.history[p.history.length - 1];
+      var worked = lastH && lastH.partId ? Store.part(p, lastH.partId) : null;
+      if (worked && worked !== prt && (worked.row || worked.stitch || worked.piecesDone)) return crochetPartSummary(p, worked);
+    }
     return crochetPartSummary(p, prt);
   }
 
@@ -1925,10 +2466,25 @@
     }
     card.appendChild(el('span', 'pc-name', p.name));
 
-    var pill = el('span', 'pill ' + p.status + ' pc-pill', p.status);
+    // wave L: a sample says so (and the status word is spoken, not just coloured)
+    var pill = el('span', 'pill ' + p.status + ' pc-pill', isSample(p) ? 'sample' : statusWord(p));
     card.appendChild(pill);
 
     card.appendChild(el('span', 'pc-summary', projectSummary(p)));
+    // wave L: how far along, at a glance (a bar plus the words above it)
+    var prog = null;
+    try { prog = shareProgress(p); } catch (e) { prog = null; }
+    if (prog && typeof prog.pct === 'number' && isFinite(prog.pct) && p.status !== 'finished' && p.status !== 'frogged') {
+      var pct = Math.max(0, Math.min(1, prog.pct));
+      var barWrap = el('span', 'pc-progress');
+      barWrap.setAttribute('aria-hidden', 'true');
+      var barFill = el('span');
+      barFill.style.width = Math.round(pct * 100) + '%';
+      barWrap.appendChild(barFill);
+      card.appendChild(barWrap);
+      card.classList.add('has-bar');
+      card.setAttribute('aria-label', 'Open ' + p.name + ', ' + craftInfo(p.craft).name + ', ' + Math.round(pct * 100) + '% done');
+    }
 
     var meta = el('span', 'pc-meta');
     meta.appendChild(document.createTextNode(ago(p.updatedAt)));
@@ -1947,6 +2503,11 @@
       meta.appendChild(t);
     }
     card.appendChild(meta);
+    // wave L: the screen reader hears what a sighted maker sees, not just the name
+    var spoken = ['Open ' + p.name, craftInfo(p.craft).name, isSample(p) ? 'sample' : statusWord(p), projectSummary(p)];
+    if (card.classList.contains('has-bar') && prog) spoken.push(Math.round(Math.max(0, Math.min(1, prog.pct)) * 100) + '% done');
+    spoken.push('last worked ' + ago(p.updatedAt));
+    card.setAttribute('aria-label', spoken.filter(Boolean).join(', '));
 
     on(card, 'click', function () {
       openProject(p.id);
@@ -1968,18 +2529,43 @@
     done.sort(function (a, b) { return (b.finishedAt || b.updatedAt) - (a.finishedAt || a.updatedAt); });
 
     els.homeEmpty.hidden = all.length > 0;
-    // First ever visit: offer the guided tour from the empty state.
-    if (els.welcome) {
-      els.welcome.hidden = !(all.length === 0 && !Store.settings().welcomed && tourAvailable());
-    }
+    // wave L: the empty state is the first run: what the app is, pick your
+    // craft, start or try a sample (the tour is a quiet link inside it)
+    if (!all.length) renderWelcome(els.homeEmpty);
+    if (els.fab) els.fab.hidden = all.length === 0;
 
     clear(els.homeList);
     // "Your work lives only on this phone" — above the projects it is about.
-    var nag = backupNagBar();
+    // (Samples alone are not work worth nagging about.)
+    var nag = all.some(function (p) { return !isSample(p); }) ? backupNagBar() : null;
     if (nag) els.homeList.appendChild(nag);
-    live.forEach(function (p) {
+    var hint = nag ? null : installHintCard();
+    if (hint) els.homeList.appendChild(hint);
+    // wave L: many projects → find one by craft or by name; always last worked first
+    syncHomeFilter(all);
+    var shownLive = live.filter(homeMatches);
+    var shownDone = done.filter(homeMatches);
+    shownLive.forEach(function (p) {
       els.homeList.appendChild(projectCard(p));
     });
+    if (homeFilterActive() && !shownLive.length) {
+      var none = el('p', 'muted home-none', shownDone.length
+        ? 'Nothing in progress matches. ' + plural(shownDone.length, 'finished project') + ' below.'
+        : 'No project matches. Try another word, or show all crafts.');
+      els.homeList.appendChild(none);
+    }
+    if (homeFilterActive() && shownDone.length) finishedOpen = true;
+    done = shownDone;
+    var samples = sampleIds();
+    if (samples.length) {
+      var sr = el('div', 'home-samples');
+      sr.appendChild(el('p', 'muted', samples.length === 1 ? 'The sample is just for playing.' : 'The samples are just for playing.'));
+      var rm = button('btn small ghost', samples.length === 1 ? 'Remove the sample' : 'Remove the samples');
+      rm.setAttribute('data-home', 'remove-samples');
+      on(rm, 'click', removeSamples);
+      sr.appendChild(rm);
+      els.homeList.appendChild(sr);
+    }
     // Everything is finished or frogged: the shelf holds it all and this list
     // would otherwise be a silent blank space.
     if (all.length > 0 && live.length === 0) {
@@ -1994,7 +2580,8 @@
     }
 
     els.finishedWrap.hidden = done.length === 0;
-    els.finishedLabel.textContent = 'Finished shelf (' + done.length + ')';
+    // wave L round 4 (crocheter #25): frogged projects live here too, so the shelf says so
+    els.finishedLabel.textContent = 'Finished and put away (' + done.length + ')';
     els.finishedToggle.setAttribute('aria-expanded', finishedOpen ? 'true' : 'false');
     els.finishedList.hidden = !finishedOpen;
     clear(els.finishedList);
@@ -2002,6 +2589,667 @@
       els.finishedList.appendChild(projectCard(p));
     });
   }
+
+  /* ================================================================== *
+   * 12b. Samples, first run, updates, install (wave L, shell-ux)
+   *
+   * "Try a sample": a small, fully worked project per craft built from
+   * synthetic data, so a friend can see what the app does without owning a
+   * pattern (docs/wave-l/api/shell-ux.md §4). A craft's own `def.sample()`
+   * wins; the shell's fallbacks below go through each engine's public API.
+   * ================================================================== */
+
+  var SAMPLE_BUNNY = {
+    name: 'Sample: Little bunny',
+    emoji: '🐰',
+    countMode: 'rounds',
+    groupSize: 6,
+    parts: [
+      { name: 'Head', makeCount: 1, text: [
+        'Rnd 1: 6 sc in MR (6)',
+        'Rnd 2: inc x6 (12)',
+        'Rnd 3: (sc, inc) x6 (18)',
+        'Rnd 4: (2 sc, inc) x6 (24)',
+        'Rnd 5-8: sc around (24)',
+        'Rnd 9: (2 sc, dec) x6 (18)',
+        'Rnd 10: (sc, dec) x6 (12)',
+        'Stuff the head.',
+        'Rnd 11: dec x6 (6)'
+      ] },
+      { name: 'Body', makeCount: 1, text: [
+        'Rnd 1: 6 sc in MR (6)',
+        'Rnd 2: inc x6 (12)',
+        'Rnd 3: (sc, inc) x6 (18)',
+        'Rnd 4-7: sc around (18)',
+        'Rnd 8: (sc, dec) x6 (12)'
+      ] },
+      { name: 'Ears', makeCount: 2, text: [
+        'Rnd 1: 6 sc in MR (6)',
+        'Rnd 2: (sc, inc) x3 (9)',
+        'Rnd 3-6: sc around (9)'
+      ] }
+    ],
+    checklist: ['Sew the head to the body', 'Sew on the ears', 'Embroider the eyes']
+  };
+
+  var SAMPLE_TOTE = [
+    'Simple Tote Bag',
+    'Finished size: 38 x 40 cm (15 x 16 in)',
+    'Seam allowance: 1 cm (3/8 in) is included unless stated.',
+    '',
+    'MATERIALS',
+    'Fabric A (outer): 0.5 m of 112 cm wide canvas',
+    'Fabric B (lining): 0.5 m of 112 cm wide quilting cotton',
+    'Medium fusible interfacing: 0.5 m',
+    'Matching thread',
+    '',
+    'CUTTING',
+    'Bag panel (Fabric A) - cut 2 - 40 x 42 cm',
+    'Strap (Fabric A) - cut 2 - 8 x 60 cm',
+    'Lining panel (Fabric B) - cut 2 - 40 x 42 cm',
+    'Interfacing panel - cut 2 - 40 x 42 cm',
+    '',
+    'INSTRUCTIONS',
+    '1. Fuse the interfacing to the wrong side of each outer panel.',
+    '2. Fold each strap in half lengthwise and press. Open it, fold both long edges in to the centre crease, fold in half again and press. Edgestitch both long sides.',
+    '3. Place the two outer panels right sides together and sew the sides and the bottom. Press the seams open.',
+    '4. Box the corners: pinch each bottom corner flat, draw a line 4 cm from the point and sew across it. Trim to 1 cm.',
+    '5. Repeat steps 3 and 4 with the lining, leaving a 12 cm gap in the bottom seam for turning.',
+    '6. Pin the straps to the right side of the outer bag, 9 cm in from each side seam, raw edges level with the top.',
+    '7. Slip the outer bag inside the lining, right sides together, and sew around the top edge.',
+    '8. Turn the bag right side out through the gap and slipstitch the gap closed.',
+    '9. Push the lining down into the bag, press the top edge and topstitch 5 mm from the edge.'
+  ].join('\n');
+
+  /** A 21 × 19 heart with a highlight and a dotted border: 3 DMC colours, counts in the key. */
+  function sampleHeartData() {
+    var W = 21, H = 19, cells = [], counts = [0, 0, 0];
+    for (var y = 0; y < H; y++) {
+      for (var x = 0; x < W; x++) {
+        var u = (x - 10) / 7.6;
+        var v = (9.6 - y) / 7.6;
+        var a = u * u + v * v - 1;
+        var c = -1;
+        if (x > 1 && y > 1 && x < W - 2 && y < H - 2 && a * a * a - u * u * v * v * v <= 0) c = 0;
+        if (c === 0 && u < -0.3 && u > -0.72 && v > 0.25 && v < 0.7) c = 1;
+        if ((x === 0 || y === 0 || x === W - 1 || y === H - 1) && (x + y) % 2 === 0) c = 2;
+        if (c >= 0) counts[c]++;
+        cells.push(c);
+      }
+    }
+    return {
+      v: 1,
+      fabric: { count: 14, countY: 14, over: 1, kind: 'aida', color: 'White' },
+      design: { w: W, h: H, title: 'Little heart', designer: 'Thready or Not sample' },
+      strandsDefault: 2,
+      palette: [
+        { brand: 'DMC', code: '321', symbol: '♥', keyCount: counts[0], stitchCount: counts[0] },
+        { brand: 'DMC', code: '3326', symbol: '○', keyCount: counts[1], stitchCount: counts[1] },
+        { brand: 'DMC', code: '699', symbol: '+', keyCount: counts[2], stitchCount: counts[2] }
+      ],
+      chart: { w: W, h: H, cells: cells }
+    };
+  }
+
+  /** The shell's fallback sample spec for a craft, or null. */
+  function builtinSample(craftId) {
+    if (craftId === CROCHET.id) return SAMPLE_BUNNY;
+    if (craftId === 'knitting') {
+      var hat = (Store.templates('knitting') || []).filter(function (t) { return t.id === 'knit-hat'; })[0];
+      return hat ? { name: 'Sample: Little hat', emoji: '🧢', templateId: hat.id,
+        checklist: ['Weave in the ends', 'Add a pompom'] } : null;
+    }
+    if (craftId === 'crossstitch' && window.XStitch) {
+      return { name: 'Sample: Little heart', emoji: '❤️', templateId: 'xs-blank', craftData: sampleHeartData(),
+        checklist: ['Find the centre of the fabric', 'Stitch the heart', 'Stitch the border', 'Wash and press'] };
+    }
+    if (craftId === 'sewing' && window.Sewing && typeof Sewing.parse === 'function' && typeof Sewing.toCraftData === 'function') {
+      var data = null;
+      try { data = Sewing.toCraftData(Sewing.parse(SAMPLE_TOTE)); } catch (e) { data = null; }
+      if (!data) return null;
+      var st = (Store.templates('sewing') || [])[0];
+      return { name: 'Sample: Tote bag', emoji: '👜', templateId: st ? st.id : null, craftData: data,
+        checklist: ['Wash and press the fabric', 'Wind a bobbin'] };
+    }
+    return null;
+  }
+
+  /**
+   * Wave L: which craft a pattern's words belong to, so a PDF dropped under
+   * the wrong craft can say so. Word counts per craft (whole words, case-blind
+   * where safe); a guess only when one craft clearly leads.
+   * @returns {{craft: string|null, scores: Object}}
+   */
+  var CRAFT_WORDS = {
+    crochet: /\b(?:sc|hdc|dc|tr|ch|chain|sl st|slst|magic (?:ring|circle)|MR|crochet|hook|amigurumi|sc2tog|dc2tog|BLO|FLO)\b/gi,
+    knitting: /\b(?:[kp]\d+(?:tog)?|ssk|skp|knit|knitting|purl|cast on|bind off|cast off|needles?|st st|stockinette|garter|RS|WS|pm|sm|m1[lr]?|rib|ribbing)\b/gi,
+    crossstitch: /\b(?:DMC|Anchor|floss|aida|evenweave|cross[- ]stitch|backstitch|skeins?|strands?|stitch count|count(?:ed)? chart|French knots?)\b/gi,
+    sewing: /\b(?:seam allowance|right sides? together|wrong sides? together|interfacing|topstitch|edgestitch|hem|notions|selvedge|selvage|bias|press(?: the)? seams?|cutting layout|pattern pieces?|zip(?:per)?|baste)\b/gi
+  };
+
+  function guessCraft(text) {
+    var t = String(text || '').slice(0, 60000);
+    var scores = {};
+    Object.keys(CRAFT_WORDS).forEach(function (c) {
+      var m = t.match(CRAFT_WORDS[c]);
+      scores[c] = m ? m.length : 0;
+    });
+    var order = Object.keys(scores).sort(function (a, b) { return scores[b] - scores[a]; });
+    var top = order[0], next = order[1];
+    var sure = scores[top] >= 8 && scores[top] >= 2 * Math.max(1, scores[next]);
+    return { craft: sure ? top : null, scores: scores };
+  }
+
+  function canMakeSample(craftId) {
+    var d = craftDefs[craftId];
+    if (d && typeof d.sample === 'function') return true;
+    if (craftId !== CROCHET.id && !d) return false;
+    return !!builtinSample(craftId);
+  }
+
+  /** Ids of the sample projects that still exist. */
+  function sampleIds() {
+    var list = shellPrefs().samples;
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (id) { return typeof id === 'string' && !!Store.project(id); });
+  }
+
+  function isSample(p) {
+    if (!p) return false;
+    if (typeof Store.isSample === 'function') {
+      try { if (Store.isSample(p)) return true; } catch (e) { /* the shell's own list */ }
+    }
+    return sampleIds().indexOf(p.id) !== -1;
+  }
+
+  /**
+   * Make a craft's sample project. opts.open: open it and offer the tour.
+   * @returns {Promise<string|null>} the new project's id
+   */
+  function makeSample(craftId, opts) {
+    opts = opts || {};
+    var d = craftDefs[craftId];
+    var specP;
+    if (d && typeof d.sample === 'function') {
+      try { specP = Promise.resolve(d.sample(ctx)); } catch (e) { specP = Promise.resolve(null); }
+      specP = specP.then(function (s) { return s || builtinSample(craftId); }, function () { return builtinSample(craftId); });
+    } else {
+      specP = Promise.resolve(builtinSample(craftId));
+    }
+    return specP.then(function (spec) {
+      if (!spec) {
+        toast('There is no sample for ' + craftInfo(craftId).name.toLowerCase() + ' yet');
+        return null;
+      }
+      if (typeof spec === 'string') return spec;   // a craft that made the project itself
+      var create = {
+        name: spec.name || 'Sample: ' + craftInfo(craftId).name,
+        emoji: spec.emoji || craftInfo(craftId).emoji,
+        craft: craftId
+      };
+      if (spec.templateId) create.templateId = spec.templateId;
+      else if (craftId !== CROCHET.id && counterCraft(craftId)) {
+        // a counter craft's own blank (knitting: 'knit-blank'), so its part defaults apply
+        var own = (Store.templates(craftId) || []).filter(function (t) { return /blank/.test(t.id); })[0];
+        if (own) create.templateId = own.id;
+      }
+      if (spec.countMode) create.countMode = spec.countMode;
+      if (typeof spec.groupSize === 'number') create.groupSize = spec.groupSize;
+      if (spec.craftData) create.craftData = spec.craftData;
+      var made = null;
+      var partsSpec = Array.isArray(spec.parts) ? spec.parts.map(function (sp) {
+        var raw = sp.patternText !== undefined ? sp.patternText : sp.text;
+        return { name: sp.name, makeCount: sp.makeCount || 1, patternText: Array.isArray(raw) ? raw.join('\n') : String(raw || ''), workMode: sp.workMode };
+      }) : [];
+      // wave L round 3 (data §8): the store's own sample helper when it has one: one sample per
+      // craft (a second "Try a sample" opens the same one), flagged Project.sample, never "work
+      // since the last backup"
+      if (typeof Store.createSample === 'function') {
+        made = Store.createSample(craftId, { name: create.name, emoji: create.emoji, craftData: create.craftData,
+          countMode: create.countMode, templateId: create.templateId, checklist: spec.checklist, parts: partsSpec });
+        if (made) {
+          if (typeof create.groupSize === 'number') Store.updateProject(made.id, { groupSize: create.groupSize });
+          partsSpec.forEach(function (sp, i) {
+            var q = made.parts[i];
+            if (q && sp.workMode) Store.updatePart(made.id, q.id, { workMode: sp.workMode });
+          });
+        }
+      }
+      if (!made) made = Store.createProject(create);
+      if (!made) return null;
+      var viaStore = !!made.sample;
+      // crochet-style parts with their pattern text (the store helper already made them)
+      if (!viaStore && partsSpec.length) {
+        partsSpec.forEach(function (sp, i) {
+          var text = sp.patternText;
+          var prt = i === 0 ? made.parts[0] : Store.addPart(made.id, { name: sp.name, makeCount: sp.makeCount || 1 });
+          if (!prt) return;
+          var patch = { name: sp.name, makeCount: sp.makeCount || 1, patternText: text };
+          if (sp.workMode) patch.workMode = sp.workMode;
+          var target = null;
+          try { target = Store.targetRowsFromText(text, 0, 0, craftId); } catch (e) { target = null; }
+          if (target) patch.targetRows = target;
+          Store.updatePart(made.id, prt.id, patch);
+        });
+        var fresh = Store.project(made.id);
+        if (fresh && fresh.parts[0]) Store.setActivePart(made.id, fresh.parts[0].id);
+      }
+      if (spec.gauge && typeof Store.setGauge === 'function') {
+        try { Store.setGauge(made.id, spec.gauge); } catch (e) { /* a plainer sample is still a sample */ }
+      }
+      if (!viaStore) (spec.checklist || []).forEach(function (t) { Store.addChecklistItem(made.id, t); });
+      var ids = sampleIds();
+      if (ids.indexOf(made.id) === -1) ids.push(made.id);
+      setShellPref('samples', ids);
+      if (opts.open !== false) {
+        Store.setActiveProject(made.id);
+        render();
+        toast('A sample to play with. Delete it whenever you like.', { ms: 1900 });
+        offerSampleTour(craftId);
+      } else {
+        render();
+      }
+      return made.id;
+    });
+  }
+
+  /** After a sample opens: the craft's tour, offered once, never while a sheet is up. */
+  function offerSampleTour(craftId) {
+    if (!tourAvailable() || typeof window.Tour.prompt !== 'function') return;
+    var def = craftDefs[craftId];
+    var id = craftId === CROCHET.id ? 'counter' : (def ? def.tourId || def.id : craftId);
+    var t = null;
+    try { window.Tour.list().forEach(function (x) { if (x.id === id) t = x; }); } catch (e) { t = null; }
+    if (!t || t.seen) return;
+    window.setTimeout(function () {
+      if (openSheets.length || (typeof window.Tour.isRunning === 'function' && window.Tour.isRunning())) return;
+      if (typeof window.Tour.markSeen === 'function') window.Tour.markSeen(id);
+      window.Tour.prompt({
+        title: 'Want a quick look round?',
+        body: 'About a minute. It points at each part of this screen; you can still tap things, and skip any time.',
+        confirmText: 'Show me',
+        cancelText: 'Not now'
+      }).then(function (go) { if (go) startTour(id); }).catch(noop);
+    }, 2000);   // wave L round 5: after the sample's toast has gone, never under a half-drawn screen
+  }
+
+  function removeSamples() {
+    var ids = sampleIds();
+    if (!ids.length) return;
+    var names = ids.map(function (id) { return Store.project(id).name; });
+    if (ids.indexOf(Store.getState().activeProjectId) !== -1) Store.setActiveProject(null);
+    ids.forEach(function (id) { Store.deleteProject(id); });
+    setShellPref('samples', []);
+    render();
+    toast(ids.length === 1 ? 'Removed “' + names[0] + '”' : 'Removed ' + ids.length + ' samples', {
+      actionText: 'Undo',
+      onAction: function () {
+        var back = 0;
+        for (var i = 0; i < ids.length; i++) if (Store.canUndo() && Store.undo()) back++;
+        setShellPref('samples', ids.filter(function (id) { return !!Store.project(id); }));
+        render();
+        if (back) fb('undo');
+      }
+    });
+  }
+
+  /* ---- Home with many projects: filter by craft, find by name ---- */
+
+  var HOME_FILTER_AT = 8;          // the bar appears once there are this many projects
+  var homeFilter = { craft: 'all', q: '' };
+  var homeFilterBar = null;
+
+  function homeFilterActive() {
+    return homeFilter.craft !== 'all' || !!homeFilter.q;
+  }
+
+  function homeMatches(p) {
+    if (homeFilter.craft !== 'all' && (p.craft || CROCHET.id) !== homeFilter.craft) return false;
+    if (!homeFilter.q) return true;
+    var q = homeFilter.q.toLowerCase();
+    var hay = (p.name + ' ' + (p.notes || '') + ' ' + (p.parts || []).map(function (x) { return x.name; }).join(' ')).toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  function syncHomeFilter(all) {
+    var host = els.homeList && els.homeList.parentNode;
+    if (!host) return;
+    var show = all.length >= HOME_FILTER_AT;
+    if (!show) {
+      homeFilter.craft = 'all';
+      homeFilter.q = '';
+      if (homeFilterBar) homeFilterBar.hidden = true;
+      return;
+    }
+    if (!homeFilterBar) {
+      homeFilterBar = el('div', 'home-filter');
+      homeFilterBar.setAttribute('role', 'search');
+      var input = document.createElement('input');
+      input.type = 'search';
+      input.className = 'home-search';
+      input.placeholder = 'Find a project';
+      input.setAttribute('aria-label', 'Find a project by name');
+      input.setAttribute('data-home', 'search');
+      on(input, 'input', function () {
+        homeFilter.q = input.value.trim();
+        renderHome();
+      });
+      homeFilterBar.appendChild(input);
+      var chips = el('div', 'home-chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', 'Show projects of');
+      homeFilterBar.appendChild(chips);
+      host.insertBefore(homeFilterBar, els.homeList);
+    }
+    homeFilterBar.hidden = false;
+    var chipsNode = homeFilterBar.querySelector('.home-chips');
+    var counts = { all: all.length };
+    all.forEach(function (p) { var c = p.craft || CROCHET.id; counts[c] = (counts[c] || 0) + 1; });
+    var opts = [{ id: 'all', label: 'All · ' + all.length }];
+    craftList().forEach(function (c) {
+      if (counts[c.id]) opts.push({ id: c.id, label: c.emoji + ' ' + c.name + ' · ' + counts[c.id] });
+    });
+    if (opts.length <= 2 && homeFilter.craft === 'all') { chipsNode.hidden = true; return; }
+    chipsNode.hidden = false;
+    if (homeFilter.craft !== 'all' && !counts[homeFilter.craft]) homeFilter.craft = 'all';
+    preserveFocus(function () {
+      clear(chipsNode);
+      opts.forEach(function (o) {
+        var c = uiChip(o.label, { pressed: homeFilter.craft === o.id, onClick: function () {
+          homeFilter.craft = o.id;
+          renderHome();
+        } });
+        c.setAttribute('data-focus-key', 'home-chip-' + o.id);
+        c.setAttribute('data-home-craft', o.id);
+        chipsNode.appendChild(c);
+      });
+    });
+  }
+
+  /* ---- First run: "What do you make?" ---- */
+
+  function firstRunCraft() {
+    var v = shellPrefs().lastCraft;
+    return v && (v === CROCHET.id || craftDefs[v]) ? v : null;
+  }
+
+  /** The home empty state: what the app is, pick your craft, start or try a sample. */
+  function renderWelcome(box) {
+    clear(box);
+    box.className = 'empty-state welcome';
+    var mascot = el('div', 'empty-mascot');
+    mascot.setAttribute('aria-hidden', 'true');
+    box.appendChild(mascot);
+    box.appendChild(el('h2', 'welcome-title-main', 'Welcome!'));
+    box.appendChild(el('p', 'welcome-lead',
+      'Thready or Not keeps your place in a pattern: rows and stitches, chart squares, sewing steps. ' +
+      'It reads your PDF for you, and everything stays on this phone.'));
+    var crafts = craftList();
+    var pick = firstRunCraft();
+    var q = el('p', 'welcome-q', 'What do you make?');
+    q.id = 'welcome-q';
+    box.appendChild(q);
+    var grid = el('div', 'craft-pick-grid');
+    grid.setAttribute('role', 'group');
+    grid.setAttribute('aria-labelledby', 'welcome-q');
+    var actions = el('div', 'welcome-actions-main');
+    function paintActions() {
+      clear(actions);
+      Array.prototype.forEach.call(grid.children, function (c) {
+        c.setAttribute('aria-pressed', c.getAttribute('data-craft') === pick ? 'true' : 'false');
+      });
+      if (!pick) {
+        actions.appendChild(el('p', 'muted welcome-pick-hint', 'Pick one to start. You can make all four.'));
+        return;
+      }
+      var info = craftInfo(pick);
+      var start = uiButton('＋ Start a ' + info.name.toLowerCase() + ' project', { kind: 'primary', big: true, block: true,
+        onClick: function () { openProjectEditor(null, { craft: pick }); } });
+      start.setAttribute('data-welcome', 'start');
+      actions.appendChild(start);
+      if (canMakeSample(pick)) {
+        var trySample = uiButton('Try a sample first', { block: true,
+          onClick: function () { trySample.disabled = true; makeSample(pick, { open: true }); } });
+        trySample.setAttribute('data-welcome', 'sample');
+        actions.appendChild(trySample);
+        actions.appendChild(el('p', 'muted welcome-sample-hint', 'A small ready-made ' + info.name.toLowerCase() +
+          ' project to play with. No pattern needed.'));
+      }
+    }
+    crafts.forEach(function (c) {
+      var b = button('craft-pick');
+      b.setAttribute('data-craft', c.id);
+      var ic = el('span', 'craft-pick-emoji', c.emoji);
+      ic.setAttribute('aria-hidden', 'true');
+      b.appendChild(ic);
+      b.appendChild(el('span', 'craft-pick-name', c.name));
+      // wave L round 5 (sewist #2): what lives under each tile ("I quilt too: is that here?")
+      var kinds = { crochet: 'amigurumi, blankets, garments', knitting: 'sweaters, socks, hats',
+        crossstitch: 'charts, samplers, kits', sewing: 'clothes, bags, quilts' }[c.id];
+      if (kinds) b.appendChild(el('span', 'craft-pick-sub', kinds));
+      on(b, 'click', function () {
+        pick = c.id;
+        setShellPref('lastCraft', c.id);
+        paintActions();
+        fb('tap');
+      });
+      grid.appendChild(b);
+    });
+    box.appendChild(grid);
+    box.appendChild(actions);
+    paintActions();
+    // the tour, offered quietly (one primary per screen)
+    if (!Store.settings().welcomed && tourAvailable()) {
+      var tourRow = el('p', 'welcome-tour');
+      var tb = button('linkish', 'Take the 2-minute tour');
+      tb.id = 'welcome-start';
+      on(tb, 'click', startWelcomeTour);
+      tourRow.appendChild(el('span', 'muted', 'New to apps like this? '));
+      tourRow.appendChild(tb);
+      box.appendChild(tourRow);
+    }
+    var restore = el('p', 'welcome-restore');
+    var rb = button('linkish', 'Restore a backup');
+    on(rb, 'click', importBackup);
+    restore.appendChild(el('span', 'muted', 'Moving from another phone? '));
+    restore.appendChild(rb);
+    box.appendChild(restore);
+  }
+
+  /* ---- Updates: a calm banner, never a surprise reload (BUILD.md point 5) ---- */
+
+  var updatePending = null;   // { apply() } once a new version is waiting
+
+  /** index.html's service-worker script calls this when a new version is ready. */
+  function updateReady(apply) {
+    updatePending = { apply: typeof apply === 'function' ? apply : function () { location.reload(); } };
+    syncUpdateBanner();
+    return true;
+  }
+
+  function syncUpdateBanner() {
+    if (!updatePending) return;
+    // Held back while working mode is open or the counter is mid-row: it shows
+    // on the home screen, or when the maker opens a sheet. Never a reload.
+    var busy = workModeOn() || (currentProject() && !openSheets.length);
+    if (busy) {
+      hideBanner('update');
+      return;
+    }
+    if (banners.update) return;
+    var bar = showBanner({
+      id: 'update',
+      tone: 'calm',
+      text: '✨ A new version of Thready or Not is ready. Your projects stay as they are.',
+      actions: [
+        { text: 'Update now', onClick: function () {
+          setDevicePref('pendingWhatsNew', true);
+          try { Store.flush(); } catch (e) { /* saved on every change anyway */ }
+          updatePending.apply();
+        } },
+        { text: 'Later', onClick: function () {
+          hideBanner('update');
+          updatePending.snoozed = true;
+        } }
+      ]
+    });
+    if (bar) {
+      bar.setAttribute('role', 'status');
+      bar.classList.add('banner-update');
+    }
+    if (updatePending.snoozed) hideBanner('update');
+  }
+
+  function workModeOn() {
+    try { return !!(workModeApi && workModeApi.isOn && workModeApi.isOn()); } catch (e) { return false; }
+  }
+
+  /* ---- What's new: one short note after an update ---- */
+
+  var WHATS_NEW = [
+    {
+      id: '2026-11-wave-l',
+      title: 'Friendlier everywhere',
+      points: [
+        'Try a sample project for any craft, no pattern needed.',
+        'Menus and Settings are grouped, with a line saying what each thing does.',
+        'Text size: make reading text larger in Settings.',
+        'Help is sorted by craft, with tours for each.',
+        'Updates wait for you: tap Update now when you are between rows.'
+      ]
+    }
+  ];
+
+  function openWhatsNew(force) {
+    var n = WHATS_NEW[0];
+    if (!n) return null;
+    setDevicePref('whatsNewSeen', n.id);
+    return openSheet({
+      title: '✨ What’s new',
+      cls: 'sheet-whats-new',
+      build: function (body) {
+        body.appendChild(el('p', 'whats-new-title', n.title));
+        var ul = el('ul', 'whats-new-list');
+        n.points.forEach(function (t) { ul.appendChild(el('li', null, t)); });
+        body.appendChild(ul);
+        if (!force) body.appendChild(el('p', 'muted', 'Your projects and settings are just as you left them.'));
+      },
+      footer: [{ text: 'Got it', cls: 'btn primary', onClick: function (api) { api.close(); } }]
+    });
+  }
+
+  /** After an update the maker chose: show the note once, on the home screen. */
+  function maybeWhatsNew() {
+    var n = WHATS_NEW[0];
+    if (!n) return;
+    var seen = devicePref('whatsNewSeen');
+    if (!seen) {
+      // a brand-new install has nothing to compare against: no note
+      setDevicePref('whatsNewSeen', n.id);
+      return;
+    }
+    if (seen === n.id) return;
+    if (!devicePref('pendingWhatsNew') && !Store.projects().length) { setDevicePref('whatsNewSeen', n.id); return; }
+    setDevicePref('pendingWhatsNew', false);
+    window.setTimeout(function () {
+      if (openSheets.length || currentProject()) return;
+      openWhatsNew(false);
+    }, 600);
+  }
+
+  /* ---- "Install on your phone": the right steps for each phone, once ---- */
+
+  function isStandaloneApp() {
+    if (navigator.standalone === true) return true;
+    try { return !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches); } catch (e) { return false; }
+  }
+
+  function phoneKind() {
+    if (isIOSDevice()) return 'ios';
+    if (/Android/i.test(String(navigator.userAgent || ''))) return 'android';
+    return 'other';
+  }
+
+  var installPrompt = null;   // Chrome's beforeinstallprompt, kept for the button
+
+  function openInstallSheet() {
+    var kind = phoneKind();
+    return openSheet({
+      title: '📲 Install on your phone',
+      cls: 'sheet-install',
+      build: function (body) {
+        if (isStandaloneApp()) {
+          body.appendChild(el('p', null, 'It is already installed: you opened it from your home screen. 🎉'));
+          return;
+        }
+        body.appendChild(el('p', null, 'Add Thready or Not to your home screen and it opens full screen, like any app, ' +
+          'and works without internet. Your projects stay exactly where they are.'));
+        if (installPrompt) {
+          var b = uiButton('Install now', { kind: 'primary', block: true, onClick: function () {
+            var ev = installPrompt;
+            installPrompt = null;
+            try {
+              ev.prompt();
+              Promise.resolve(ev.userChoice).then(function (c) {
+                if (c && c.outcome === 'accepted') toast('Installed. Look for it on your home screen.');
+              }).catch(noop);
+            } catch (e) { /* the steps below still work */ }
+          } });
+          body.appendChild(b);
+        }
+        function steps(title, list, open) {
+          var d = document.createElement('details');
+          d.className = 'install-steps';
+          if (open) d.open = true;
+          var s = document.createElement('summary');
+          s.textContent = title;
+          d.appendChild(s);
+          var ol = el('ol');
+          list.forEach(function (t) { ol.appendChild(el('li', null, t)); });
+          d.appendChild(ol);
+          return d;
+        }
+        body.appendChild(steps('iPhone or iPad (Safari)', [
+          'Open this page in Safari (other browsers on iPhone cannot install it).',
+          'Tap the Share button: the square with an arrow pointing up, at the bottom of the screen.',
+          'Scroll down and tap “Add to Home Screen”, then Add.'
+        ], kind === 'ios'));
+        body.appendChild(steps('Android (Chrome)', [
+          'Open this page in Chrome.',
+          'Tap ⋮ at the top right.',
+          'Tap “Install app” (or “Add to Home screen”), then Install.'
+        ], kind === 'android'));
+        body.appendChild(steps('A computer (Chrome or Edge)', [
+          'Click the install icon at the right end of the address bar, or open the browser menu and choose “Install Thready or Not”.'
+        ], kind === 'other'));
+      }
+    });
+  }
+
+  /** The once-only home card: shown after the first project, on a phone, in a browser tab. */
+  function installHintCard() {
+    if (isStandaloneApp() || devicePref('installHintDone')) return null;
+    if (phoneKind() === 'other' && !installPrompt) return null;
+    var real = Store.projects().filter(function (p) { return !isSample(p); });
+    if (!real.length && !sampleIds().length) return null;
+    var bar = el('div', 'nag-bar install-hint');
+    bar.setAttribute('role', 'note');
+    bar.appendChild(el('p', 'nag-text', '📲 Put Thready or Not on your home screen: it opens like an app and works offline.'));
+    var acts = el('div', 'nag-actions');
+    var how = button('btn small', 'Show me how');
+    on(how, 'click', function () { setDevicePref('installHintDone', true); openInstallSheet(); renderHome(); });
+    var no = button('linkish', 'No thanks');
+    on(no, 'click', function () { setDevicePref('installHintDone', true); renderHome(); });
+    acts.appendChild(how);
+    acts.appendChild(no);
+    bar.appendChild(acts);
+    return bar;
+  }
+
+  window.addEventListener('beforeinstallprompt', function (e) {
+    try { e.preventDefault(); } catch (err) { /* ignore */ }
+    installPrompt = e;
+  });
 
   /* ================================================================== *
    * 13. Render — project
@@ -2228,6 +3476,15 @@
       if (prt.piecesDone >= prt.makeCount && prt.targetRows) {
         tab.appendChild(document.createTextNode(' ✓'));
       }
+      // wave L (counter-ux): each part's progress at a glance — a thin bar
+      // along the chip's foot, and the words in its name for a screen reader
+      var prog = partProgress(p, prt);
+      if (prog) {
+        tab.classList.add('has-progress');
+        tab.style.setProperty('--part-pct', prog.pct + '%');
+        tab.style.setProperty('--part-frac', String(prog.pct / 100));
+        tab.setAttribute('aria-label', prt.name + ', ' + prog.words + (isActive ? ' (current part — tap to edit)' : ''));
+      }
       on(tab, 'click', function () {
         if (isActive) {
           openPartEditor(p.id, prt.id);
@@ -2244,7 +3501,21 @@
       addPartFlow(p.id);
     });
     els.tabs.appendChild(add);
+    // round 2 (counter-ux): the current part's chip in view (the boyfriend's
+    // Sleeves sat off the right edge: "which part am I on?"). Once per part
+    // change, so a strip the maker scrolled by hand stays where they put it.
+    var cur = els.tabs.querySelector('.tab.active');
+    if (scrollTabsFor !== p.activePartId && cur && cur.offsetWidth) {
+      scrollTabsFor = p.activePartId;
+      if (els.tabs.scrollWidth > els.tabs.clientWidth) {
+        var l0 = cur.offsetLeft - els.tabs.offsetLeft;
+        if (l0 < els.tabs.scrollLeft || l0 + cur.offsetWidth > els.tabs.scrollLeft + els.tabs.clientWidth) {
+          els.tabs.scrollLeft = Math.max(0, l0 - 16);
+        }
+      }
+    }
   }
+  var scrollTabsFor = null;
 
   /**
    * A never-started timer showed "0:00:00", which ate 45px of a 375px header
@@ -2446,6 +3717,577 @@
     els.patternTag.insertBefore(sw, els.patternTag.firstChild);
   }
 
+  /**
+   * Wave L (counter-ux): the readout under the stitch button in a maker's
+   * words. A row worked in repeats says "Repeat 3 of 20 · stitch 2 of 4", and
+   * the stitches outside them "Before the repeats" / "After the repeats"
+   * (wave K's "Before group 1 · stitch 0 of 1" was the app's own word). The
+   * numbers are exactly `Store.groupAt`'s; a row without repeats keeps the
+   * counting groups of the project's group size ("Group 2 of ≈ 3 · stitch 4
+   * of 10"), which the maker set by that name.
+   */
+  function stitchReadoutText(prt, stitch, g, target, approx) {
+    var at = null;
+    if (g > 0 && typeof Store.rowGroups === 'function' && typeof Store.groupAt === 'function') {
+      try { at = Store.groupAt(Store.rowGroups(prt), stitch); } catch (e) { at = null; }
+    }
+    // round 4 (the crocheter tester): a row that is one action done over and
+    // over ("inc x6", "Inc in each st", "sc2tog around") says what the hands
+    // do: "inc 3 of 6 · stitch 6 of 12"
+    var act = singleActionRow(prt, target);
+    if (act) {
+      var k = stitch === 0 ? 0 : Math.ceil(stitch / act.makes);
+      return act.name + ' ' + k + ' of ' + (approx || '') + act.times + ' · stitch ' + stitch + ' of ' + (approx || '') + target;
+    }
+    // round 4: elsewhere without a written repeat, a plain stitch number. The
+    // project's counting groups still buzz, but they are never words that
+    // read like the pattern's structure ("Group 1 of 2 · stitch 1 of 6").
+    if (!at && g > 0) return 'stitch ' + stitch + (target ? ' of ' + (approx || '') + target : '');
+    if (!at) return Store.groupReadout(prt, stitch, g, target, approx);
+    var tail = ' · stitch ' + at.within + ' of ' + at.size;
+    if (at.group) return (at.of > 1 ? 'Repeat ' + at.group + ' of ' + at.of : 'The repeat') + tail;
+    // round 4 (the knitter tester: "stitch 0 of 8" before the first marker, where
+    // she knits 2): the stitches outside the repeats are counted, not sized
+    if (at.before) return (at.before === 1 ? 'Before the repeats' : 'Before repeat ' + at.before) + ' · stitch ' + at.within;
+    return 'After the repeats · stitch ' + at.within;
+  }
+
+  /*
+   * Round 4: the row is ONE action repeated — "inc x6", "Inc in each st
+   * (12)", "(inc) 6 times", "sc2tog around", "2 sc in each st" — and its
+   * total divides by what each action makes (an inc makes 2, a decrease 1,
+   * a plain sc 1 is not an action worth naming). → { name, makes, times } or null.
+   */
+  var ACTIONS_RE = /^(inc|increase|dec|decrease|invdec|inv dec|sc2tog|sc inc|2 ?sc(?: in (?:each|next|same) st)?|hdc2tog|dc2tog)$/i;
+  function singleActionRow(prt, target) {
+    if (!prt || !target || target <= 0) return null;
+    var line = null;
+    try { line = Store.lineForRow(prt, Store.repeatInfo(prt).patternRow); } catch (e) { line = null; }
+    if (!line || !line.text) return null;
+    var s = String(line.text).toLowerCase()
+      .replace(/^\s*(?:r(?:ou)?nd|row|r)\s*\d+(?:\s*[-–]\s*\d+)?\s*[:.)]?\s*/, '')   // "Rnd 2:"
+      .replace(/^\s*\d+(?:\s*[-–]\s*\d+)?\s*[.:)]\s*/, '')                            // "2."
+      .replace(/[\s.]*[([]\s*\d+(?:\s*sts?)?\s*[)\]]\s*\.?\s*$/, '')                  // "(12)"
+      .replace(/[\s.,]*[-–=]?\s*\d+\s*sts?\.?\s*$/, '')                                // "- 12 sts"
+      .replace(/[\s.]+$/, '').trim();
+    var m = /^\(?\s*([a-z0-9 ]+?)\s*\)?\s*(?:x\s*(\d+)|(\d+)\s*times|in each st(?:itch)?(?: around)?|in every st(?:itch)?|around|all around)$/.exec(s);
+    if (!m) return null;
+    var name = m[1].replace(/\s+/g, ' ').trim();
+    if (!ACTIONS_RE.test(name)) return null;
+    var makes = /dec|2tog/.test(name) ? 1 : 2;
+    var times = m[2] ? +m[2] : (m[3] ? +m[3] : target / makes);
+    if (!(times > 1) || Math.round(times) !== times || times * makes !== target) return null;
+    var label = /^(inc|increase|sc inc|2 ?sc)/.test(name) ? 'inc' : (/^(dec|decrease)$/.test(name) ? 'dec' : name);
+    return { name: label, makes: makes, times: times };
+  }
+
+  /* ---- Wave L (counter-ux): the whole row, and the next one, in place ----
+   * The pattern line clamps to two lines (three on a tall phone) so the big
+   * button keeps its room; a long knitting row ("5th row: Knit to first
+   * marker. *M1. SM. K2 …") used to end in "…" with the rest a sheet away.
+   * Under the line sits one small toggle: "More ▾" when the row is cut short,
+   * "Next ▾" when it is not. Open, the line shows every word and the next row
+   * under it ("Next · Rnd 6 · 6. Sc in each st"); it stays open from row to
+   * row until closed. Measuring happens once per new line, in a frame, never
+   * on a stitch tap. */
+  var pmore = { open: false, key: '', clipped: false, partId: null, raf: 0 };
+
+  function ensurePatternMore() {
+    if (els.pmore && document.contains(els.pmore)) {
+      // knitting's chip row is inserted right after the line: keep the toggle first
+      if (els.patternLine.nextSibling !== els.pmore) els.patternLine.parentNode.insertBefore(els.pmore, els.patternLine.nextSibling);
+      return els.pmore;
+    }
+    if (!els.patternLine || !els.patternLine.parentNode) return null;
+    var box = el('div', 'pline-more');
+    box.id = 'pline-more';
+    var next = el('div', 'pline-next');
+    next.id = 'pline-next';
+    next.hidden = true;
+    var nTag = el('span', 'pline-next-tag');
+    var nText = el('span', 'pline-next-text');
+    next.appendChild(nTag);
+    next.appendChild(nText);
+    var t = button('pline-more-btn');
+    t.id = 'pline-more-btn';
+    t.setAttribute('aria-expanded', 'false');
+    t.setAttribute('aria-controls', 'pattern-line pline-next');
+    on(t, 'click', function () {
+      pmore.open = !pmore.open;
+      var p = currentProject();
+      var prt = p ? Store.activePart(p) : null;
+      if (p && prt) syncPatternMore(p, prt, true);
+      fb('tap');
+    });
+    box.appendChild(next);
+    box.appendChild(t);
+    els.patternLine.parentNode.insertBefore(box, els.patternLine.nextSibling);
+    els.pmore = box;
+    els.pmoreNext = next;
+    els.pmoreNextTag = nTag;
+    els.pmoreNextText = nText;
+    els.pmoreBtn = t;
+    return box;
+  }
+
+  /** "Next · Rnd 6" and its line, or a sentence ("Last round of Body"), or null. */
+  function nextRowPeek(p, prt) {
+    if (partFinished(prt)) return null;
+    var sr = null;
+    try { sr = isKnit(p) && typeof Store.shortRowInfo === 'function' ? Store.shortRowInfo(prt) : null; } catch (e) { sr = null; }
+    if (sr) return null;
+    var ri = Store.repeatInfo(prt);
+    var word = rowWordAt(p, prt, ri.workingRow).toLowerCase();
+    var nextRow = ri.workingRow + 1;
+    if (prt.targetRows && nextRow > prt.targetRows) {
+      var pieceLeft = prt.makeCount > 1 && prt.piecesDone + 1 < prt.makeCount;
+      return pieceLeft
+        ? { tag: 'Then', text: prt.name + ' ' + (prt.piecesDone + 2) + ' of ' + prt.makeCount + ', from ' + shortRowWordAt(p, prt, 1).toLowerCase() + ' 1' }
+        : { tag: 'Last', text: 'This is the last ' + word + ' of ' + prt.name };
+    }
+    var line = Store.lineForRow(prt, ri.patternRow);
+    var nri = Store.repeatInfo({ row: prt.row + 1, repeat: prt.repeat });
+    var nline = Store.lineForRow(prt, nri.patternRow);
+    if (!nline) return null;
+    var tag = 'Next · ' + shortRowWordAt(p, prt, nri.patternRow) + ' ' + nri.patternRow;
+    if (nline === line) return { tag: tag, text: 'same as this ' + word };
+    return { tag: tag, line: nline };
+  }
+
+  /**
+   * Paint the toggle and (when open) the next row. `measure` re-checks whether
+   * the line is cut short; it is only asked for when the line itself changed.
+   */
+  function syncPatternMore(p, prt, toggled) {
+    var box = ensurePatternMore();
+    if (!box) return;
+    var lineOn = !!(els.patternLine && !els.patternLine.hidden);
+    if (pmore.partId !== prt.id) { pmore.partId = prt.id; pmore.open = false; }
+    var peek = lineOn ? nextRowPeek(p, prt) : null;
+    var key = lineOn ? prt.id + '|' + (els.patternTag.textContent || '') + '|' + (els.patternText.textContent || '') + '|' +
+      (els.patternNotes && !els.patternNotes.hidden ? els.patternNotes.textContent : '') : '';
+    if (!lineOn) { box.hidden = true; pmore.key = ''; els.patternLine.classList.remove('expanded'); return; }
+    els.patternLine.classList.toggle('expanded', pmore.open);
+    // the next row, painted only while open
+    var nx = els.pmoreNext;
+    if (pmore.open && peek) {
+      nx.hidden = false;
+      els.pmoreNextTag.textContent = peek.tag;
+      if (peek.line) fillSizeMarked(els.pmoreNextText, peek.line.text, prt, p);
+      else els.pmoreNextText.textContent = peek.text;
+    } else {
+      nx.hidden = true;
+    }
+    function paintBtn() {
+      var t = els.pmoreBtn;
+      var show = pmore.open || pmore.clipped || !!peek;
+      box.hidden = !show;
+      // a short phone keeps "Next ▾" out of the big button's way (CSS)
+      box.classList.toggle('only-next', !pmore.open && !pmore.clipped);
+      if (!show) return;
+      var word = partRowWord(p, prt).toLowerCase();
+      if (pmore.open) {
+        t.textContent = 'Less ▴';
+        t.setAttribute('aria-label', 'Show less of this ' + word);
+      } else if (pmore.clipped) {
+        t.textContent = peek ? 'More · next ▾' : 'More ▾';
+        t.setAttribute('aria-label', 'Show the whole ' + word + (peek ? ' and the next one' : ''));
+      } else {
+        t.textContent = 'Next ▾';
+        t.setAttribute('aria-label', 'Show the next ' + word);
+      }
+      t.setAttribute('aria-expanded', pmore.open ? 'true' : 'false');
+    }
+    if (key !== pmore.key || toggled) {
+      pmore.key = key;
+      // measure once the new text is laid out (one read, in a frame)
+      if (pmore.raf) window.cancelAnimationFrame(pmore.raf);
+      pmore.raf = window.requestAnimationFrame(function () {
+        pmore.raf = 0;
+        if (pmore.open) { paintBtn(); return; }
+        var tx = els.patternText, nt = els.patternNotes;
+        pmore.clipped = !!(tx && tx.scrollHeight > tx.clientHeight + 1) ||
+          !!(nt && !nt.hidden && nt.scrollHeight > nt.clientHeight + 1);
+        paintBtn();
+      });
+      if (pmore.open) pmore.clipped = false;
+    }
+    paintBtn();
+  }
+
+  /**
+   * A part's progress over all its pieces: { pct, words } ("4 of 10 rounds
+   * done", "piece 2 of 2 · 3 of 10 rounds done", "done"), or null for a part
+   * with no row target.
+   */
+  function partProgress(p, q) {
+    if (!q || !q.targetRows) return null;
+    var word = partRowWord(p, q).toLowerCase() + 's';
+    var mk = Math.max(1, q.makeCount || 1);
+    if (q.piecesDone >= mk) return { pct: 100, words: 'done' };
+    var rows = Math.min(q.row, q.targetRows);
+    var pct = Math.round(((q.piecesDone * q.targetRows + rows) / (mk * q.targetRows)) * 100);
+    var words = rows + ' of ' + q.targetRows + ' ' + word + ' done';
+    if (mk > 1) words = 'piece ' + Math.min(q.piecesDone + 1, mk) + ' of ' + mk + ' · ' + words;
+    return { pct: Math.max(0, Math.min(100, pct)), words: words };
+  }
+
+  /**
+   * Round 2: "from the pattern" / "≈ worked out by the app" / "set by you", or ''
+   * when the store does not say (older store, or an old project it cannot tell).
+   */
+  function targetSourceWords(prt) {
+    if (!prt || !prt.targetRows || typeof Store.targetInfo !== 'function') return '';
+    var ti = null;
+    try { ti = Store.targetInfo(prt); } catch (e) { ti = null; }
+    if (!ti || !ti.source) return '';
+    return { pattern: 'from the pattern', estimate: '≈ worked out by the app', user: 'set by you' }[ti.source] || '';
+  }
+
+  /**
+   * Round 3 (the crocheter tester: "Add safety eyes (see photo) and · start
+   * stuffing"): a note the PDF wrapped onto two lines is one sentence again —
+   * a piece ending without a full stop, followed by one starting lower-case,
+   * is joined with a space; separate notes keep " · ".
+   */
+  function joinNotes(notes) {
+    var out = '';
+    (notes || []).forEach(function (n, i) {
+      var s = String(n || '').trim();
+      if (!s) return;
+      if (!out) { out = s; return; }
+      var cont = /[a-z,;(\-–]$/i.test(out) && !/[.!?:)]$/.test(out) && /^[a-z(]/.test(s);
+      out += (cont ? ' ' : ' · ') + s;
+    });
+    return out;
+  }
+
+  /**
+   * Round 4: ONE unit word on the counter at a time — the word of the row
+   * being worked — for the label, the working-mode cap and both row buttons.
+   * A part the crochet engine names (`Part.unitWord` / `Store.partUnitWord`,
+   * feature-detected) uses that; else the row's own word.
+   */
+  function unitWordNow(p, prt) {
+    if (!prt) return 'Row';
+    if (typeof Store.partUnitWord === 'function') {
+      try {
+        var w0 = Store.partUnitWord(prt, Store.repeatInfo(prt).workingRow);
+        if (w0) return String(w0).charAt(0).toUpperCase() + String(w0).slice(1).toLowerCase();
+      } catch (e) { /* the row's own word */ }
+    }
+    return rowWordAt(p, prt, Store.repeatInfo(prt).workingRow);
+  }
+
+  /**
+   * Round 4 (the crocheter tester: the check called a wing's rows "Round 3"):
+   * each line of the check in its own row's word ("Row 3" once the wing
+   * turns into rows), as the counter says it.
+   */
+  function relabelCheckRows(spec, p, prt) {
+    if (!spec || !Array.isArray(spec.rows)) return spec;
+    spec.rows.forEach(function (r) {
+      var m = /^([A-Za-z]+) (\d+)(.*)$/.exec(String(r.label || ''));
+      if (!m) return;
+      var w = rowWordAt(p, prt, +m[2]);
+      if (w) r.label = w + ' ' + m[2] + m[3];
+    });
+    return spec;
+  }
+
+  /*
+   * Round 4 — crochet garments on the counter (docs/wave-l/api/crochet-engine.md).
+   * A crochet part whose rows number in phases (`Store.isPhasePart`) gets:
+   *  - §1 its "work until it measures" stretch as THE SAME card knitting shows
+   *    (knit-ux's `AppKnitting.paintStretch` when exported; else built here
+   *    from `AppKnitting.ui.stretchText` and the same classes and actions);
+   *  - §4 a repeat row resolved to the row it sends you to: the row's own text,
+   *    "Row 10 · repeat 2 of 12 · row 1 of 2", the sentence as the note;
+   *  - §5 the section it is in beside the row label ("Shape Sleeve · row 3").
+   * Amigurumi (no phases) never reaches any of it.
+   */
+  function crochetPhasePart(p, prt) {
+    if (!p || !prt || isKnit(p) || typeof Store.isPhasePart !== 'function') return false;
+    try { return !!Store.isPhasePart(prt); } catch (e) { return false; }
+  }
+
+  function updateCrochetPhases(p, prt) {
+    var box = els.crochetExtra;
+    var on2 = crochetPhasePart(p, prt) && !partFinished(prt);
+    if (!on2) { if (box) { box.hidden = true; clear(box); } return; }
+    var word = partRowWord(p, prt).toLowerCase();
+    var ri = Store.repeatInfo(prt);
+    // §5: the section, beside the row label
+    if (typeof Store.sectionAt === 'function' && els.rowLabel) {
+      var sec = null;
+      try { sec = Store.sectionAt(prt, ri.workingRow); } catch (e0) { sec = null; }
+      // (the section that is the part itself — "Cardigan" in "Cardigan" — says nothing)
+      if (sec && sec.name && String(sec.name).trim().toLowerCase() !== String(prt.name || '').trim().toLowerCase()) {
+        // "Shape Sleeve row 3 · ROWS DONE" (crochet-engine §5): numbering never
+        // restarts silently; the section's own row sits with its name
+        var stag = el('span', 'row-group-tag row-section-tag', sec.name + ' ' + word + ' ' + sec.row + ' · ');
+        stag.title = sec.name + ', its ' + word + ' ' + sec.row;
+        stag.setAttribute('aria-label', 'In ' + sec.name + ', its ' + word + ' ' + sec.row + '. ');
+        els.rowLabel.insertBefore(stag, els.rowLabel.querySelector('.row-word'));
+      }
+    }
+    // §4: the row behind a repeat sentence
+    var li = null;
+    if (typeof Store.lineInfo === 'function') { try { li = Store.lineInfo(prt, ri.patternRow); } catch (e1) { li = null; } }
+    // round 6 (crochet-engine round 4): "Work a further 16 rows even" says where in them
+    if (li && li.span && li.span.of >= 1 && li.span.k >= 1 && els.patternTag && !els.patternTag.querySelector('.pline-run')) {
+      els.patternTag.appendChild(el('span', 'pline-run', ' · ' + word + ' ' + li.span.k + ' of ' + li.span.of));
+    }
+    if (li && li.via && li.shown && li.shown.text && li.shown !== li.line && !li.unsure) {
+      var rt = crochetRepeatText(li, word).replace(/ of (?:null|undefined|NaN)\b/g, '');
+      fillSizeMarked(els.patternText, li.shown.text, prt, p);
+      if (rt && els.patternTag) els.patternTag.appendChild(el('span', 'pline-repeat', ' · ' + rt));
+      if (els.patternNotes && li.line && li.line.text) {
+        els.patternNotes.hidden = false;
+        els.patternNotes.textContent = 'The pattern: “' + String(li.line.text).replace(/\s+/g, ' ').trim() + '”';
+      }
+    }
+    // §1: the stretch card
+    var si = null;
+    if (typeof Store.stretchInfo === 'function') { try { si = Store.stretchInfo(prt); } catch (e2) { si = null; } }
+    if (!box || !document.contains(box)) {
+      box = el('div', 'knit-extra crochet-extra');
+      box.id = 'crochet-extra';
+      els.crochetExtra = box;
+    }
+    var after = els.pmore && els.pmore.parentNode ? els.pmore : els.patternLine;
+    if (after && after.parentNode && box.parentNode !== after.parentNode) after.parentNode.insertBefore(box, after.nextSibling);
+    clear(box);
+    box.hidden = !si;
+    if (!si) return;
+    var AK = window.AppKnitting;
+    // knit-ux api §3b: THE card, painted by its owner, for a crochet part
+    var painted = null;
+    if (AK && typeof AK.paintStretchCard === 'function') {
+      try { painted = AK.paintStretchCard(p, prt, { extra: box, patternTag: els.patternTag }); } catch (e3) { painted = null; }
+    }
+    // (an older app-knitting.js without it: the same card built here)
+    if (!painted && !box.querySelector('.knit-stretch')) box.appendChild(crochetStretchCard(p, prt, si, word));
+    syncStretchProxy(box);
+  }
+
+  /** "repeat 2 of 12 · row 1 of 2" (knit-ux's wording when it is there). */
+  function crochetRepeatText(li, word) {
+    var AK = window.AppKnitting;
+    if (AK && AK.ui && typeof AK.ui.repeatText === 'function') {
+      try { return AK.ui.repeatText(li, word); } catch (e) { /* ours */ }
+    }
+    if (!li || !(li.n >= 1) || !(li.k >= 1)) return '';
+    var s = li.cycle >= 1 ? 'repeat ' + li.cycle + (li.of ? ' of ' + li.of : '') : '';
+    if (li.n > 1) s += (s ? ' · ' : '') + word + ' ' + li.k + ' of ' + li.n;
+    return s;
+  }
+
+  /** The stretch card, as knitting's (same classes, same actions), for a crochet part. */
+  function crochetStretchCard(p, prt, si, word) {
+    var AK = window.AppKnitting;
+    var t = null;
+    if (AK && AK.ui && typeof AK.ui.stretchText === 'function') { try { t = AK.ui.stretchText(si, word); } catch (e) { t = null; } }
+    var ends = si.line && si.line.stretch && (si.line.stretch.parser || si.line.stretch).ends;
+    if (!t) {
+      var title = si.estimate && si.estimate.rows >= 1 ? '≈ ' + Math.max(0, si.estimate.rows - (si.row || 0)) + ' ' + word + 's to go'
+        : (ends && ends.kind === 'sameAs' ? 'Until it is as long as ' + ends.of : 'Until it is the length');
+      var sub = ends && ends.kind === 'length' ? 'until it measures ' + ends.value + (ends.unit === 'in' ? ' in' : ' ' + (ends.unit || '')) : '';
+      t = { tag: 'In this stretch: ' + word + ' ' + (si.row || 1), title: title, sub: sub + (sub ? ' · ' : '') + 'no ' + word + ' target until you end it', say: title };
+    }
+    if (els.patternTag && t.tag) els.patternTag.textContent = t.tag.charAt(0).toUpperCase() + t.tag.slice(1);
+    var card = el('div', 'knit-stretch knit-stretch-' + (si.state || 'open'));
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', t.say || t.title);
+    card.appendChild(el('div', 'knit-stretch-title', t.title));
+    var sep = el('span', 'knit-sep', ' · ');
+    sep.setAttribute('aria-hidden', 'true');
+    card.appendChild(sep);
+    if (t.sub) card.appendChild(el('div', 'knit-stretch-sub', t.sub));
+    var row = el('div', 'knit-stretch-btns');
+    if (si.state === 'open' || si.state === 'planned') {
+      var go = button('btn primary knit-stretch-go', 'I’m at the length', 'I’m at the length: end this stretch here');
+      on(go, 'click', function (e) {
+        e.stopPropagation();
+        if (AK && typeof AK.endStretch === 'function') { AK.endStretch(p.id, prt.id, word); return; }
+        var r = Store.endStretch(p.id, prt.id);
+        fb('row');
+        render();
+        if (r) toast('Stretch done', { ms: 6000, actionText: 'Undo', onAction: function () { Store.undo(); render(); } });
+      });
+      row.appendChild(go);
+    }
+    if (si.state === 'open' && si.estimate && si.estimate.rows >= 1 && typeof Store.useStretchEstimate === 'function') {
+      var use = button('btn ghost knit-stretch-use', 'Use ≈ ' + si.estimate.rows, 'Plan the stretch to end after about ' + si.estimate.rows + ' ' + word + 's');
+      on(use, 'click', function (e) {
+        e.stopPropagation();
+        if (AK && typeof AK.useEstimate === 'function') { AK.useEstimate(p.id, prt.id, word); return; }
+        Store.useStretchEstimate(p.id, prt.id);
+        render();
+      });
+      row.appendChild(use);
+    }
+    if (si.state !== 'ended' && AK && typeof AK.openMeasureSheet === 'function') {
+      var meas = button('btn ghost knit-stretch-measure', 'I measured', 'I measured: enter how long it is now');
+      on(meas, 'click', function (e) { e.stopPropagation(); AK.openMeasureSheet(p.id, prt.id); });
+      row.appendChild(meas);
+    }
+    if (si.state !== 'open' && typeof Store.reopenStretch === 'function') {
+      var re = button('btn ghost knit-stretch-reopen', si.state === 'planned' ? 'Drop the plan' : 'Not at the length yet', 'Reopen this stretch');
+      on(re, 'click', function (e) {
+        e.stopPropagation();
+        if (Store.reopenStretch(p.id, prt.id, si.key)) { fb('tap'); render(); toast('Stretch open again', { ms: 6000, actionText: 'Undo', onAction: function () { Store.undo(); render(); } }); }
+      });
+      row.appendChild(re);
+    }
+    card.appendChild(row);
+    return card;
+  }
+
+  /**
+   * Round 4 (crochet-engine §3): the count on THIS row was worked out — the
+   * line's own count is computed, or the row is one of "Next 6 rows … 88 at end
+   * of 6th row" before the last (`Store.currentTargetInfo(prt).computed`).
+   */
+  function targetIsWorkedOut(prt, line) {
+    if (Store.isComputed(line)) return true;
+    if (typeof Store.currentTargetInfo === 'function') {
+      try { var ti = Store.currentTargetInfo(prt); return !!(ti && ti.computed); } catch (e) { return false; }
+    }
+    return false;
+  }
+
+  /** Round 3: the row bar's label says the whole target sentence when tapped. */
+  function bindTargetTap() {
+    var n = els.rowBarLabel;
+    if (!n || n.getAttribute('data-target-tap') === '1') return;
+    n.setAttribute('data-target-tap', '1');
+    n.setAttribute('role', 'button');
+    n.setAttribute('tabindex', '0');
+    n.classList.add('target-tap');
+    function say() {
+      var p = currentProject();
+      var prt = p ? Store.activePart(p) : null;
+      if (!p || !prt || !prt.targetRows) return;
+      var w = partRowWord(p, prt).toLowerCase();
+      var src = targetSourceWords(prt);
+      var s = prt.name + ': ' + prt.row + ' of ' + (Store.targetApprox(prt) ? '≈ ' : '') + prt.targetRows + ' ' + w + 's done' +
+        (src ? ' · the ' + prt.targetRows + ' is ' + src : '') + '. Change it in the part (tap the part\'s name).';
+      toast(s, { ms: 5000 });
+      announce(s);
+    }
+    on(n, 'click', say);
+    on(n, 'keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); say(); } });
+  }
+
+  /** True when a part still has work in it (pieces to make, or untouched and open-ended). */
+  function partOpen(q) {
+    if (!q) return false;
+    if (q.targetRows) return q.piecesDone < q.makeCount;
+    return !q.row && !q.stitch && !q.piecesDone;
+  }
+
+  /**
+   * Wave L (counter-ux): the part to go to after `prt` is finished — the next
+   * open part after it in the list (then from the top), in the same size or
+   * pattern of a multi-size project. Null when everything is done.
+   */
+  function nextUnfinishedPart(p, prt) {
+    if (!p || !prt) return null;
+    var list = p.parts || [];
+    var at = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === prt.id) at = i;
+    var grp = prt.group || p.activeGroup || null;
+    for (var k = 1; k < list.length; k++) {
+      var q = list[(at + k + list.length) % list.length];
+      if (!q || q.id === prt.id) continue;
+      if (grp && q.group && q.group !== grp) continue;
+      if (partOpen(q)) return q;
+    }
+    return null;
+  }
+
+  function goToPart(projectId, partId) {
+    var p = Store.project(projectId);
+    if (!p) return;
+    Store.setActivePart(projectId, partId);
+    fb('tap');
+    render();
+    var q = Store.activePart(Store.project(projectId));
+    if (q) announce(q.name + ', ' + q.row + ' ' + partRowWord(p, q).toLowerCase() + (q.row === 1 ? '' : 's') + ' done');
+  }
+
+  /** What the counter shows, to compare before and after an undo. */
+  function counterSnap() {
+    var p = currentProject();
+    var prt = p ? Store.activePart(p) : null;
+    if (!p || !prt) return null;
+    return { pid: p.id, id: prt.id, name: prt.name, row: prt.row, stitch: prt.stitch, pieces: prt.piecesDone,
+      parts: p.parts.length, alerts: (prt.alerts || []).length, markers: (prt.markers || []).length,
+      word: partRowWord(p, prt).toLowerCase(), group: p.activeGroup || '' };
+  }
+
+  /**
+   * "Undone · back to 4 rounds done" — what an undo put back, in one line, so
+   * a mis-tap is easy to check. Falls back to "Undone" when the change is not
+   * on the counter (a renamed project, a checklist tick).
+   */
+  function undoSentence(a, b) {
+    if (!a || !b || a.pid !== b.pid) return 'Undone';
+    if (a.parts !== b.parts) {
+      return 'Undone · ' + (b.parts > a.parts ? 'the part is back' : 'the new part is gone');
+    }
+    if (a.group !== b.group) return 'Undone · back on ' + (b.group || b.name);
+    if (a.id !== b.id) return 'Undone · back on ' + b.name;
+    if (a.pieces !== b.pieces) return 'Undone · back on ' + b.name + ' piece ' + (b.pieces + 1);
+    if (a.row !== b.row) return 'Undone · back to ' + b.row + ' ' + b.word + (b.row === 1 ? '' : 's') + ' done';
+    if (a.stitch !== b.stitch) return 'Undone · stitches back to ' + b.stitch;
+    if (a.alerts !== b.alerts) return 'Undone · ' + (b.alerts > a.alerts ? 'the alert is back' : 'the alert is gone');
+    if (a.markers !== b.markers) return 'Undone · ' + (b.markers > a.markers ? 'the marker is back' : 'the marker is gone');
+    return 'Undone';
+  }
+
+  function lcFirst(s) { s = String(s || ''); return s.charAt(0).toLowerCase() + s.slice(1); }
+
+  /**
+   * Round 3: "Undone · finished round 5 on Body · 4 rounds done" — the store's
+   * label, then (when the row moved) where the counter is now.
+   */
+  function undoWithLabel(label, a, b) {
+    var s = 'Undone · ' + lcFirst(label);
+    if (a && b && a.pid === b.pid && a.id === b.id && a.row !== b.row) {
+      s += ' · ' + b.row + ' ' + b.word + (b.row === 1 ? '' : 's') + ' done';
+    }
+    return s;
+  }
+
+  /** QA only (wave L, counter-ux): exposed as App.__counterQa. */
+  var counterQa = {
+    undoWithLabel: undoWithLabel,
+    joinNotes: function (n) { return joinNotes(n); },
+    relabelCheck: function (spec, p, prt) { return relabelCheckRows(spec, p, prt); },
+    joinPlain: function (wrap) { joinWrappedPlainLines(wrap); },
+    undoSentence: undoSentence,
+    snap: function () { return counterSnap(); },
+    nextPart: function (p, prt) { return nextUnfinishedPart(p, prt); },
+    partProgress: function (p, prt) { return partProgress(p, prt); },
+    foldChips: function (extra, prt) { foldReferenceChips(extra, prt); },
+    historyDays: function (p) { return historyDays(p); },
+    quality: function () { return { measured: quality3d.measured, watching: !!quality3d.unsub, side: !!(els.stitchBtn && els.stitchBtn.classList.contains('diagram-side')) }; },
+    /** the row-change 3D scheduler: { pending, ran, quick } */
+    goToPlan: function (prt, mode, v) { return goToRowPlan(prt, mode, v); },
+    diagramSoon: function () {
+      return { pending: !!(diagramSoon.idle || diagramSoon.t), ran: diagramSoon.ran, quick: diagramSoon.quick,
+        direct: diagramSoon.direct, lastMs: Math.round(diagramSoon.lastMs * 10) / 10 };
+    },
+    readout: function (prt, stitch, g, target, approx) { return stitchReadoutText(prt, stitch, g, target, approx); },
+    peek: function (p, prt) { return nextRowPeek(p, prt); },
+    more: function () { return { open: pmore.open, clipped: pmore.clipped }; },
+    openHistory: function () { var p = currentProject(); if (p) openHistorySheet(p.id); },
+    openParts: function () { var p = currentProject(); if (p) openPartsSheet(p.id); },
+    openJump: function () { var p = currentProject(); var prt = currentPart(); if (p && prt) openGoToRowSheet(p, prt); }
+  };
+
   /** The "≈ why?" badge beside the stitch readout (06 #1): tap for the reason. */
   function ensureCountWhy() {
     if (els.countWhy) return els.countWhy;
@@ -2513,11 +4355,20 @@
           (target && Store.isComputed(line) ? ' Its stitch count ≈ ' + target + ' is worked out from the instructions.' : '')
       };
     }
-    if (target && Store.isComputed(line)) {
+    if (target && targetIsWorkedOut(prt, line)) {
       return {
         kind: 'computed', tag: tag, line: line, short: '≈',
         text: 'The pattern prints no stitch count for ' + tag + '. ' + target +
           ' is worked out from its instructions and the ' + word + ' before it, so it is shown as ≈ ' + target + '.'
+      };
+    }
+    // wave L (counter-ux): "count unknown" explains itself too
+    if (!target && line.kind === 'row' && isKnit(p) &&
+        !(typeof Store.shortRowInfo === 'function' && Store.shortRowInfo(prt))) {
+      return {
+        kind: 'unknown', tag: tag, line: line, short: '?',
+        text: 'The pattern prints no stitch count for ' + tag + ', and the stitches before it were not counted either, ' +
+          'so there is no total to count to. Your taps are still kept; count what is on your needle when you need a number.'
       };
     }
     return null;
@@ -2528,7 +4379,7 @@
     if (!why) return;
     openSheet({
       subject: p.id,
-      title: { computed: 'Where ≈ comes from', approxRow: 'Why this row number is ≈', size: 'No count for your size' }[why.kind] ||
+      title: { computed: 'Where ≈ comes from', approxRow: 'Why this row number is ≈', size: 'No count for your size', unknown: 'Why the count is unknown' }[why.kind] ||
         'The pattern disagrees with itself',
       build: function (body) {
         body.appendChild(el('p', 'why-text', why.text));
@@ -2547,9 +4398,9 @@
           on(whole, 'click', function () {
             var lines = null;
             try { lines = Store.linesFor(prt); } catch (e) { lines = null; }
-            openCheckSheet(window.CheckSheet.fromCountReport(rep, {
+            openCheckSheet(relabelCheckRows(window.CheckSheet.fromCountReport(rep, {
               word: partRowWord(p, prt), name: prt.name, lines: lines
-            }));
+            }), p, prt));
           });
           body.appendChild(whole);
         }
@@ -2564,51 +4415,97 @@
    * focused and selected; Enter sets it. Undoable — it is the same
    * `Store.jumpToRow` the pattern sheet's "Jump to row" uses.
    */
+  /*
+   * Round 2 (counter-ux): the question in the maker's head is "which round am
+   * I on?" (the one on the hook), so that is what the sheet asks; one line
+   * says what it means ("So 36 rounds are done"). "Count rounds done
+   * instead" flips the field to the old question for anyone who counts that
+   * way. Both end in the same `Store.jumpToRow(working row)`.
+   */
+  function goToRowPlan(prt, mode, v) {
+    var max = prt.targetRows ? prt.targetRows : 99999;
+    if (v === null || !isFinite(v)) return null;
+    if (mode === 'on') {
+      v = Math.max(1, Math.min(v, max));
+      return { working: v, done: v - 1 };
+    }
+    v = Math.max(0, Math.min(v, max));
+    return { working: v + 1, done: v };
+  }
+
   function openGoToRowSheet(p, prt) {
     var word = partRowWord(p, prt).toLowerCase();
     var max = prt.targetRows ? prt.targetRows : 99999;
-    var input = numInput(prt.row, 0, max);
-    input.setAttribute('aria-label', partRowWord(p, prt) + 's completed');
+    var finished = !!(prt.targetRows && prt.row >= prt.targetRows);
+    var mode = finished ? 'done' : 'on';
+    var input = numInput(finished ? prt.row : prt.row + 1, 0, max);
     input.setAttribute('enterkeyhint', 'done');
-    var hint = el('div', 'field-hint');
+    var hint = el('div', 'field-hint goto-says');
     hint.setAttribute('aria-live', 'polite');
+    var label = null;
     function value() {
       var v = parseInt(input.value, 10);
       if (!isFinite(v) || v < 0) return null;
-      return Math.min(v, max);
+      return v;
     }
+    function plan() { return goToRowPlan(prt, mode, value()); }
     function sync() {
-      var v = value();
-      hint.textContent = v === null
-        ? 'Type how many ' + word + 's are done.'
-        : 'The counter will show ' + v + ' — you will be working ' + word + ' ' + (v + 1) +
-          (prt.targetRows ? ' of ' + prt.targetRows : '') + ', stitches back to 0.';
+      var pl = plan();
+      var q = mode === 'on' ? 'Which ' + word + ' are you on?' : 'How many ' + word + 's are done?';
+      if (label) label.textContent = q;
+      input.setAttribute('aria-label', q);
+      if (!pl) { hint.textContent = mode === 'on' ? 'Type the ' + word + ' on your hook or needle.' : 'Type how many ' + word + 's are done.'; return; }
+      var doneTxt = pl.done + ' ' + word + (pl.done === 1 ? ' is' : 's are') + ' done';
+      if (mode === 'on') {
+        hint.textContent = 'So ' + doneTxt + (prt.targetRows ? ' of ' + prt.targetRows : '') + '. Stitches start again at 0.';
+      } else if (prt.targetRows && pl.done >= prt.targetRows) {
+        hint.textContent = 'So ' + prt.name + ' is finished (all ' + prt.targetRows + ').';
+      } else {
+        hint.textContent = 'So you are on ' + word + ' ' + pl.working + (prt.targetRows ? ' of ' + prt.targetRows : '') + '. Stitches start again at 0.';
+      }
     }
     function commit(api) {
-      var v = value();
-      if (v === null) { input.focus(); return; }
-      if (v === prt.row) { api.close(); return; }
-      Store.jumpToRow(p.id, prt.id, v + 1);
+      var pl = plan();
+      if (!pl) { input.focus(); return; }
+      if (pl.done === prt.row) { api.close(); return; }
+      Store.jumpToRow(p.id, prt.id, pl.working);
       api.close();
       render();
-      announce('Working ' + word + ' ' + (v + 1));
+      announce(prt.targetRows && pl.done >= prt.targetRows ? prt.name + ' finished' : 'Working ' + word + ' ' + pl.working + ', ' + pl.done + ' done');
     }
     var sheetApi = null;
     openSheet({
       subject: p.id,
-      title: 'Set the ' + word + ' count',
+      title: 'Go to a ' + word,
       build: function (body, api) {
         sheetApi = api;
         var stepRow = el('div', 'goto-row');
         var minus = button('round-btn', '–', 'One ' + word + ' fewer');
         var plus = button('round-btn', '+', 'One ' + word + ' more');
-        on(minus, 'click', function () { var v = value(); input.value = String(Math.max(0, (v === null ? prt.row : v) - 1)); sync(); });
-        on(plus, 'click', function () { var v = value(); input.value = String(Math.min(max, (v === null ? prt.row : v) + 1)); sync(); });
+        var lo = function () { return mode === 'on' ? 1 : 0; };
+        on(minus, 'click', function () { var v = value(); input.value = String(Math.max(lo(), (v === null ? lo() : v) - 1)); sync(); });
+        on(plus, 'click', function () { var v = value(); input.value = String(Math.min(max, (v === null ? lo() : v) + 1)); sync(); });
         stepRow.appendChild(minus);
         stepRow.appendChild(input);
         stepRow.appendChild(plus);
-        body.appendChild(field(partRowWord(p, prt) + 's completed', stepRow));
+        var f = field('Which ' + word + ' are you on?', stepRow);
+        label = f.querySelector('label, .field-label');
+        body.appendChild(f);
         body.appendChild(hint);
+        var flip = button('linkish goto-flip');
+        function syncFlip() {
+          flip.textContent = mode === 'on' ? 'Count ' + word + 's done instead' : 'Say which ' + word + ' you are on instead';
+        }
+        on(flip, 'click', function () {
+          var pl = plan();
+          mode = mode === 'on' ? 'done' : 'on';
+          if (pl) input.value = String(mode === 'on' ? pl.working : pl.done);
+          syncFlip();
+          sync();
+          try { input.focus(); input.select(); } catch (e) { /* ignore */ }
+        });
+        syncFlip();
+        body.appendChild(flip);
         on(input, 'input', sync);
         on(input, 'keydown', function (e) {
           if (e.key === 'Enter') { e.preventDefault(); commit(api); }
@@ -2664,7 +4561,17 @@
     els.rowLabel.textContent = '';
     var gp = groupPrefix(p, prt);
     if (gp) els.rowLabel.appendChild(el('span', 'row-group-tag', gp + prt.name + ' · '));
-    els.rowLabel.appendChild(document.createTextNode(headWord.toUpperCase()));
+    else if (prt.group && projectGroups(p).length) els.rowLabel.appendChild(el('span', 'row-group-tag', prt.name + ' · '));
+    // wave L (counter-ux): the big number counts rows DONE while the pattern
+    // line names the row being worked ("4" over "RND 5" read as a mistake), so
+    // the label says so, in the working mode's words ("ROUNDS DONE").
+    els.rowLabel.appendChild(el('span', 'row-word', (headWord + 's done').toUpperCase()));
+    // round 4 (the knitter tester: "Previous row / Complete row" on a round
+    // project): the row buttons' names in the part's own word (knitting's short
+    // rows rename + afterwards)
+    var rpB = document.getElementById('row-plus'), rmB = document.getElementById('row-minus');
+    if (rpB) rpB.setAttribute('aria-label', 'Complete ' + headWord.toLowerCase() + ' ' + riHead.workingRow);
+    if (rmB) rmB.setAttribute('aria-label', 'Back one ' + headWord.toLowerCase());
     // Wave F (size-once): whose numbers these are, beside the word.
     var sizeTag = sizeTagText(p, prt);
     if (sizeTag) els.rowLabel.appendChild(el('span', 'row-size-tag', ' · ' + sizeTag));
@@ -2675,18 +4582,30 @@
     var doneWord = rowWordAt(p, prt, Math.max(1, prt.row));
     els.rowNumber.setAttribute('aria-label',
       (gp ? gp + prt.name + '. ' : '') +
-      doneWord + 's done: ' + prt.row + '. Set the ' + doneWord.toLowerCase() + ' count');
+      doneWord + 's done: ' + prt.row + '. Go to a ' + doneWord.toLowerCase());
 
     if (prt.targetRows) {
       els.rowProgress.hidden = false;
       var pct = Math.max(0, Math.min(100, (prt.row / prt.targetRows) * 100));
       els.rowBarFill.style.width = pct + '%';
       // Wave F (03 #5): a row total read off a tape measure is an estimate.
-      var lbl = prt.row + ' / ' + (Store.targetApprox(prt) ? '≈ ' : '') + prt.targetRows;
+      var lbl = prt.row + ' of ' + (Store.targetApprox(prt) ? '≈ ' : '') + prt.targetRows;
       if (prt.makeCount > 1) {
         lbl += ' · piece ' + Math.min(prt.piecesDone + 1, prt.makeCount) + ' of ' + prt.makeCount;
       }
       els.rowBarLabel.textContent = lbl;
+      // round 2 (counter-ux): where the target came from (Store.targetInfo, wave L data)
+      var tsw = targetSourceWords(prt);
+      if (tsw) {
+        els.rowBarLabel.appendChild(el('span', 'target-src', tsw));
+        // round 3: a short form for screens ≤ 700 px tall, and the whole
+        // sentence one tap away on the label
+        els.rowBarLabel.appendChild(el('span', 'target-src-short', { 'from the pattern': 'pattern', 'set by you': 'you set' }[tsw] || '≈ app'));
+        els.rowBarLabel.title = 'Target: ' + prt.targetRows + ' ' + partRowWord(p, prt).toLowerCase() + 's, ' + tsw;
+      } else {
+        els.rowBarLabel.removeAttribute('title');
+      }
+      bindTargetTap();
     } else {
       els.rowProgress.hidden = true;
     }
@@ -2726,6 +4645,12 @@
       els.patternLine.hidden = false;
       // "≈ Row 25": the parser numbered this row after an unresolved length
       els.patternTag.textContent = (line.approxRow ? '≈ ' : '') + shortRowWordAt(p, prt, ri.patternRow) + ' ' + ri.patternRow;
+      // round 3 (the crocheter tester: "12-14. Sc in each st" — which of them am
+      // I on?): a line for a run of rows says where in the run
+      if (typeof line.rowEnd === 'number' && typeof line.row === 'number' && line.rowEnd > line.row &&
+          !line.rowList && ri.patternRow >= line.row && ri.patternRow <= line.rowEnd) {
+        els.patternTag.appendChild(el('span', 'pline-run', ' · ' + (ri.patternRow - line.row + 1) + ' of ' + (line.rowEnd - line.row + 1)));
+      }
       yarnTagSwatch(p, yarnInfo);
       // Wave F: the chosen size's number marked in every size list.
       fillSizeMarked(els.patternText, line.text, prt, p);
@@ -2736,7 +4661,7 @@
       }
       if (els.patternNotes) {
         els.patternNotes.hidden = !notes.length;
-        els.patternNotes.textContent = notes.join(' · ');
+        els.patternNotes.textContent = joinNotes(notes);
       }
     } else {
       els.patternLine.hidden = true;
@@ -2747,19 +4672,22 @@
     var g = p.groupSize > 0 ? p.groupSize : 0;
     // `line` is the row the counter is on, so reuse it instead of a second lookup.
     var target = Store.currentTarget(prt);
-    var approx = target && Store.isComputed(line) ? '≈ ' : '';
+    var approx = target && targetIsWorkedOut(prt, line) ? '≈ ' : '';
     var readout;
     if (partFinished(prt)) {
       // Wave E: a finished piece has no row being worked, and "Group 1 ·
       // stitch 0 of 10" under a full progress bar was a number about nothing.
       readout = 'All ' + prt.targetRows + ' ' + partRowWord(p, prt).toLowerCase() + 's done';
     } else if (g > 0) {
-      // wave I (group-readout): the row's own repeat groups when it has them
-      // ("Group 1 of 6 · stitch 0 of 4"), else groups of the project's size
-      readout = Store.groupReadout(prt, prt.stitch, g, target, approx);
+      // wave I (group-readout): the row's own repeat groups when it has them,
+      // else groups of the project's size; wave L: in a maker's words
+      // ("Repeat 1 of 6 · stitch 0 of 4", "Before the repeats · stitch 1 of 1")
+      readout = stitchReadoutText(prt, prt.stitch, g, target, approx);
     } else {
-      // Grouping off: just the plain stitch number.
-      readout = 'stitch ' + prt.stitch;
+      // Grouping off: the plain stitch number (round 4: "inc 3 of 6" too, and
+      // "of N" when the row has a total)
+      readout = stitchReadoutText(prt, prt.stitch, 0, target, approx);
+      if (readout === 'stitch ' + prt.stitch && target) readout += ' of ' + approx + target;
     }
     // wave H (knit-qa-2): a knitted row the pattern gives no total for (the
     // boyfriend's Shape Neck starts from stitches nothing counted) says so —
@@ -2781,7 +4709,8 @@
         whyBtn.setAttribute('aria-label', {
           computed: 'Why the count is approximate',
           approxRow: 'Why the row number is approximate',
-          size: 'Why there is no count for your size'
+          size: 'Why there is no count for your size',
+          unknown: 'Why the count is unknown'
         }[why.kind] || 'Why the pattern disagrees with itself');
         whyBtn.classList.toggle('warn', why.kind === 'size' || why.kind === 'disagree');
       }
@@ -2843,6 +4772,16 @@
     // wave H: RS/WS, cable ring, short rows, markers, chart, length, pair
     updateKnitWidgets(p, prt);
 
+    // wave L (counter-ux): "More ▾" / "Next ▾" under the pattern line
+    syncPatternMore(p, prt, false);
+    // round 2: a note left on this round
+    syncRowNoteStrip(p, prt);
+    // round 4 (crochet-engine §1, §4, §5): crochet garments' stretches,
+    // resolved repeat rows and sections, on the same counter as knitting
+    updateCrochetPhases(p, prt);
+    // the stretch's "I'm at the length" copy: knitting's, or crochet's card
+    if (els.stretchProxy && !isKnit(p) && !(els.crochetExtra && !els.crochetExtra.hidden)) els.stretchProxy.hidden = true;
+
     // wave I: the working mode's heads-up layer mirrors all of the above
     updateWorkHud(p, prt);
   }
@@ -2859,7 +4798,8 @@
     els.alertsText.textContent = n ? 'Alerts ' + n : 'Alerts';
     els.btnAlerts.classList.toggle('on', n > 0);
 
-    var hasPlace = !!(prt && prt.placementNotes && prt.placementNotes.trim());
+    var hasPlace = !!(prt && ((prt.placementNotes && prt.placementNotes.trim()) ||
+      (Array.isArray(prt.rowNotes) && prt.rowNotes.length)));
     els.btnPlace.classList.toggle('on', hasPlace);
   }
 
@@ -3013,7 +4953,7 @@
     if (s) s.destroy();
     // the shell's defaults under the craft's own spec (never mutated)
     var full = Object.create(spec);
-    if (!spec.label) full.label = 'Working mode';
+    if (!spec.label) full.label = 'Full screen';
     if (!spec.backTo) full.backTo = 'the project';
     if (!spec.hudId) full.hudId = 'work-hud-' + def.id;
     s = window.WorkMode.create(els.craft, full, workEnv(els.craft));
@@ -3072,7 +5012,7 @@
       var p = currentProject();
       var def = p ? craftFor(p) : null;
       var spec = craftWorkSpec(def);
-      var text = label || (spec && spec.label) || 'Working mode';
+      var text = label || (spec && spec.label) || 'Full screen';
       var b = button('btn work-open', null, text + ': full screen');
       b.appendChild(el('span', 'work-open-glyph', (spec && spec.icon) || '⤢'));
       b.appendChild(el('span', 'work-open-label', text));
@@ -3274,7 +5214,9 @@
         fb('row');
         updateCounters(p, prt);
         updateBottomBar(p, prt);
-        pushDiagram('round');
+        // wave L (counter-ux): the numbers paint first; the 3D piece (25–60 ms
+        // on a 300-round part) follows in the next frame, off the tap
+        pushDiagramSoon('round');
         // "Round 5 done" — the piece's own word, and what the number means
         // (`row` counts COMPLETED rows; "Round 5" alone read as "on round 5").
         announce(rowWordAt(p, prt, prt.row) + ' ' + prt.row + ' done');
@@ -3283,6 +5225,9 @@
         var yc = null;
         try { yc = Store.rowColorInfo(prt, prt.row + 1); } catch (eY) { yc = null; }
         if (yc && yc.change) announce(yarnChangeText(yc.change, p, prt));
+        // round 2: a note left on the round now being worked is a milestone too
+        var nh = notesHere(p, prt);
+        if (nh.length) announce('Note: ' + nh.map(function (n) { return n.text; }).join('. '));
         // 12 #1: a finished row is the earliest honest moment to ask the
         // browser to keep this data. Once, after a real gesture.
         askForPersistOnce();
@@ -3293,16 +5238,32 @@
         celebrate('piece');
         render();
         announce(res.partName + ' ' + res.piecesDone + ' of ' + res.makeCount + ' done');
-        toast(res.partName + ' ' + res.piecesDone + ' of ' + res.makeCount + ' done! Starting ' +
-          res.partName.toLowerCase() + ' ' + (res.piecesDone + 1) + '.', { ms: 3600 });
+        // wave L: the craft's own words when it has them (def.milestone, shell-ux §11)
+        toast(milestoneText(p, { kind: 'piece', project: p, part: prt, name: res.partName, n: res.piecesDone, of: res.makeCount },
+          res.partName + ' ' + res.piecesDone + ' of ' + res.makeCount + ' done! Starting ' +
+          res.partName.toLowerCase() + ' ' + (res.piecesDone + 1) + '.'), { ms: 3600 });
         break;
 
       case 'partDone':
         fb('done');
         celebrate('part');
         render();
-        announce(res.partName + ' complete');
-        toast(res.partName + ' complete ✓', { ms: 3600 });
+        // wave L (counter-ux): and what comes next, one tap away
+        var nextPart = nextUnfinishedPart(p, prt);
+        // wave L: "Heel turned! On to the gusset." when the craft has its own words
+        var own = milestoneText(p, { kind: 'part', project: p, part: prt, name: res.partName, next: nextPart ? nextPart.name : null }, null);
+        if (own) announce(own);
+        if (nextPart) {
+          if (!own) announce(res.partName + ' complete. Next: ' + nextPart.name);
+          toast((own ? own + ' · ' : res.partName + ' complete ✓ · ') + 'next: ' + nextPart.name, {
+            ms: 6000,
+            actionText: 'Go to ' + (nextPart.name.length > 18 ? nextPart.name.slice(0, 17) + '…' : nextPart.name),
+            onAction: function () { goToPart(p.id, nextPart.id); }
+          });
+        } else {
+          if (!own) announce(res.partName + ' complete');
+          toast(own || res.partName + ' complete ✓', { ms: 3600 });
+        }
         break;
 
       case 'groupDone':
@@ -3414,11 +5375,14 @@
       els.rowLabel.appendChild(el('span', 'knit-short-tag', ' · SHORT ROWS'));
     }
     if (si && !si.inRound && !finished && els.rowLabel) {
-      var chip = button('knit-side-chip ' + (si.side || 'unknown') + (si.source === 'you' ? ' mine' : ''),
-        si.side ? si.side.toUpperCase() : 'RS?');
+      // round 4 (knit-ux / knit-engine §6): a side the app worked out says so, with ≈
+      var inferredSide = si.source === 'inferred';
+      var chip = button('knit-side-chip ' + (si.side || 'unknown') + (si.source === 'you' ? ' mine' : '') + (inferredSide ? ' inferred' : ''),
+        si.side ? (inferredSide ? '≈ ' : '') + si.side.toUpperCase() : 'RS?');
       chip.setAttribute('data-tour', 'knit-side');
       var why = si.side
-        ? knitSideWord(si.side) + (si.source === 'you' ? ' (set by you)' : si.source === 'parity' ? ' (counted from the pattern)' : ' (the pattern says so)')
+        ? knitSideWord(si.side) + (si.source === 'you' ? ' (set by you)' : si.source === 'parity' ? ' (counted from the pattern)'
+          : inferredSide ? ' (worked out by the app: the plain purl rows are the wrong side)' : ' (the pattern says so)')
         : 'side not known';
       chip.setAttribute('aria-label', 'This ' + (sr ? 'short row' : 'row') + ' is on the ' + why + '. Tap to switch sides');
       chip.title = why.charAt(0).toUpperCase() + why.slice(1) + ' — tap to switch';
@@ -3451,7 +5415,9 @@
       els.rowLabel.appendChild(ring);
     }
     var plus = document.getElementById('row-plus');
-    if (plus) plus.setAttribute('aria-label', sr ? 'Short row done (turn)' : 'Complete row');
+    // (round 4: outside short rows the name set in updateCounters stands —
+    // "Complete round 12" in the part's own word)
+    if (plus && sr) plus.setAttribute('aria-label', 'Short row done (turn)');
 
     /* ---- short rows: "Short row 3 of 8" under the row counter ---- */
     var short = ensureKnitEl('short', 'knit-short');
@@ -3577,6 +5543,84 @@
           patternText: els.patternText, patternNotes: els.patternNotes, rowLabel: els.rowLabel, finished: finished, hook: true });
       } catch (eK) { /* the counter stays as it was */ }
     }
+    foldReferenceChips(knitEls.extra, prt);
+    syncStretchProxy(knitEls.extra);
+  }
+
+  /*
+   * Round 2 (counter-ux, from knit-ux's walk): the action that ends a stretch
+   * ("I'm at the length") is the primary action while a stretch is open. On a
+   * short or sideways screen the stretch card sits below the stitch button,
+   * so a slim copy of its button rides under the pattern line (CSS shows it
+   * only there); it clicks the card's own button.
+   */
+  function syncStretchProxy(extra) {
+    var real = extra && !extra.hidden ? extra.querySelector('.knit-stretch-go') : null;
+    var px = els.stretchProxy;
+    if (!real || real.disabled || real.hidden) { if (px) px.hidden = true; return; }
+    if (!px || !document.contains(px)) {
+      px = button('btn primary stretch-proxy');
+      px.id = 'stretch-proxy';
+      on(px, 'click', function () {
+        var r = (knitEls.extra && !knitEls.extra.hidden ? knitEls.extra.querySelector('.knit-stretch-go') : null) ||
+          (els.crochetExtra && !els.crochetExtra.hidden ? els.crochetExtra.querySelector('.knit-stretch-go') : null);
+        if (r) r.click();
+      });
+      els.stretchProxy = px;
+    }
+    var anchor = els.rowNoteStrip && !els.rowNoteStrip.hidden && els.rowNoteStrip.parentNode ? els.rowNoteStrip
+      : (els.pmore && els.pmore.parentNode ? els.pmore : els.patternLine);
+    if (anchor && anchor.parentNode && anchor.nextSibling !== px) anchor.parentNode.insertBefore(px, anchor.nextSibling);
+    px.hidden = false;
+    // with the length it is about, so it reads on its own ("… at the length · 2½ in")
+    var card = real.closest ? real.closest('.knit-stretch') : null;
+    var m = card ? /measures\s+([^·]{1,24}?)\s*(?:·|$)/.exec(card.textContent || '') : null;
+    var t = '📏 ' + (real.textContent || '').trim() + (m ? ' · ' + m[1].trim() : '');
+    // round 6 (knit-engine §13): what the stretch leaves, when the pattern says
+    var endC = null;
+    try {
+      var cpx = currentPart();
+      var six = cpx && typeof Store.stretchInfo === 'function' ? Store.stretchInfo(cpx) : null;
+      endC = six && six.endCount > 0 && six.endCount !== six.count ? six.endCount : null;
+    } catch (eE) { endC = null; }
+    if (endC) t += ' → ' + endC + ' sts';
+    if (px.textContent !== t) px.textContent = t;
+    px.setAttribute('aria-label', (real.getAttribute('aria-label') || t) + (endC ? '. The stretch ends on ' + endC + ' stitches' : ''));
+  }
+
+  /*
+   * Wave L (counter-ux, api/counter-ux.md §2): the chips under the pattern line
+   * never fight for one line. With more than three small chips showing, the
+   * reference ones (terms, notes, yarn, pick up, mirror, "not read", or any
+   * `data-rank` ≥ 7) fold behind one "+N more" chip; a tap shows them all
+   * until the row changes. Cards (the length card, shaping) always show.
+   */
+  var REF_CHIP_SEL = '.knit-terms-chip, .knit-note-chip, .knit-yarn-chip, .knit-pickup-chip, .knit-mirror-chip, .knit-notread-chip, [data-rank="7"]';
+  var chipFold = { key: '', open: false };
+
+  function foldReferenceChips(extra, prt) {
+    if (!extra || extra.hidden || !extra.parentNode) return;
+    var old = extra.querySelector('.chip-fold');
+    if (old) old.parentNode.removeChild(old);
+    var chips = Array.prototype.filter.call(extra.children, function (c) {
+      return !c.hidden && c.classList.contains('knit-chip');
+    });
+    var refs = chips.filter(function (c) { return c.matches(REF_CHIP_SEL); });
+    var rowKey = (prt ? prt.id + ':' + prt.row : '');
+    if (rowKey !== chipFold.key) { chipFold.key = rowKey; chipFold.open = false; }
+    refs.forEach(function (c) { c.classList.remove('chip-folded'); });
+    if (chips.length <= 3 || refs.length < 2 || chipFold.open) return;
+    refs.forEach(function (c) { c.classList.add('chip-folded'); });
+    var more = button('knit-chip chip-fold', '+' + refs.length + ' more', 'Show ' + refs.length + ' more notes for this row');
+    more.setAttribute('aria-expanded', 'false');
+    on(more, 'click', function () {
+      chipFold.open = true;
+      refs.forEach(function (c) { c.classList.remove('chip-folded'); });
+      if (more.parentNode) more.parentNode.removeChild(more);
+      var first = refs[0];
+      if (first) { try { first.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+    });
+    extra.appendChild(more);
   }
 
   /** "rows" / "rounds" for a part (wave K, E13: a part worked in the round counts rounds). */
@@ -4179,6 +6223,9 @@
       (reader ? ' The text reader (Settings → Read scanned pages) can try them; check what it reads.' : '');
   }
   function pdfFailText(err) {
+    // wave L (data §10): the reader's own plain sentence, by code
+    if (err && err.code === 'scanned') return noTextMessage();
+    if (err && typeof err.words === 'string' && err.words) return err.words;
     var m = err && err.message ? String(err.message) : '';
     if (!m || NO_TEXT_RE.test(m)) return noTextMessage();
     return m;
@@ -4196,10 +6243,22 @@
    * tidied: no extension, no "knit-" style prefix, words spaced and
    * capitalised ("knit-patons-boyfriend-cable.pdf" → "Patons Boyfriend Cable").
    */
+  /**
+   * wave L (knit-ux ask 4): a "title" that is a piece of a sentence ("of socks",
+   * "and the heel") is no name: the tidied file name wins.
+   */
+  function nameFragment(s) {
+    var t = String(s || '').trim();
+    if (t.length < 3) return true;
+    if (/^(?:of|and|or|the|a|an|to|in|on|at|for|with|from|by|as|is|are|was|then|but)\b/i.test(t) && /^[a-z]/.test(t)) return true;
+    if (/\b(?:of|and|or|the|a|an|to|in|on|at|for|with|from|by)$/i.test(t)) return true;
+    return /^[a-z]/.test(t) && t.split(/\s+/).length <= 3 && !/[A-Z]/.test(t);
+  }
+
   function knitProjectName(text, fileBase) {
     var K = window.Knits;
     if (K && typeof K.title === 'function') {
-      try { var t = K.title(text); if (t && String(t).trim()) return String(t).trim(); } catch (e) { /* the file name */ }
+      try { var t = K.title(text); if (t && String(t).trim() && !nameFragment(String(t).trim())) return String(t).trim(); } catch (e) { /* the file name */ }
     }
     var b = String(fileBase || '').replace(/\.(pdf|txt|oxs|xml)$/i, '')
       .replace(/^(?:knit(?:ting)?|crochet|xs|sew(?:ing)?)[-_ ]+/i, '')
@@ -4601,7 +6660,9 @@
     }
     var n = knitTapStep(units, prt.stitch);
     var what = units.kind === 'repeat' ? 'repeat' : 'marker segment';
-    var text = 'Tap = 1 ' + what + ' (' + n + ' st' + (n === 1 ? '' : 's') + ') · hold = 1 st';
+    // wave L: "Tap = 1 repeat (1 st) · hold = 1 st" on the edge stitch said nothing
+    var text = n === 1 ? 'Here a tap = 1 st · on the ' + what + 's a tap counts a whole ' + what
+      : 'Tap = 1 ' + what + ' (' + n + ' sts) · hold = 1 st';
     if (hint) { hint.textContent = text; hint.hidden = false; }
     if (els.stitchBtn) {
       els.stitchBtn.setAttribute('aria-description', 'Each tap counts one ' + what + ', ' + n + ' stitch' +
@@ -4994,7 +7055,15 @@
    * Push the current model at whatever is mounted.
    * @param {'stitch'|'round'|'none'} animate
    */
+  /** Round 3: every push is timed, so a row tap knows whether it may push at once. */
   function pushDiagram(animate) {
+    if (!live.handle && !viewer.handle) return;
+    var t0 = window.performance && performance.now ? performance.now() : 0;
+    pushDiagramNow(animate);
+    if (t0) diagramSoon.lastMs = performance.now() - t0;
+  }
+
+  function pushDiagramNow(animate) {
     if (!live.handle && !viewer.handle) return;
     // Nothing but the deliberately-opened viewer pays for a heavy piece.
     if (!viewer.handle && partIsHeavy(currentPart())) return;
@@ -5003,6 +7072,8 @@
       pushWhole(currentProject());
       return;
     }
+    // wave L: this push does what a waiting idle rebuild would have done
+    cancelDiagramSoon();
     var model = currentModel();
     if (!model) return;
     var opts = { animate: animate || 'none' };
@@ -5011,6 +7082,9 @@
        do, and letterboxes the finished piece in both. */
     var done = modelFinished(model);
     if (live.handle) {
+      live.lastModel = model;
+      var cpNow = currentPart();
+      live.lastPartId = cpNow ? cpNow.id : null;
       try {
         live.handle.setModel(model, { animate: opts.animate, fitPurpose: 'button', finished: done });
       } catch (e) {
@@ -5038,6 +7112,71 @@
         /* ignore */
       }
       updateViewerReadout();
+    }
+  }
+
+  /**
+   * Wave L (counter-ux): a row change rebuilds the whole model; run it after
+   * the counter has painted (one frame, then a task), and only once however
+   * many rows were tapped in between. A stitch tap still pushes at once (it
+   * is cheap: the same rounds).
+   */
+  /*
+   * Round 2: the row change shows at once through the renderer's cheap
+   * `handle.setDone` (no rebuild: the next round turns solid on the model
+   * already drawn), and the full rebuild waits for idle time. Another row tap
+   * before it runs cancels it and asks again, so a quick run of taps never
+   * waits on a build; a stitch tap in between does the build itself (and the
+   * idle one is dropped).
+   */
+  var diagramSoon = { idle: 0, t: 0, animate: 'none', ran: 0, quick: 0, lastMs: -1, direct: 0 };
+  function cancelDiagramSoon() {
+    if (diagramSoon.idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(diagramSoon.idle);
+    if (diagramSoon.t) window.clearTimeout(diagramSoon.t);
+    diagramSoon.idle = 0;
+    diagramSoon.t = 0;
+  }
+  /** The live piece's progress moved without a rebuild; true when it could. */
+  function quickDiagramDone() {
+    var h = live.handle, m = live.lastModel;
+    if (!h || typeof h.setDone !== 'function' || !m || !Array.isArray(m.rounds)) return false;
+    var prt = currentPart();
+    if (!prt || (live.lastPartId && live.lastPartId !== prt.id)) return false;
+    var want = prt.row + 1;
+    var idx = -1;
+    for (var i = 0; i < m.rounds.length; i++) if (m.rounds[i] && m.rounds[i].row === want) { idx = i; break; }
+    if (idx < 0) return false;
+    try {
+      var r = h.setDone(null, idx, prt.stitch, { animate: 'none' });
+      if (r && r.ok) diagramSoon.quick++;
+      return !!(r && r.ok);
+    } catch (e) { return false; }
+  }
+  function pushDiagramSoon(animate) {
+    if (!live.handle && !viewer.handle) return;
+    // round 3 (data §11): the model and the renderer are incremental now
+    // (≈ 3 ms a row on 300 rounds); when the last push was that cheap, do it
+    // on the tap — the deferral is only for a build that is still slow
+    // (knitting, whole pieces, an older store)
+    if (diagramSoon.lastMs >= 0 && diagramSoon.lastMs < 12) {
+      cancelDiagramSoon();
+      diagramSoon.direct = (diagramSoon.direct || 0) + 1;
+      pushDiagram(animate || 'none');
+      return;
+    }
+    diagramSoon.animate = animate || 'none';
+    quickDiagramDone();
+    cancelDiagramSoon();
+    var run = function () {
+      diagramSoon.idle = 0;
+      diagramSoon.t = 0;
+      diagramSoon.ran++;
+      pushDiagram(diagramSoon.animate);
+    };
+    if (typeof window.requestIdleCallback === 'function' && !document.hidden) {
+      diagramSoon.idle = window.requestIdleCallback(run, { timeout: 700 });
+    } else {
+      diagramSoon.t = window.setTimeout(run, 150);
     }
   }
 
@@ -5090,6 +7229,40 @@
     }
   }
 
+  /*
+   * Round 3 (data §7, shell-ux §18): this phone's 3D detail level. The first
+   * time a piece is on screen with no tier remembered, the one-second
+   * self-check runs off the tap path (it only watches frames); and when the
+   * tier changes (Settings → "Simple view for 3D", or the viewer's switch)
+   * the counter's piece follows, remounting when the kind of context changes.
+   */
+  var quality3d = { measured: false, unsub: null };
+  function watchDiagramQuality() {
+    var Q = window.Diagram && window.Diagram.quality;
+    if (!Q || typeof Q.get !== 'function') return;
+    if (!quality3d.unsub && typeof Q.onChange === 'function') {
+      try {
+        quality3d.unsub = Q.onChange(function (rec) {
+          var tier = rec && rec.tier ? rec.tier : 'high';
+          if (!live.handle || typeof live.handle.setQuality !== 'function') return;
+          var res = null;
+          try { res = live.handle.setQuality(tier); } catch (e) { res = null; }
+          if (res && res.remount) {
+            destroyLiveCanvas();
+            mountLiveDiagram();
+          }
+        }) || true;
+      } catch (e) { quality3d.unsub = true; }
+    }
+    if (!quality3d.measured && !Q.get() && typeof Q.measure === 'function') {
+      quality3d.measured = true;
+      window.setTimeout(function () {
+        if (!live.handle || Q.get()) return;
+        try { Q.measure(live.handle, { ms: 1000 }); } catch (e) { /* never blocks counting */ }
+      }, 1500);
+    }
+  }
+
   function resizeDiagrams() {
     [live.handle, viewer.handle].forEach(function (h) {
       if (!h || typeof h.resize !== 'function') return;
@@ -5118,6 +7291,21 @@
     if (work.session) work.session.resetInsets();
     var head = document.getElementById('stitch-head');
     var hint = document.getElementById('stitch-hint');
+    // round 3 (the crocheter tester: "a 20 px bee on top of STITCHES"): a
+    // button that is wide but short (a size strip, a short phone) puts the
+    // number on the left half and the piece on the right, side by side
+    var btn = els.stitchBtn;
+    // round 4: and that is now THE layout whenever the piece is on (the tester
+    // saw three different insides of one button in an evening): the number
+    // keeps its place in every state, the piece keeps its half
+    var side = !!(btn && btn.clientWidth > 0 && btn.clientWidth >= btn.clientHeight * 0.9);
+    if (btn && btn.classList.contains('diagram-side') !== side) btn.classList.toggle('diagram-side', side);
+    if (side) {
+      try {
+        live.handle.setSafeInsets({ top: 4, right: 8, bottom: 4, left: Math.round(btn.clientWidth * 0.46) });
+      } catch (e) { /* ignore */ }
+      return;
+    }
     var top = head ? head.offsetHeight : 0;
     // the hint fades out once this piece has been counted on, and its strip
     // goes back to the piece with it
@@ -5166,6 +7354,8 @@
   function mountLiveDiagram() {
     if (!diagramEnabled() || !els.stitchBtn) {
       destroyLiveDiagram();
+      // round 4: working mode does not need the 3D piece; its button stays
+      if (els.stitchBtn) ensureThreeDButton();
       return;
     }
     ensureThreeDButton();
@@ -5232,6 +7422,7 @@
       if (work.session) work.session.resetInsets();
     }
     els.stitchBtn.classList.add('has-diagram');
+    watchDiagramQuality();
     resizeDiagrams();
     pushDiagram('none');
     syncDiagramInsets();
@@ -5250,7 +7441,11 @@
     // designed to contrast, unlike the old --primary-text on a black scrim.
     // Wave I: it opens the full-screen working mode (15c); the old viewer
     // sheet is one tap further, under the mode's Options → Whole piece.
-    var b = button('btn stitch-3d', null, 'Work in 3D: count full screen with the piece');
+    // round 4: one name for the feature, agreed with shell-ux (§19): "Work in
+    // 3D" on the button, in the announcements and in help; nothing a maker
+    // reads says "working mode" (the crocheter tester looked for that name
+    // because help used it)
+    var b = button('btn stitch-3d', null, 'Work in 3D: count full screen, big buttons, with the piece');
     b.id = 'stitch-3d';
     b.setAttribute('data-tour', 'stitch-3d');
     b.appendChild(el('span', 'stitch-3d-glyph', '⤢'));
@@ -5506,7 +7701,8 @@
       b.pieces = act.piecesDone;
     }
     var r = null;
-    try { r = h.setDone(act.id, b.round, act.stitch); } catch (e2) { r = null; }
+    // round 4: a part merged into its piece moves that piece, from its own offset
+    try { r = h.setDone(b.ref || act.id, (b.offset || 0) + b.round, act.stitch); } catch (e2) { r = null; }
     return !!(r && r.ok);
   }
 
@@ -5518,16 +7714,67 @@
     var list = [];
     assembled.base = null;
     try {
+      // round 4 (knit-engine §7): the parts of one knitted piece (Back, Back
+      // (continued), …) are ONE piece: their rounds in order, one entry with the
+      // piece's role, so a real sweater or sock assembles instead of the board
+      var groups = [], byPiece = {};
+      var actGroup = act && act.group ? act.group : null;
       p.parts.forEach(function (q) {
-        var m = Store.diagramModel(q, p);
-        if (act && q.id === act.id) {
-          assembled.base = { partId: q.id, row: q.row, pieces: q.piecesDone, round: m && typeof m.current === 'number' ? m.current : 0 };
+        // a book of several patterns / sizes: only the open one's parts
+        if (actGroup && q.group && q.group !== actGroup) return;
+        var pc = q.knitPiece ? String(q.knitPiece) : null;
+        if (pc && byPiece[pc]) { byPiece[pc].parts.push(q); return; }
+        var g = { piece: pc, role: q.knitRole || null, parts: [q] };
+        if (pc) byPiece[pc] = g;
+        groups.push(g);
+      });
+      groups.forEach(function (g) {
+        var first = g.parts[0];
+        if (g.parts.length === 1) {
+          var m = Store.diagramModel(first, p);
+          if (act && first.id === act.id) {
+            assembled.base = { partId: first.id, ref: first.id, offset: 0, row: first.row, pieces: first.piecesDone, round: m && typeof m.current === 'number' ? m.current : 0 };
+          }
+          var it = { id: first.id, name: first.name, makeCount: first.makeCount || 1,
+            state: partFinished(first) ? 'done' : (act && first.id === act.id ? 'working' : 'todo'), model: m };
+          if (g.role) it.role = g.role;
+          list.push(it);
+          return;
         }
-        list.push({
-          id: q.id, name: q.name, makeCount: q.makeCount || 1,
-          state: partFinished(q) ? 'done' : (act && q.id === act.id ? 'working' : 'todo'),
-          model: m
+        var rounds = [], merged = null, current = -1, allDone = true, offsetOf = {};
+        g.parts.forEach(function (q) {
+          var mq = Store.diagramModel(q, p);
+          if (!mq || !Array.isArray(mq.rounds)) return;
+          if (!merged) { merged = {}; for (var k in mq) if (Object.prototype.hasOwnProperty.call(mq, k)) merged[k] = mq[k]; }
+          offsetOf[q.id] = rounds.length;
+          var done = partFinished(q);
+          if (!done) allDone = false;
+          if (act && q.id === act.id) {
+            current = rounds.length + (typeof mq.current === 'number' ? mq.current : 0);
+            assembled.base = { partId: q.id, ref: first.id, offset: rounds.length, row: q.row, pieces: q.piecesDone,
+              round: typeof mq.current === 'number' ? mq.current : 0 };
+          } else if (current < 0 && !done && (q.row > 0 || q.stitch > 0)) {
+            current = rounds.length + (typeof mq.current === 'number' ? mq.current : 0);
+          }
+          mq.rounds.forEach(function (r) { rounds.push(r); });
         });
+        if (!merged) return;
+        merged.rounds = rounds;
+        var started = current >= 0;
+        if (current < 0) {
+          // done parts first, then the first unfinished one from its start
+          for (var gi = 0; gi < g.parts.length; gi++) {
+            if (!partFinished(g.parts[gi]) && offsetOf[g.parts[gi].id] !== undefined) { current = offsetOf[g.parts[gi].id]; break; }
+          }
+          if (current < 0) current = rounds.length - 1;
+          started = g.parts.some(function (q) { return partFinished(q); });
+        }
+        merged.current = current;
+        if (merged.window) merged.window = { first: 1, total: rounds.length };
+        var item = { id: first.id, name: g.piece || first.name, makeCount: first.makeCount || 1,
+          state: allDone ? 'done' : (started ? 'working' : 'todo'), model: merged };
+        if (g.role) item.role = g.role;
+        list.push(item);
       });
       // the board wraps to the frame's shape (knit-3d): a phone gets shelves, not one long row
       assembled.a = window.DiagramGeo.assemble(list, { aspect: viewerAspect() }) || null;
@@ -5580,7 +7827,7 @@
         viewer.handle.setModel(A.model, { animate: 'none', fitPurpose: 'viewer', finished: !!A.model.finished });
         viewer.wholeShown = k;
         var bb = assembled.base;
-        viewer.wholeBase = bb ? { partId: bb.partId, row: bb.row, pieces: bb.pieces, round: bb.round } : null;
+        viewer.wholeBase = bb ? { partId: bb.partId, ref: bb.ref || bb.partId, offset: bb.offset || 0, row: bb.row, pieces: bb.pieces, round: bb.round } : null;
         // the stitches of the working round, which the build did not count
         wholeProgress(p);
       } catch (e) { /* the viewer says so through onStatus */ }
@@ -5592,7 +7839,15 @@
   function assembledCaption(A) {
     if (!A) return { name: '', detail: '' };
     if (A.kind === 'sock') return { name: 'The whole sock', detail: 'every part joined, in the order you knit it' };
+    // round 5 (knit-ux): say honestly what is shown when the seams do not meet
+    if (A.kind === 'sweater-flat' && /did not meet/.test(String(A.reason || ''))) {
+      return { name: 'The whole pullover, roughly',
+        detail: 'the side seams do not quite meet yet (' + String(A.reason).replace(/^the pieces did not meet \(|\)$/g, '') + '): a stretch still open, or a count the app could not read' };
+    }
     if (A.kind === 'sweater-flat') return { name: 'The whole pullover', detail: 'the pieces sewn together' };
+    // wave L (knit-ux): a part the app cannot place, said plainly
+    var cm = /^cannot tell what (.+?) (is|are)$/.exec(String(A.reason || ''));
+    if (cm) return { name: 'Shown side by side', detail: 'the app could not tell where ' + cm[1] + (cm[2] === 'is' ? ' goes' : ' go') };
     return { name: 'All the pieces', detail: A.reason || 'laid out side by side' };
   }
 
@@ -5921,6 +8176,43 @@
         if (!mountViewerCanvas(stage, prt, 0)) {
           stage.appendChild(el('div', 'viewer-empty', 'The 3D view could not start.'));
         }
+        // round 3 (data §7): the device's 3D tier. Measured once, on the first
+        // 3D view; "Simple view" is the maker's own choice for a slow phone,
+        // honoured here and by the counter's piece (both mount at the
+        // remembered tier)
+        var Q3 = window.Diagram && window.Diagram.quality;
+        if (Q3 && typeof Q3.get === 'function') {
+          if (!Q3.get() && !quality3d.measured && viewer.handle && typeof Q3.measure === 'function') {
+            quality3d.measured = true;
+            try { Q3.measure(viewer.handle, { ms: 1000 }); } catch (e) { /* never blocks */ }
+          }
+          var simpleRow = el('div', 'viewer-bar-row viewer-simple-row');
+          var isSimple = function () { var g = Q3.get(); return !!(g && g.tier === 'simple'); };
+          var simpleBtn = button('btn ghost viewer-simple' + (isSimple() ? ' on' : ''),
+            isSimple() ? '✓ Simple view (faster)' : 'Looks slow? Use the simple view');
+          simpleBtn.setAttribute('aria-pressed', isSimple() ? 'true' : 'false');
+          on(simpleBtn, 'click', function () {
+            var to = isSimple() ? null : 'simple';
+            try { Q3.set(to); } catch (e) { return; }
+            var res = null;
+            if (viewer.handle && typeof viewer.handle.setQuality === 'function') {
+              try { res = viewer.handle.setQuality(to || (Q3.get() && Q3.get().tier) || 'high'); } catch (e) { res = null; }
+            }
+            if (!res || res.remount) {
+              if (viewer.handle) { try { viewer.handle.destroy({ release: true }); } catch (e) { /* ignore */ } viewer.handle = null; }
+              mountViewerCanvas(stage, prt, 0);
+            }
+            pushDiagram('none');
+            var nowSimple = isSimple();
+            simpleBtn.textContent = nowSimple ? '✓ Simple view (faster)' : 'Looks slow? Use the simple view';
+            simpleBtn.classList.toggle('on', nowSimple);
+            simpleBtn.setAttribute('aria-pressed', nowSimple ? 'true' : 'false');
+            announce(nowSimple ? 'Simple view on' : 'Full 3D view on');
+            fb('tap');
+          });
+          simpleRow.appendChild(simpleBtn);
+          bar.appendChild(simpleRow);
+        }
       },
       footer: [
         {
@@ -6037,7 +8329,7 @@
     if (work.session) return work.session;
     if (!els.project || !window.WorkMode || typeof window.WorkMode.create !== 'function') return null;
     work.session = window.WorkMode.create(els.project, {
-      label: 'Working mode',
+      label: 'Work in 3D',
       backTo: 'the counter',
       hudId: 'work-hud',
       panelId: 'work-panel',
@@ -6055,7 +8347,8 @@
         run: function () { clickCounter(document.getElementById('row-plus')); }
       },
       back: {
-        label: 'Previous row', glyph: '−', cls: 'work-row-minus',
+        // wave L: "− RND" beside "+ RND", so it never reads as a second −1
+        label: 'Previous row', glyph: '−', word: 'Row', cls: 'work-row-minus',
         run: function () { clickCounter(document.getElementById('row-minus')); }
       },
       undo: {
@@ -6169,7 +8462,7 @@
 
     n.hints = el('div', 'work-hints');
     n.hintBox = {};
-    ['setup', 'yarn', 'short', 'extra', 'dev'].forEach(function (k) {
+    ['setup', 'yarn', 'note', 'short', 'extra', 'dev'].forEach(function (k) {
       var h = el('div', 'work-hint');
       h.hidden = true;
       n.hintBox[k] = h;
@@ -6179,6 +8472,19 @@
     n.markers.hidden = true;
     n.hints.appendChild(n.markers);
     stack.appendChild(n.hints);
+    // round 4 (the knitter tester): an open stretch's "I'm at the length" sits
+    // in the foot, over the buttons, where no readout can push it off screen
+    if (n.foot) {
+      n.stretchGo = button('btn primary work-stretch-go');
+      n.stretchGo.hidden = true;
+      on(n.stretchGo, 'click', function (e) {
+        e.stopPropagation();
+        var r = (knitEls.extra && !knitEls.extra.hidden ? knitEls.extra.querySelector('.knit-stretch-go') : null) ||
+          (els.crochetExtra && !els.crochetExtra.hidden ? els.crochetExtra.querySelector('.knit-stretch-go') : null);
+        if (r) r.click();
+      });
+      n.foot.insertBefore(n.stretchGo, n.foot.firstChild);
+    }
     // the engine's corner buttons, under wave I's names
     var b = n.buttons || {};
     n.stMinus = b.stMinus;
@@ -6291,8 +8597,11 @@
     n.title.textContent = name;
     n.title.title = name;
 
-    // rows DONE, as the counter's big number counts them
-    var doneWord = rowWordAt(p, prt, Math.max(1, prt.row));
+    // rows DONE, as the counter's big number counts them. Round 4: in the
+    // word of the row being WORKED, as the counter's label and both row
+    // buttons say it (the wing turning into rows read "ROUNDS DONE" beside
+    // "+ ROW")
+    var doneWord = unitWordNow(p, prt);
     n.rowCap.textContent = (doneWord + 's done').toUpperCase();
     n.rowNum.textContent = String(prt.row);
     n.rowOf.textContent = prt.targetRows ? '/ ' + (Store.targetApprox(prt) ? '≈ ' : '') + prt.targetRows : '';
@@ -6334,12 +8643,17 @@
     // stitches
     var target = Store.currentTarget(prt);
     var line = Store.lineForRow(prt, ri.patternRow);
-    var approx = target && Store.isComputed(line) ? '≈ ' : '';
+    var approx = target && targetIsWorkedOut(prt, line) ? '≈ ' : '';
     n.stNum.textContent = String(prt.stitch);
     n.stOf.textContent = target && !finished ? '/ ' + approx + target : '';
     // wave K (P13): say when a tap counts a whole repeat / marker segment
     var tu = knitTapUnits(p, prt);
-    n.stSub.textContent = readoutText() + (tu ? ' · tap = ' + knitTapStep(tu, prt.stitch) + ' sts' : '');
+    // (wave L: only when a tap counts more than one — "tap = 1 sts" said nothing)
+    var tapN = tu ? knitTapStep(tu, prt.stitch) : 0;
+    // round 4: a plain "stitch 0 of 93" under the big "0 / 93" said it twice
+    var rtx = readoutText();
+    if (/^stitch \d+(?: of (?:≈ )?\d+)?$/.test(rtx)) rtx = '';
+    n.stSub.textContent = rtx + (tapN > 1 ? (rtx ? ' · ' : '') + 'tap = ' + tapN + ' sts' : '');
     n.stCell.classList.toggle('over', !!(target && prt.stitch > target));
 
     // the pattern line: the strip's own nodes, so it is the same text
@@ -6356,6 +8670,7 @@
     // the hints: setup, colour change / turn, short rows, knitting chips, deviation
     mirrorHint('setup', els.setupLine);
     mirrorHint('yarn', els.yarnLine);
+    mirrorHint('note', els.rowNoteStrip && !els.rowNoteStrip.hidden ? els.rowNoteStrip : null);
     mirrorHint('short', knitEls.short);
     mirrorHint('extra', knitEls.extra);
     mirrorHint('dev', els.stitchDev);
@@ -6367,6 +8682,17 @@
     }
 
     paintWorkNext(p, prt, ri, line, finished);
+    if (n.stretchGo) {
+      var px2 = els.stretchProxy;
+      var showGo = !!(px2 && !px2.hidden && px2.textContent);
+      n.stretchGo.hidden = !showGo;
+      if (showGo && n.stretchGo.textContent !== px2.textContent) {
+        n.stretchGo.textContent = px2.textContent;
+        n.stretchGo.setAttribute('aria-label', px2.getAttribute('aria-label') || px2.textContent);
+      }
+      // the card's own copy in the stack is then said once: in the foot
+      if (n.hintBox && n.hintBox.extra) n.hintBox.extra.classList.toggle('work-stretch-moved', showGo);
+    }
     n.tip.hidden = finished || prt.stitch > 0;
 
     // the buttons say what the counter's buttons say
@@ -6376,7 +8702,9 @@
       ? 'Short row done (turn)' : 'Complete ' + rowWordAt(p, prt, ri.workingRow).toLowerCase());
     var w = n.rowPlus.querySelector('.work-btn-word');
     if (w) w.textContent = headWord;
-    n.rowMinus.setAttribute('aria-label', 'Previous ' + rowWordAt(p, prt, Math.max(1, prt.row)).toLowerCase());
+    n.rowMinus.setAttribute('aria-label', 'Previous ' + unitWordNow(p, prt).toLowerCase());
+    var wm = n.rowMinus.querySelector('.work-btn-word');
+    if (wm) wm.textContent = headWord;
     // Undo's enabled state, the open panel and the insets: the engine's refresh
   }
 
@@ -6435,7 +8763,8 @@
       changed();
     });
     segs.orient.node.setAttribute('aria-label', 'Worked top-down or bottom-up');
-    panel.appendChild(workPanelRow('Way up', segs.orient.node, segs.orientHint));
+    // round 4 (the crocheter tester: "'Way up' meant nothing to me")
+    panel.appendChild(workPanelRow('Start from', segs.orient.node, segs.orientHint));
 
     // UK / US names are crochet's question, not knitting's (as in the viewer)
     if (!isKnit(p)) {
@@ -6619,6 +8948,18 @@
   var PDF_TEMPLATE_ID = '__pdf__';
 
   function templatePreview(tpl) {
+    // wave L round 5 (sewist #8): a screen craft's template has no parts to speak of
+    // ("Main" meant nothing): say what it sets up instead
+    if (tpl && tpl.craft && !counterCraft(tpl.craft)) {
+      var d = craftDefs[tpl.craft];
+      var said = '';
+      if (d && d.template && typeof d.template.describe === 'function') {
+        try { said = d.template.describe(tpl) || ''; } catch (e) { said = ''; }
+      }
+      if (said) return said;
+      var n = (tpl.checklist || []).length;
+      return n ? plural(n, 'checklist item') : 'An empty ' + craftInfo(tpl.craft).name.toLowerCase() + ' project';
+    }
     return sectionsPreview(tpl.parts);
   }
 
@@ -6640,24 +8981,92 @@
     return out.join(' · ');
   }
 
-  function openProjectEditor(projectId) {
+  function openProjectEditor(projectId, openOpts) {
     var editing = !!projectId;
     var p = editing ? Store.project(projectId) : null;
     if (editing && !p) return;
+    openOpts = openOpts || {};
 
     var chosenTemplate = 'blank';
-    var chosenCraft = p ? p.craft || 'crochet' : 'crochet';
+    // wave L: New project can open on a craft (the home screen's "What do you make?"),
+    // else the craft last started, else crochet
+    var wantCraft = openOpts.craft || (!editing ? shellPrefs().lastCraft : null);
+    if (wantCraft && wantCraft !== CROCHET.id && !craftDefs[wantCraft]) wantCraft = null;
+    var chosenCraft = p ? p.craft || 'crochet' : (wantCraft || 'crochet');
     var nameInput, notesArea, emoji, modeSeg, groupStep;
     var modeField, groupField, craftFieldsWrap, craftFieldsApi, pdfWrap;
     var craftPdfWrap = null;
     var craftZone = null;
     var sheetApi = null;
     var pdf = null;
+    var pickCraft = function (id) { chosenCraft = id; };   // replaced once the craft picker exists
+    var guessNote = null;
+    var patSub = null;
+    var saved = false;   // wave L round 6: a project was made from this sheet
+
+    /** wave L round 4: the words promise only what this craft's picker takes. */
+    function newPatternHint(craftId) {
+      if (counterCraft(craftId)) {
+        return 'Choose the pattern PDF, or paste its text, and the project sets itself up. No pattern? Pick a template.';
+      }
+      var words = craftCopy(craftId, 'dropLabel');
+      var pic = /picture|photo|image/i.test(words);
+      return 'Choose the pattern PDF' + (pic ? ' or a picture of it' : '') + ': you see what was found before anything is saved. No pattern? Pick a template.';
+    }
+
+    /**
+     * wave L: a pattern read under one craft whose words are clearly another
+     * craft's: say so and offer the switch. Crochet ↔ knitting re-reads the same
+     * text; a chart or sewing booklet goes to that craft's own importer with the
+     * same file, exactly as its drop zone would.
+     */
+    function offerCraftSwitch(g) {
+      if (!guessNote) return;
+      clear(guessNote);
+      guessNote.hidden = true;
+      if (!g || !g.craft || g.craft === chosenCraft || !multiCraft()) return;
+      if (g.craft !== CROCHET.id && !craftDefs[g.craft]) return;
+      var info = craftInfo(g.craft);
+      var now = craftInfo(chosenCraft);
+      guessNote.appendChild(el('p', 'craft-guess-text', info.emoji + ' This reads like a ' + info.name.toLowerCase() +
+        ' pattern, not ' + now.name.toLowerCase() + '. Nothing is saved yet.'));
+      var row = el('div', 'craft-guess-actions');
+      var go = uiButton('Switch to ' + info.name, { kind: 'primary', onClick: function () {
+        var file = pdf && pdf.lastFile ? pdf.lastFile() : null;
+        pickCraft(g.craft);
+        var def = counterCraft(g.craft) ? null : craftDefs[g.craft];
+        if (def && typeof def.openImportSheet === 'function' && file) {
+          var base = tidyFileName(file.name);   // wave L round 4: spaces, not CamelCase
+          var dropPatch = newProjectPatch(base);
+          // wave L round 5 (sewist #8): the file IS the pattern: start from the craft's blank,
+          // never a template's made-up pieces (which stayed if the import was cancelled)
+          var ownBlank = (Store.templates(dropPatch.craft) || []).filter(function (t) { return /blank/.test(t.id); })[0];
+          dropPatch.templateId = ownBlank ? ownBlank.id : 'blank';
+          var created = Store.createProject(dropPatch);
+          saved = true;
+          setShellPref('lastCraft', g.craft);
+          Store.setActiveProject(created.id);
+          if (sheetApi) sheetApi.close();
+          render();
+          importFileIntoCraft(def, created.id, file);
+          return;
+        }
+        toast('Now ' + info.name.toLowerCase() + (counterCraft(g.craft) ? ': the pattern was read again' : ': drop the file again below'));
+      } });
+      go.setAttribute('data-craft-switch', g.craft);
+      var keep = uiButton('Keep ' + now.name.toLowerCase(), { kind: 'quiet', onClick: function () { guessNote.hidden = true; } });
+      row.appendChild(go);
+      row.appendChild(keep);
+      guessNote.appendChild(row);
+      guessNote.hidden = false;
+      announce('This reads like a ' + info.name.toLowerCase() + ' pattern');
+    }
 
     /* Rows/Rounds and the stitch group size only mean something to crochet
        (and, wave H, to a counter craft such as knitting). */
     function syncCraftOnlyFields() {
       var crochet = counterCraft(chosenCraft);
+      if (patSub) patSub.textContent = newPatternHint(chosenCraft);
       if (modeField) modeField.hidden = !crochet;
       if (groupField) groupField.hidden = !crochet;
       // The crochet PDF block (sections, "From this PDF", save as template)
@@ -6704,7 +9113,16 @@
       var def = counterCraft(chosenCraft) ? null : craftDefs[chosenCraft];
       craftPdfWrap.hidden = !(def && typeof def.openImportSheet === 'function');
       if (craftPdfWrap.hidden) return;
-      var accept = Array.isArray(def.importAccept) && def.importAccept.length ? def.importAccept : ['.pdf'];
+      // wave L round 4: the picker, the drop zone and the words agree. A craft may give its
+      // accept list as a function (what its reader can take right now); when its own words
+      // promise a picture, pictures are accepted here too (its importer reads them).
+      var accept = typeof def.importAccept === 'function' ? (function () { try { return def.importAccept() || []; } catch (e) { return []; } })()
+        : (Array.isArray(def.importAccept) ? def.importAccept.slice() : []);
+      if (!accept.length) accept = ['.pdf'];
+      var dropWords = craftCopy(chosenCraft, 'dropLabel');
+      if (/picture|photo|image|screenshot/i.test(dropWords) && !accept.some(function (a) { return /^\.(png|jpe?g|webp|gif|heic)$/i.test(a) || /^image\//.test(a); })) {
+        accept = accept.concat(['.png', '.jpg', '.jpeg', '.webp', '.heic', '.gif']);
+      }
       var extra = accept.filter(function (a) { return a !== '.pdf' && a !== '.xml'; });
       var info = craftInfo(chosenCraft);
       craftZone = pdfDropZone({
@@ -6716,8 +9134,15 @@
           (extra.length ? ' or ' + extra.join(' / ') + ' file' : '') + ' here, or choose a file'),
         rejectMessage: 'That needs to be a PDF' + (extra.length ? ' or ' + extra.join(' / ') : ''),
         handOff: function (file) {
-          var base = String(file.name || '').replace(/\.[a-z0-9]+$/i, '').trim();
-          var created = Store.createProject(newProjectPatch(base));
+          var base = tidyFileName(file.name);   // wave L round 4: spaces, not CamelCase
+          var dropPatch = newProjectPatch(base);
+          // wave L round 5 (sewist #8): the file IS the pattern: start from the craft's blank,
+          // never a template's made-up pieces (which stayed if the import was cancelled)
+          var ownBlank = (Store.templates(dropPatch.craft) || []).filter(function (t) { return /blank/.test(t.id); })[0];
+          dropPatch.templateId = ownBlank ? ownBlank.id : 'blank';
+          var created = Store.createProject(dropPatch);
+          saved = true;
+          setShellPref('lastCraft', chosenCraft);
           Store.setActiveProject(created.id);
           if (sheetApi) sheetApi.close();
           render();
@@ -6726,8 +9151,8 @@
       });
       craftPdfWrap.appendChild(craftZone);
       craftPdfWrap.appendChild(
-        el('p', 'muted craft-pdf-hint', 'The project is made from this sheet, then the ' +
-          info.name.toLowerCase() + ' importer reads the file and shows you what it found before anything is saved into it.')
+        el('p', 'muted craft-pdf-hint', 'Choose the file and the app reads it, then shows you what it found. ' +
+          'Nothing goes into the project until you say Import.')
       );
     }
 
@@ -6751,10 +9176,26 @@
       build: function (body, api) {
         sheetApi = api;
         nameInput = textInput(p ? p.name : '', 'Sunny the sheep');
-        body.appendChild(field('Name', nameInput));
+        var nameField = field('Name', nameInput, editing ? null : 'Leave it empty and the pattern or template names it.');
 
         emoji = emojiGrid(p ? p.emoji : '🧶');
-        body.appendChild(field('Emoji', emoji.node));
+        // wave L: 26 emoji were a wall before the first real choice; folded away now
+        var emojiField = el('details', 'emoji-fold');
+        var emojiSum = document.createElement('summary');
+        var emojiNow = el('span', 'emoji-fold-now', emoji.get());
+        emojiNow.setAttribute('aria-hidden', 'true');
+        emojiSum.appendChild(el('span', 'emoji-fold-label', 'Emoji'));
+        emojiSum.appendChild(emojiNow);
+        emojiSum.appendChild(el('span', 'emoji-fold-hint', 'change'));
+        emojiField.appendChild(emojiSum);
+        emojiField.appendChild(emoji.node);
+        on(emoji.node, 'click', function () { emojiNow.textContent = emoji.get(); });
+        var emojiSet = emoji.set;
+        emoji.set = function (e) { emojiSet(e); emojiNow.textContent = emoji.get(); };
+        if (editing) {
+          body.appendChild(nameField);
+          body.appendChild(emojiField);
+        }
 
         // Crafts: pickable on a new project, a read-only tag afterwards.
         if (multiCraft()) {
@@ -6768,15 +9209,18 @@
             var craftSeg = segmented(
               craftList().map(function (c) { return { id: c.id, label: c.emoji + ' ' + c.name }; }),
               chosenCraft,
-              function (id) {
-                chosenCraft = id;
-                // wave H: a text already read is re-read by the new craft's parser
-                if (pdf && pdf.recraft) pdf.recraft();
-                syncCraftOnlyFields();
-                mountCraftFields();
-                if (typeof renderTemplatePicker === 'function') renderTemplatePicker();
-              }
+              function (id) { pickCraft(id); }
             );
+            pickCraft = function (id) {
+              chosenCraft = id;
+              craftSeg.set(id);
+              if (guessNote) guessNote.hidden = true;
+              // wave H: a text already read is re-read by the new craft's parser
+              if (pdf && pdf.recraft) pdf.recraft();
+              syncCraftOnlyFields();
+              mountCraftFields();
+              if (typeof renderTemplatePicker === 'function') renderTemplatePicker();
+            };
             craftSeg.node.classList.add('craft-seg');
             body.appendChild(field('Craft', craftSeg.node));
           }
@@ -6851,7 +9295,7 @@
           };
 
           renderTemplatePicker();
-          body.appendChild(field('Template', grid));
+          var tplField = field('Or start from a template', grid);
 
           var editRow = el('div', 'tpl-edit-link');
           var editLink = button('linkish', 'Edit templates');
@@ -6859,7 +9303,14 @@
             openTemplatesSheet(renderTemplatePicker);
           });
           editRow.appendChild(editLink);
-          body.appendChild(editRow);
+
+          // wave L: the pattern first (the common case), then a template, then the name
+          var patHead = uiHeading('Have the pattern?', {
+            sub: newPatternHint(chosenCraft)
+          });
+          patHead.classList.add('new-pattern-head');
+          patSub = patHead.querySelector('.ui-sub');
+          body.appendChild(patHead);
 
           // Import a PDF while creating the project, rather than making the
           // project first and importing afterwards.
@@ -6873,14 +9324,25 @@
               renderTemplatePicker();
             },
             function () { return modeSeg ? rowWord({ countMode: modeSeg.get() }) : 'Row'; },
-            function () { return chosenCraft; }
+            function () { return chosenCraft; },
+            function (g) { offerCraftSwitch(g); }
           );
+          // wave L: "this reads like a sewing pattern": the switch, offered per read
+          guessNote = el('div', 'craft-guess');
+          guessNote.setAttribute('role', 'status');
+          guessNote.hidden = true;
+          body.appendChild(guessNote);
           body.appendChild(pdfWrap);
 
           // Cross-stitch / sewing: the craft's own importer, fed from here.
           craftPdfWrap = el('div', 'new-pdf new-craft-pdf');
           craftPdfWrap.hidden = true;
           body.appendChild(craftPdfWrap);
+
+          body.appendChild(tplField);
+          body.appendChild(editRow);
+          body.appendChild(nameField);
+          body.appendChild(emojiField);
         }
 
         modeSeg = segmented(
@@ -6936,8 +9398,20 @@
         craftZone = null;
         sheetApi = null;
       },
+      // wave L round 6 (knitter #31): a pattern was read and nothing saved: ask once
+      confirmClose: function () {
+        if (editing || saved) return null;
+        var hasRead = !!(pdf && typeof pdf.text === 'function' && String(pdf.text() || '').trim());
+        if (!hasRead) return null;
+        return confirmSheet({
+          title: 'Leave without saving?',
+          message: 'The pattern you read is not kept unless you Save. Leave and nothing is made; stay to keep going.',
+          cancelText: 'Stay',
+          confirmText: 'Leave'
+        });
+      },
       footer: [
-        { text: 'Cancel', cls: 'btn ghost', onClick: function (api) { api.close(); } },
+        { text: 'Cancel', cls: 'btn ghost', onClick: function (api) { if (api.requestClose) api.requestClose(); else api.close(); } },
         {
           text: 'Save',
           cls: 'btn primary',
@@ -6980,10 +9454,12 @@
             // wave H (knit-qa-2): one pattern out of a book is named after it
             // ("Plain Socks For A Go-Go Guy", not "Single piece" / the file)
             var bookPattern = secs.length && pdf.patternName ? pdf.patternName() : null;
-            if (!patch.name.trim() && bookPattern) patch.name = bookPattern;
+            if (!patch.name.trim() && bookPattern && !nameFragment(bookPattern)) patch.name = bookPattern;
             // wave K (knit-audit 4): a knitting pattern is named by its own title, else a tidy file name
             if (!patch.name.trim() && secs.length && chosenCraft === KNIT_ID) patch.name = knitProjectName(pdf.text(), pdf.fileBase());
-            if (!patch.name.trim() && secs.length && pdf.fileBase()) patch.name = pdf.fileBase();
+            // wave L round 4 (crocheter #12): the pattern's own title when the reader gives one, else a
+            // tidied file name with spaces ("AmigurumiBeePatterns" → "Amigurumi Bee Patterns")
+            if (!patch.name.trim() && secs.length) patch.name = importedName(pdf.text(), pdf.fileBase(), chosenCraft);
             patch.templateId = chosenTemplate === PDF_TEMPLATE_ID ? 'blank' : chosenTemplate;
             patch.craft = chosenCraft;
             // Whatever the craft's own new-project fields collected.
@@ -6993,6 +9469,8 @@
             }
             patch.craftData = seed && typeof seed === 'object' ? seed : {};
             var created = Store.createProject(patch);
+            saved = true;
+            setShellPref('lastCraft', chosenCraft);
             Store.setActiveProject(created.id);
 
             var bits = [];
@@ -7008,6 +9486,7 @@
               var extra = addChecklistItems(created.id, pdf.checkedChecklist());
               knitAttachCharts(created.id, pdf.bookPages ? pdf.bookPages() : null);   // wave H: the PDF's chart pages
               knitKeepMaterials(created.id, pdf.text(), pdf.bookPick ? pdf.bookPick() : null);   // wave K (P20)
+              openOnGroup(created.id, pdf.openGroup ? pdf.openGroup() : null);   // wave L round 4
               var fresh = Store.project(created.id);
               bits.push(plural(fresh ? fresh.parts.length : secs.length, 'part'));
               if (res && res.sizeSet) bits.push('size ' + res.sizeSet);
@@ -7089,8 +9568,9 @@
    * @param {Function} onRead       a PDF was read: pick "From this PDF"
    * @param {Function} rowWordFn    'Row' or 'Round', read fresh on every render
    */
-  function newProjectPdfBlock(host, nameInput, onChange, onRead, rowWordFn, craftFn) {
+  function newProjectPdfBlock(host, nameInput, onChange, onRead, rowWordFn, craftFn, onGuess) {
     var fileBase = '';
+    var lastFile = null;   // wave L: kept so a wrong-craft switch can hand it on
     var tplTouched = false;
     var picker, tplField, tplName, wantsTemplate = false;
 
@@ -7113,11 +9593,15 @@
     // wave H: a knitting PDF's chart pages are kept too (knitZoneOpts)
     var dropZone = pdfDropZone(knitZoneOpts({
       tour: 'new-pdf',
+      // wave L round 3: what was found so far, page by page (provisional)
+      preview: function (pg, soFar) { return counterImportPreview(typeof craftFn === 'function' ? craftFn() : 'crochet')(pg, soFar); },
       ariaLabel: 'Choose a pattern PDF',
-      label: 'Drop a pattern PDF here, or choose a file',
+      label: 'Tap to choose your pattern PDF (or drop it here)',
+      linkText: 'choose your pattern PDF',
       confirm: function (file) {
         // Remembered here because onText never sees the file itself.
         fileBase = String((file && file.name) || '').replace(/\.pdf$/i, '').trim();
+        lastFile = file || null;
         return true;
       },
       onText: function (res) {
@@ -7128,6 +9612,8 @@
         if (picker.checkedSections().length && onRead) onRead();
         refreshExtras();
         announce('Read ' + plural(res.pages, 'page') + ' from the PDF');
+        // wave L: a pattern of another craft says so, and offers the switch
+        if (typeof onGuess === 'function') { try { onGuess(guessCraft(res.text)); } catch (e) { /* no offer */ } }
       }
     }, function () { return typeof craftFn === 'function' ? craftFn() : 'crochet'; }));
     host.appendChild(dropZone);
@@ -7192,6 +9678,7 @@
     return {
       text: function () { return picker.getText(); },
       fileBase: function () { return fileBase; },
+      lastFile: function () { return lastFile; },
       /** wave H (knit-qa-2): the one pattern of a book being imported, else null */
       patternName: function () { return picker.patternName ? picker.patternName() : null; },
       /** Pasted text gets the same card, under an honest name. */
@@ -7205,6 +9692,7 @@
       needsSize: picker.needsSize,
       focusSize: picker.focusSize,
       checkedSections: picker.checkedSections,
+      openGroup: function () { return picker.openGroup ? picker.openGroup() : null; },
       checkedChecklist: picker.checkedChecklist,
       // wave K (E12): the picked book pattern's pages, for its charts only
       bookPages: function () { return picker.bookPages ? picker.bookPages() : null; },
@@ -7508,7 +9996,7 @@
         hint.appendChild(
           document.createTextNode('This text has ' + s.sections.length + ' sections — use ')
         );
-        var link = button('linkish', 'Import pattern');
+        var link = button('linkish', importLabelFor(p.craft));
         on(link, 'click', function () {
           Store.updatePart(p.id, prt.id, collectPatch());
           closeAllSheets();
@@ -7615,7 +10103,10 @@
 
         targetInput = numInput(prt.targetRows == null ? '' : prt.targetRows, 1, 999999, 'e.g. 40');
         on(targetInput, 'input', function () { targetTyped = true; });
-        body.appendChild(field('Target ' + partRowWord(p, prt).toLowerCase() + 's', targetInput, 'Leave blank for open-ended.'));
+        // round 2 (counter-ux): where the target came from, when the store knows
+        var tsrc = targetSourceWords(prt);
+        body.appendChild(field('Target ' + partRowWord(p, prt).toLowerCase() + 's', targetInput,
+          (tsrc ? tsrc.charAt(0).toUpperCase() + tsrc.slice(1) + '. ' : '') + 'Leave blank for open-ended.'));
 
         // wave H: knitting's gauge card, two at a time, markers
         knitEditor = knitEditorCard(p, prt, api, function () { return patternArea; });
@@ -8198,10 +10689,11 @@
     openSheet({
       title: editingId ? 'Edit template' : 'New template',
       build: function (body, api) {
-        nameInput = textInput(source.name || '', 'Sheep');
+        nameInput = textInput(source.name || '', templateCraft === 'crochet' ? 'Sheep' : 'My ' + craftInfo(templateCraft).name.toLowerCase() + ' template');
+        nameInput.setAttribute('aria-label', 'Template name');   // wave L round 5: never the placeholder
         body.appendChild(field('Name', nameInput));
 
-        emoji = emojiGrid(source.emoji || '🧶');
+        emoji = emojiGrid(source.emoji || craftInfo(templateCraft).emoji);   // wave L round 5: a sewing template is not 🧶
         body.appendChild(field('Emoji', emoji.node));
 
         // Crafts: which one this template belongs to, read-only.
@@ -8485,6 +10977,7 @@
     zone.appendChild(line);
 
     var zoneLabel = el('span', 'dz-status');
+    zoneLabel.setAttribute('role', 'status');   // wave L: the words are read out as they change
     zoneLabel.hidden = true;
     zone.appendChild(zoneLabel);
     var progress = el('span', 'dz-bar');
@@ -8509,11 +11002,38 @@
     var emptyLine = el('p', 'dz-result dz-empty muted');
     emptyLine.hidden = true;
 
+    /* wave L round 3 (data Â§10 onPage; api/shell-ux Â§17): what the reader has found so far,
+       from each page as it is read. Always labelled provisional; the final result replaces it. */
+    var previewLine = el('p', 'dz-preview');
+    previewLine.setAttribute('role', 'status');
+    previewLine.setAttribute('data-dz', 'preview');
+    previewLine.hidden = true;
+    var soFar = '';
+    function previewFn() {
+      if (typeof opts.preview === 'function') return opts.preview;
+      var cid = typeof opts.craft === 'function' ? opts.craft() : opts.craft;
+      var d = cid ? craftDefs[cid] : null;
+      return d && typeof d.importPreview === 'function' ? d.importPreview : null;
+    }
+    function onPage(pg) {
+      if (!pg) return;
+      soFar += '\n' + (typeof pg.text === 'string' ? pg.text : (pg.lines || []).join('\n'));
+      var fn = previewFn();
+      if (!fn) return;
+      var said = null;
+      try { said = fn(pg, soFar); } catch (e) { said = null; }
+      if (typeof said === 'string' && said.trim()) {
+        previewLine.textContent = said.trim() + ' (so far: still reading)';
+        previewLine.hidden = false;
+      }
+    }
+    function previewReset() { soFar = ''; previewLine.hidden = true; previewLine.textContent = ''; }
+
     // 06 #6: there was no way to abort an import at all.
     var signal = null;
     /** The signal the last onPages handle was opened with (see readPdf). */
     var handleSignal = null;
-    var cancelBtn = button('btn ghost block dz-cancel', 'Cancel');
+    var cancelBtn = button('btn ghost block dz-cancel', 'Stop reading');   // wave L: never two "Cancel"s
     cancelBtn.hidden = true;
     on(cancelBtn, 'click', function () {
       if (signal) signal.cancelled = true;
@@ -8521,12 +11041,20 @@
       setBusyText('Stopping…');
     });
 
+    /** wave L (data Â§10): the reader's own words and stage ("Opening the PDF", "Checking the pages"). */
+    function zoneStatus(info) {
+      if (!info || !info.words || info.stage === 'done') return;
+      var frac = info.total ? (info.page || 0) / info.total : (info.stage === 'opening' ? 0.02 : 0.95);
+      setBusy(info.words, frac);
+    }
+
     function setBusyText(text) {
       zoneLabel.textContent = text || '';
     }
 
     function setBusy(text, frac) {
       reading = !!text;
+      if (!text) previewLine.hidden = true;   // the final result replaces the preview
       zone.classList.toggle('busy', reading);
       zone.disabled = reading;
       zoneLabel.textContent = text || '';
@@ -8561,9 +11089,9 @@
       } else {
         bits.push(plural(res.pages, 'page'));
       }
-      if (res.columnsDetected) bits.push(plural(res.columnsDetected, 'column') + ' untangled');
-      bits.push(Number(res.chars).toLocaleString() + ' characters');
-      resultLine.textContent = 'Read ' + bits.join(' · ');
+      // wave L round 5 (sewist): what a maker gets, not app terms ("columns untangled", "characters")
+      if (res.columnsDetected) bits.push('side-by-side columns put back in reading order');
+      resultLine.textContent = 'Read ' + bits.join(' · ') + '. What it found is below.';
       resultLine.hidden = false;
 
       var empty = res.emptyPages && res.emptyPages.length ? res.emptyPages : null;
@@ -8581,8 +11109,8 @@
     function fail(err) {
       setBusy('', 0);
       // The user pressed Cancel: leave everything exactly as it was.
-      if (err && err.name === 'AbortError') {
-        toast('Import cancelled');
+      if (err && (err.name === 'AbortError' || err.code === 'cancelled')) {
+        toast('Stopped reading. Nothing was changed.');
         return;
       }
       if (typeof opts.onError === 'function') {
@@ -8609,7 +11137,10 @@
         signal: mySignal,
         maxPages: readOpts.maxPages || 0,
         allowEmpty: true,
-        onProgress: function (page, total) {
+        onStatus: zoneStatus,
+        onPage: onPage,
+        onProgress: function (page, total, info) {
+          if (info && info.words) { zoneStatus(info); return; }
           setBusy('Reading page ' + page + ' of ' + total + '…', total ? page / total : 0);
         }
       }).then(function (res) {
@@ -8627,6 +11158,7 @@
       readOpts = readOpts || {};
       var mySignal = { cancelled: false };
       signal = mySignal;
+      previewReset();
       setBusy('Reading page 1…', 0.02);
       if (typeof opts.onPages === 'function') {
         // The signal goes into open() itself (HANDOFF 14): Cancel during the
@@ -8665,7 +11197,10 @@
       window.PdfText.extract(file, {
         maxPages: readOpts.maxPages || 0,
         signal: signal,
-        onProgress: function (page, total) {
+        onStatus: zoneStatus,
+        onPage: onPage,
+        onProgress: function (page, total, info) {
+          if (info && info.words) { zoneStatus(info); return; }
           setBusy('Reading page ' + page + ' of ' + total + '…', total ? page / total : 0);
         }
       }).then(function (res) {
@@ -8792,6 +11327,7 @@
     document.addEventListener('drop', docGuard);
 
     wrap.appendChild(zone);
+    wrap.appendChild(previewLine);
     wrap.appendChild(cancelBtn);
     wrap.appendChild(fileInput);
     wrap.appendChild(resultLine);
@@ -8803,6 +11339,17 @@
     wrap.showResult = showResult;
     wrap.take = takeFile;
     wrap.isReading = function () { return reading; };
+wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
+    /**
+     * wave L (shell-ux Â§13): the same bar and Cancel for a craft's own stages after the
+     * text is in ("Drawing page 7 of 22", "Looking for charts"). Cancel stops the
+     * onPages handle's renders. progress('') clears it.
+     */
+    wrap.progress = function (words, frac) {
+      if (!words) { setBusy('', 0); return; }
+      if (!signal && handleSignal && !handleSignal.cancelled) signal = handleSignal;
+      setBusy(String(words), typeof frac === 'number' ? frac : 0);
+    };
     /**
      * Stop whatever this zone started: the read in progress, and any page
      * render on the handle it gave to onPages (a craft's "Stop" while it
@@ -8935,7 +11482,8 @@
     var sizeChips = el('div', 'size-chips');
     sizeChips.setAttribute('role', 'radiogroup');
     sizeChips.setAttribute('aria-label', 'Your size');
-    var sizeField = field('Your size', sizeChips, 'Every count, row target and instruction is shown for this size. You can change it later in the part editor.');
+    // wave L round 5 (crocheter #9): promise what happens: targets and counts follow, the number is highlighted
+    var sizeField = field('Your size', sizeChips, 'Targets, counts and the check follow your size, and your number is highlighted in every instruction. You can change it later in the part editor.');
     sizeField.classList.add('size-field');
     sizeField.hidden = true;
     node.appendChild(sizeField);
@@ -9214,6 +11762,9 @@
           // wave K (knit-parse P8): a garment pair (sleeves, socks …) and the knitter's "both at once"
           makeCountWhy: sec.makeCountWhy || null,
           pairNoun: sec.pairNoun || null,
+          // wave L (knit-ux / knit-engine): what the reader could not number
+          unread: !!sec.unread,
+          notRead: Array.isArray(sec.notRead) ? sec.notRead.length : 0,
           bothAtOnce: keep ? !!old.bothAtOnce : false,
           gaugeLines: sec.gaugeLines || null,
           text: sec.text,
@@ -9247,6 +11798,11 @@
       groupNames = names.length >= 2 ? names : [];
       if (singleGroups && bookPick) openGroup = bookPick;
       if (groupNames.indexOf(openGroup) < 0) openGroup = groupNames.length ? groupNames[0] : null;
+      // wave L round 4 (crocheter #6): alternative sizes of one thing (the bee's Keyring /
+      // Medium / Big): you make ONE. The open tab is the answer, until the maker ticks more.
+      if (!singleGroups && groupNames.length && !ticksTouched && !groupsArePatterns()) {
+        groupNames.forEach(function (n) { groupTicks[n] = n === openGroup; });
+      }
     }
 
     function renderChips() {
@@ -9362,6 +11918,9 @@
         // wave G: a piece that turns from rounds into rows says where
         var rowsFrom = rowsFromOf(r);
         if (rowsFrom) meta.push('in rows from row ' + rowsFrom);
+        // wave L: say plainly what the reader could not turn into rows (any craft that supplies it)
+        if (r.unread) meta.push('written as sentences: kept as text, no rows');
+        else if (r.notRead) meta.push(r.notRead + ' line' + (r.notRead === 1 ? '' : 's') + ' not turned into rows (kept in the text)');
         main.appendChild(el('div', 'imp-meta', meta.join(' · ')));
         // wave G: under a size's tab, the placing notes themselves (the eyes
         // "in the 2nd round, 4 stitches apart" differ from size to size)
@@ -9475,7 +12034,14 @@
             renderList();
             changed();
           } else {
-            renderList();
+            // wave L round 4: until the maker ticks a second size, the tick follows the open tab
+            if (!ticksTouched && !pat) {
+              groupNames.forEach(function (n) { groupTicks[n] = n === openGroup; });
+              renderList();
+              changed();
+            } else {
+              renderList();
+            }
           }
           if (focus) {
             var nt = list.querySelector('[data-focus-key="imp-size-tab:' + openGroup.replace(/"/g, '') + '"]');
@@ -9508,6 +12074,25 @@
         note.setAttribute('role', 'status');
         note.setAttribute('data-book-pick', openGroup);
         panel.appendChild(note);
+        list.appendChild(panel);
+        return panel;
+      }
+      if (!pat && !ticksTouched) {
+        // wave L round 4: one size, the one on screen; every size only when asked for
+        var q = el('p', 'imp-size-q', 'Which size are you making? Importing the ' + openGroup + ' size only: pick another tab to make that one instead.');
+        q.setAttribute('data-size-question', '1');
+        q.setAttribute('role', 'status');
+        panel.appendChild(q);
+        var allBtn = button('linkish imp-size-all', 'Import every size instead');
+        allBtn.setAttribute('data-size-all', '1');
+        on(allBtn, 'click', function () {
+          ticksTouched = true;
+          groupNames.forEach(function (n) { groupTicks[n] = true; });
+          preserveFocus(renderList);
+          changed();
+        });
+        panel.appendChild(allBtn);
+        panel.classList.toggle('skipped', false);
         list.appendChild(panel);
         return panel;
       }
@@ -9613,9 +12198,16 @@
     function sectionCheck(r, w, withLines) {
       if (!window.CheckSheet || !r || !r.report || !r.report.rows) return null;
       var o = { word: w || word(), name: r.name || '' };
+      // wave L round 5 (knitter W7): the check is for the size picked, and says which one
+      var szIdx = sizeChoice === null ? 0 : sizeChoice;
+      if (sizeNames.length >= 2) o.size = sizeChoice === null ? null : sizeNames[szIdx];
+      if (sizeNames.length >= 2 && sizeChoice === null) o.sizePending = true;
       if (withLines) {
         var rp = parserOf(craftKey());
-        try { o.lines = rp && typeof rp.parse === 'function' ? rp.parse(r.text) : null; } catch (e) { o.lines = null; }
+        try {
+          o.lines = rp && typeof rp.parse === 'function'
+            ? rp.parse(r.text, sizeDocCount ? { size: szIdx, sizeCount: sizeDocCount } : (szIdx ? { size: szIdx } : undefined)) : null;
+        } catch (e) { o.lines = null; }
       }
       return window.CheckSheet.fromCountReport(r.report, o);
     }
@@ -9711,6 +12303,8 @@
         sizeField.classList.add('nudge');
       },
       checkedSections: checkedSections,
+      /** wave L round 4: the size tab on screen (the project opens on it) */
+      openGroup: function () { return groupNames.length ? openGroup : null; },
       /** Wave K: the ticked sections' Check (js/checksheet.js), or null. */
       check: combinedCheck,
       /** Wave K (E12): the picked book pattern's PDF pages ({from, to}), or null (not a book). */
@@ -9810,8 +12404,10 @@
       // wave H: a knitting project keeps the PDF's chart pages (knitZoneOpts)
       dropZone = pdfDropZone(knitZoneOpts({
         tour: 'import-drop',
+        preview: counterImportPreview(p.craft || 'crochet'),   // wave L round 3
         ariaLabel: 'Choose a pattern PDF',
-        label: 'Drop a pattern PDF here, or choose a file',
+        label: 'Tap to choose your pattern PDF (or drop it here)',
+        linkText: 'choose your pattern PDF',
         // Reading a second PDF over a box that already has text is a surprise.
         confirm: function (file) {
           if (!area.value.trim()) return true;
@@ -9832,7 +12428,7 @@
 
     openSheet({
       subject: p.id,
-      title: 'Import pattern',
+      title: importLabelFor(p.craft),
       cls: 'sheet-import',
       build: function (body) {
         buildZone(body);
@@ -9885,6 +12481,7 @@
               { mode: 'active', text: area.value, noTargets: picker.noTargets(), size: picker.size() }
             );
             var extra = addChecklistItems(p.id, picker.checkedChecklist());
+openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L round 4
             knitAttachCharts(p.id, picker.bookPages ? picker.bookPages() : null);   // wave H: the PDF's chart pages
             knitKeepMaterials(p.id, area.value, picker.bookPick ? picker.bookPick() : null);   // wave K (P20)
             api.close();
@@ -9921,6 +12518,7 @@
             });
             var pairs = applyBothAtOnce(p.id, picker.bothAtOnce ? picker.bothAtOnce() : []);   // wave K (P8)
             var extra = addChecklistItems(p.id, picker.checkedChecklist());
+openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L round 4
             knitAttachCharts(p.id, picker.bookPages ? picker.bookPages() : null);   // wave H: the PDF's chart pages
             knitKeepMaterials(p.id, area.value, picker.bookPick ? picker.bookPick() : null);   // wave K (P20)
             api.close();
@@ -10031,6 +12629,17 @@
 
         var wrap = el('div', 'pattern-lines');
         var currentNode = null;
+        // round 4 (the crocheter tester, crochet-engine §6): a note line the
+        // parser also attached to a row is shown once, under its row
+        var normNote = function (s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); };
+        var attached = Object.create(null);
+        lines.forEach(function (l0) {
+          if (!(typeof l0.row === 'number' && l0.row > 0) && l0.kind !== 'setup') return;
+          var ns = [];
+          try { ns = Store.notesOf(l0) || []; } catch (eN) { ns = []; }
+          if (Array.isArray(l0.notesAfter)) ns = ns.concat(l0.notesAfter);
+          ns.forEach(function (n) { attached[normNote(n)] = 1; });
+        });
         lines.forEach(function (line) {
           var hasRow = typeof line.row === 'number' && line.row > 0;
           var isSetup = line.kind === 'setup' || (line.row === 0 && line.kind !== 'header' && line.kind !== 'note');
@@ -10039,6 +12648,7 @@
           // A wrapped line the parser merged into the row above is already
           // in that row's text; listing it again doubled it (wave F).
           if (line.consumed) return;
+          if (!hasRow && line.kind === 'note' && (line.noteAttached || attached[normNote(line.text)])) return;
           // Section headers are not tappable.
           if (line.kind === 'header') {
             scopeMine = null;
@@ -10126,9 +12736,15 @@
           } else {
             node.disabled = true;
           }
+          // round 6 (knit-engine §16): a needle change printed before a row is
+          // said before it, one printed after the last row after it — never as a
+          // note under the row before
+          if (line.leadNote) wrap.appendChild(el('div', 'pline-note pline-lead', 'First: ' + line.leadNote));
           wrap.appendChild(node);
           appendNotes(wrap, notes);
+          if (line.thenNote) wrap.appendChild(el('div', 'pline-note pline-then', 'When this is done: ' + line.thenNote));
         });
+        joinWrappedPlainLines(wrap);
         body.appendChild(wrap);
 
         if (currentNode) {
@@ -10142,6 +12758,29 @@
         }
       }
     });
+  }
+
+  /**
+   * Round 4 (Caron cardigan): a plain line the PDF broke ("64 (64-68…) hdc.
+   * Place" / "first set of markers at each end of" / "last row.") reads as one
+   * line in the pattern sheet: a plain line that does not end a sentence takes
+   * the plain line after it. Display only; the parse is not touched.
+   */
+  function joinWrappedPlainLines(wrap) {
+    var kids = Array.prototype.slice.call(wrap.children);
+    for (var i = 0; i < kids.length - 1; i++) {
+      var a = kids[i], b = kids[i + 1];
+      if (!a.parentNode || !a.classList.contains('plain') || !b.classList.contains('plain')) continue;
+      if (a.classList.contains('on') || b.classList.contains('on') || a.classList.contains('pline-setup')) continue;
+      var at = a.querySelector('.pline-text'), bt = b.querySelector('.pline-text');
+      if (!at || !bt) continue;
+      var tail = (at.textContent || '').trim();
+      if (!tail || /[.!?:;)\]”"]$/.test(tail)) continue;
+      at.appendChild(document.createTextNode(' '));
+      while (bt.firstChild) at.appendChild(bt.firstChild);
+      b.parentNode.removeChild(b);
+      kids[i + 1] = a;   // a may take the next one too
+    }
   }
 
   /** Notes attached to a pattern line, rendered underneath it. */
@@ -10407,6 +13046,134 @@
     });
   }
 
+  function rowNotesAvailable() {
+    return typeof Store.rowNotes === 'function' && typeof Store.addRowNote === 'function' && typeof Store.removeRowNote === 'function';
+  }
+
+  /** The notes on the round being worked (cheap: a scan of a short list). */
+  function notesHere(p, prt) {
+    if (!rowNotesAvailable() || !prt || partFinished(prt)) return [];
+    var row = Store.repeatInfo(prt).workingRow;
+    try { return Store.rowNotes(prt, row, rowNoteOpts(prt, row)) || []; } catch (e) { return []; }
+  }
+
+  /**
+   * Round 3: knitting's stable row id (Store.knitRowKey, knit-engine), so a
+   * note stays on its row when a stretch is ended or re-planned. Crochet and
+   * an older store: by number. Feature-detected.
+   */
+  function rowNoteOpts(prt, row) {
+    if (typeof Store.knitRowKey !== 'function') return undefined;
+    var k = null;
+    try { k = Store.knitRowKey(prt, row); } catch (e) { k = null; }
+    return k ? { key: k } : undefined;
+  }
+
+  /** "Note on round 5" + Add, then every round note of the part, each removable (Undo). */
+  function buildRowNotes(body, p, prt) {
+    var word = partRowWord(p, prt).toLowerCase();
+    var cur = Store.repeatInfo(prt).workingRow;
+    var sec = el('section', 'row-notes');
+    var rowIn = numInput(cur, 1, 999999);
+    rowIn.classList.add('row-note-row');
+    rowIn.setAttribute('aria-label', 'The ' + word + ' the note is for');
+    var txt = textArea('', '', 'Place the eyes between ' + word + 's 8 and 9');
+    txt.classList.add('row-note-text');
+    txt.style.minHeight = '64px';
+    var add = button('btn primary row-note-add', 'Add to ' + word + ' ' + cur);
+    function syncAdd() {
+      var r = parseInt(rowIn.value, 10);
+      add.textContent = 'Add to ' + word + ' ' + (isFinite(r) && r > 0 ? r : cur);
+    }
+    on(rowIn, 'input', syncAdd);
+    var head = el('div', 'row-note-head');
+    head.appendChild(el('span', null, 'On ' + word));
+    head.appendChild(rowIn);
+    sec.appendChild(field('A note for a ' + word, head, 'It shows on the counter when you reach that ' + word + '.'));
+    sec.appendChild(txt);
+    sec.appendChild(add);
+    var list = el('div', 'list row-note-list');
+    function paintList() {
+      clear(list);
+      var q = Store.part(Store.project(p.id), prt.id);
+      var all = (q && Array.isArray(q.rowNotes) ? q.rowNotes.slice() : []).sort(function (a, b) { return a.row - b.row; });
+      all.forEach(function (n) {
+        var row = el('div', 'hist-item row-note-item');
+        var main = el('span', 'hist-what');
+        // a keyed (knitting) note: the row it is on NOW
+        var nr = n.row;
+        if (n.key && typeof Store.knitRowFromKey === 'function') {
+          try { nr = Store.knitRowFromKey(q, n.key) || n.row; } catch (e) { nr = n.row; }
+        }
+        main.appendChild(el('b', null, shortRowWordAt(p, prt, nr) + ' ' + nr));
+        main.appendChild(document.createTextNode(' · ' + n.text));
+        row.appendChild(main);
+        var rm = button('linkish row-note-rm', 'Remove', 'Remove the note on ' + word + ' ' + n.row);
+        on(rm, 'click', function () {
+          if (!Store.removeRowNote(p.id, n.id)) return;
+          paintList();
+          render();
+          toast('Note on ' + word + ' ' + n.row + ' removed', { ms: 6000, actionText: 'Undo', onAction: function () { Store.undo(); render(); paintList(); } });
+        });
+        row.appendChild(rm);
+        list.appendChild(row);
+      });
+      list.hidden = !all.length;
+    }
+    on(add, 'click', function () {
+      var r = parseInt(rowIn.value, 10);
+      if (!isFinite(r) || r < 1) r = cur;
+      var t = txt.value.trim();
+      if (!t) { txt.focus(); return; }
+      if (!Store.addRowNote(p.id, prt.id, r, t, rowNoteOpts(Store.part(Store.project(p.id), prt.id), r))) {
+        toast('That note could not be added');
+        return;
+      }
+      txt.value = '';
+      fb('tap');
+      paintList();
+      render();
+      announce('Note added to ' + word + ' ' + r);
+    });
+    sec.appendChild(list);
+    paintList();
+    body.appendChild(sec);
+  }
+
+  /**
+   * The strip under the pattern line when the round being worked has notes:
+   * "📌 Rnd 9 · Place the eyes 6 sts apart". Tap opens the notes.
+   */
+  function syncRowNoteStrip(p, prt) {
+    var notes = notesHere(p, prt);
+    var strip = els.rowNoteStrip;
+    if (!notes.length) { if (strip) strip.hidden = true; return; }
+    if (!strip || !document.contains(strip)) {
+      strip = button('row-note-strip');
+      strip.id = 'row-note-strip';
+      on(strip, 'click', function () {
+        var cp = currentProject(), pp = cp ? Store.activePart(cp) : null;
+        if (cp && pp) openPlacementSheet(cp.id, pp.id);
+      });
+      els.rowNoteStrip = strip;
+    }
+    // just under the pattern line (and its More ▾)
+    var after = els.pmore && els.pmore.parentNode ? els.pmore : els.patternLine;
+    if (after && after.parentNode && after.nextSibling !== strip) after.parentNode.insertBefore(strip, after.nextSibling);
+    var ri = Store.repeatInfo(prt);
+    var key = prt.id + '|' + ri.workingRow + '|' + notes.map(function (n) { return n.id + n.text; }).join('|');
+    strip.hidden = false;
+    if (strip.getAttribute('data-key') === key) return;
+    strip.setAttribute('data-key', key);
+    clear(strip);
+    strip.appendChild(el('span', 'row-note-icon', '📌'));
+    var t = el('span', 'row-note-says');
+    t.textContent = notes.map(function (n) { return n.text; }).join(' · ');
+    strip.appendChild(t);
+    strip.setAttribute('aria-label', 'Note on ' + rowWordAt(p, prt, ri.workingRow).toLowerCase() + ' ' + ri.workingRow + ': ' +
+      t.textContent + '. Open the notes');
+  }
+
   function openPlacementSheet(projectId, partId) {
     var p = Store.project(projectId);
     var prt = Store.part(p, partId);
@@ -10415,13 +13182,17 @@
       subject: projectId,
       title: 'Placement notes · ' + prt.name,
       build: function (body) {
+        // round 2 (counter-ux): a note that belongs to a round shows up when you
+        // get there (Store.addRowNote, wave L data; feature-detected)
+        if (rowNotesAvailable()) buildRowNotes(body, p, prt);
         var area = textArea(prt.placementNotes, '', 'Eyes between rnd 8–9, 6 sts apart');
         area.style.minHeight = '180px';
         var save = debounce(function () {
           Store.updatePart(p.id, prt.id, { placementNotes: area.value });
         }, 400);
         on(area, 'input', save);
-        body.appendChild(field('Where things go', area, prt.placementNotes ? 'Saves as you type.' : 'Nothing noted yet. Saves as you type.'));
+        body.appendChild(field(rowNotesAvailable() ? 'For the whole part' : 'Where things go', area,
+          prt.placementNotes ? 'Saves as you type.' : 'Nothing noted yet. Saves as you type.'));
       },
       onClose: function () {
         Store.flush();
@@ -10443,6 +13214,21 @@
         body.appendChild(
           field('Buzz at stitch', input, prt.alerts.length ? 'Comma-separated stitch numbers within a row. Great for marking increases.' : 'Nothing set yet. Type stitch numbers, separated by commas — great for marking increases.')
         );
+        // wave L (counter-ux): one tap for "here" — the stitch you are on now
+        if (prt.stitch > 0) {
+          var here = button('btn alert-here', '＋ Stitch ' + prt.stitch + ' (where you are)', 'Add an alert at stitch ' + prt.stitch);
+          on(here, 'click', function () {
+            var list = parseNumberList(input.value);
+            if (list.indexOf(prt.stitch) < 0) list.push(prt.stitch);
+            list.sort(function (a, b) { return a - b; });
+            input.value = list.join(', ');
+            here.disabled = true;
+            here.textContent = '✓ Stitch ' + prt.stitch + ' added — Save to keep it';
+          });
+          body.appendChild(here);
+        }
+        body.appendChild(el('p', 'muted', 'An alert buzzes on every ' + partRowWord(p, prt).toLowerCase() +
+          ' of ' + prt.name + ' when the stitch count reaches it.'));
       },
       footer: [
         { text: 'Cancel', cls: 'btn ghost', onClick: function (api) { api.close(); } },
@@ -10459,6 +13245,57 @@
     });
   }
 
+  /** "10:42" (the clock only; the day is the heading). */
+  function clockOnly(ts) {
+    var d = new Date(ts);
+    try { return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (e) {
+      return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    }
+  }
+
+  /** "Today", "Yesterday", "Mon 17 Nov". */
+  function dayLabel(ts) {
+    var d0 = startOfDay(new Date(ts));
+    var today = startOfDay(new Date());
+    if (d0 === today) return 'Today';
+    if (today - d0 > 0 && today - d0 <= 36 * 3600 * 1000) return 'Yesterday';
+    var d = new Date(ts);
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + ' ' + MONTHS[d.getMonth()] +
+      (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
+  }
+
+  /**
+   * Wave L (counter-ux): the history log as days of runs, newest first:
+   * [{ label, total, word, runs: [{ name, short, word, from, to, count, t0, t1 }] }].
+   * A run is consecutive rows on one part on one day.
+   */
+  function historyDays(p) {
+    var days = [], byKey = {};
+    (p.history || []).forEach(function (h) {
+      var dk = startOfDay(new Date(h.ts));
+      var day = byKey[dk];
+      if (!day) { day = byKey[dk] = { key: dk, label: dayLabel(h.ts), total: 0, runs: [], words: {} }; days.push(day); }
+      var hp = Store.part(p, h.partId);
+      var word = (hp ? partRowWord(p, hp) : rowWord(p)).toLowerCase();
+      var short = (hp ? partShortRowWord(p, hp) : shortRowWord(p)).toLowerCase();
+      var last = day.runs[day.runs.length - 1];
+      if (last && last.partId === h.partId && (h.row === last.to + 1 || h.row === last.to)) {
+        last.to = h.row; last.count++; last.t1 = h.ts;
+      } else {
+        day.runs.push({ partId: h.partId, name: h.partName, short: short, word: word, from: h.row, to: h.row, count: 1, t0: h.ts, t1: h.ts });
+      }
+      day.total++;
+      day.words[word] = 1;
+    });
+    days.forEach(function (d) {
+      var ws = Object.keys(d.words);
+      d.word = ws.length === 1 ? ws[0] : '';
+      d.runs.reverse();
+    });
+    days.reverse();
+    return days;
+  }
+
   function openHistorySheet(projectId) {
     var p = Store.project(projectId);
     if (!p) return;
@@ -10466,21 +13303,54 @@
       subject: projectId,
       title: 'History',
       build: function (body, api) {
+        // wave L (shell-ux.md §10): a craft that keeps its own history draws it
+        // (cross-stitch: milestones and stitching sessions). It returns false to
+        // hand back to the counter's row diary below.
+        // wave L round 3 (data §6): "Today: 4 rows, 120 stitches" first, in every craft
+        if (typeof Store.today === 'function') {
+          var td = null;
+          try { td = Store.today(p.id); } catch (eT) { td = null; }
+          if (td && td.words) {
+            var tl = el('p', 'hist-today', td.words);
+            tl.setAttribute('data-history', 'today');
+            body.appendChild(tl);
+          }
+        }
+        appendJournal(body, p);
+        var hdef = craftFor(p) || counterCraftDef(p.craft);
+        if (hdef && typeof hdef.history === 'function') {
+          var drew;
+          try { drew = hdef.history(body, p, ctx); } catch (e) { drew = false; clear(body); }
+          if (drew !== false) return;
+        }
         if (!p.history.length) {
-          body.appendChild(el('p', 'muted', 'No completed rows yet.'));
+          body.appendChild(el('p', 'muted', isCraftProject(p)
+            ? 'Nothing recorded yet. What you finish shows up here, day by day.'
+            : 'No completed rows yet.'));
           return;
         }
-        var list = el('div', 'list');
-        for (var i = p.history.length - 1; i >= 0; i--) {
-          var h = p.history[i];
-          var row = el('div', 'hist-item');
-          // The piece's own word when the piece is still there.
-          var hp = Store.part(p, h.partId);
-          row.appendChild(el('span', null, h.partName + ' · ' + (hp ? partShortRowWord(p, hp) : shortRowWord(p)) + ' ' + h.row));
-          row.appendChild(el('span', 'hist-when', fmtClock(h.ts)));
-          list.appendChild(row);
-        }
-        body.appendChild(list);
+        // wave L (counter-ux): read like a diary — one heading per day ("Yesterday ·
+        // 14 rounds"), one line per stretch of work on a part ("Body · rnds 3–14 ·
+        // 12 rounds", with the times), newest first
+        historyDays(p).forEach(function (day) {
+          var sec = el('section', 'hist-day');
+          var dw = day.word || 'row';
+          var h3 = el('h3', 'hist-day-head', day.label + ' · ' + day.total + ' ' + dw + (day.total === 1 ? '' : 's') + ' done');
+          sec.appendChild(h3);
+          var list = el('div', 'list');
+          day.runs.forEach(function (r) {
+            var row = el('div', 'hist-item');
+            var main = el('span', 'hist-what');
+            var span = r.from === r.to ? ' ' + r.to : 's ' + r.from + '–' + r.to;
+            main.appendChild(el('b', null, r.name));
+            main.appendChild(document.createTextNode(' · ' + r.short + span + (r.count > 1 ? ' · ' + r.count + ' ' + r.word + 's' : '')));
+            row.appendChild(main);
+            row.appendChild(el('span', 'hist-when', r.t0 === r.t1 ? clockOnly(r.t0) : clockOnly(r.t0) + '–' + clockOnly(r.t1)));
+            list.appendChild(row);
+          });
+          sec.appendChild(list);
+          body.appendChild(sec);
+        });
 
         var clearBtn = button('btn danger block', 'Clear history');
         on(clearBtn, 'click', function () {
@@ -10508,7 +13378,7 @@
       title: 'Project status',
       build: function (body, api) {
         var list = el('div', 'list');
-        STATUS_INFO.forEach(function (s) {
+        STATUS_INFO.map(function (s0) { return statusInfoFor(p, s0); }).forEach(function (s) {
           var b = button('status-opt' + (p.status === s.id ? ' on' : ''));
           b.appendChild(el('b', null, s.label));
           b.appendChild(el('span', null, s.desc));
@@ -10530,7 +13400,8 @@
             Store.setStatus(p.id, s.id);
             api.close();
             render();
-            toast('Now ' + s.label.toLowerCase());
+            // wave L round 4: a status change is undoable, and says so
+            toast('Now ' + s.label.toLowerCase(), { actionText: 'Undo', onAction: function () { undoWithWords(); } });
           });
           list.appendChild(b);
         });
@@ -10547,7 +13418,11 @@
     if (def && typeof def.openImportSheet === 'function') {
       items.push({
         icon: '📋',
-        label: 'Import pattern',
+        // wave L: the craft's own words for it (cross-stitch: "Add your pattern")
+        label: importLabelFor(p.craft),
+        sub: craftCopy(p.craft, 'importSub') || 'Read a PDF, picture or file into this project',
+        id: 'import',
+        group: 'work',
         run: function () {
           try { def.openImportSheet(p.id); } catch (e) { toast('That sheet could not open'); }
         }
@@ -10555,31 +13430,35 @@
     }
     // wave K: the craft's working mode, full screen (def.workMode)
     if (craftWorkSpec(def) && window.WorkMode) {
-      items.push({ icon: craftWorkSpec(def).icon || '⤢', label: craftWorkSpec(def).label || 'Working mode', run: function () { workModeApi.open(); } });
+      items.push({ icon: craftWorkSpec(def).icon || '⤢', label: craftWorkSpec(def).label || 'Full screen', sub: 'Full screen, big buttons, keeps your place', group: 'work', run: function () { workModeApi.open(); } });
     }
-    items.push({ icon: '✅', label: 'Checklist', run: function () { openChecklistSheet(p.id); } });
+    items.push({ icon: '✅', label: 'Checklist', sub: 'The jobs around the stitching', group: 'project', run: function () { openChecklistSheet(p.id); } });
 
-    // The craft's own entries sit above Notes.
+    // The craft's own entries (wave L: each may name its group and a one-line sub).
     if (def && typeof def.menuItems === 'function') {
       var extra = [];
       try { extra = def.menuItems(p) || []; } catch (e) { extra = []; }
       if (Array.isArray(extra)) {
         extra.forEach(function (it) {
           if (!it || typeof it.run !== 'function' || !it.label) return;
-          items.push({ icon: it.icon || '•', label: it.label, run: it.run });
+          items.push(menuEntryOf(it));
         });
       }
     }
 
-    items.push({ icon: '📝', label: 'Notes', run: function () { openNotesSheet(p.id); } });
-    items.push({ icon: '🕘', label: 'History', run: function () { openHistorySheet(p.id); } });
-    items.push({ icon: '🏷️', label: 'Status', run: function () { openStatusSheet(p.id); } });
+    items.push({ icon: '✏️', label: 'Name and emoji', sub: 'Rename this project or change its emoji', group: 'project', id: 'rename', run: function () { openProjectEditor(p.id); } });
+    items.push({ icon: '📝', label: 'Notes', sub: 'Anything you want to remember', group: 'project', run: function () { openNotesSheet(p.id); } });
+    items.push({ icon: '🕘', label: 'History', sub: 'What you did, and when', group: 'project', run: function () { openHistorySheet(p.id); } });
+    items.push({ icon: '🏷️', label: 'Status', sub: 'Active, paused, finished or set aside', group: 'project', run: function () { openStatusSheet(p.id); } });
     // wave K (00 gap 10): every craft can save its project as a template
-    items.push({ icon: '🧵', label: 'Save as template', run: function () { saveProjectAsTemplate(p); } });
+    items.push({ icon: '🧵', label: 'Save as template', sub: 'Start the next one set up like this', group: 'project', run: function () { saveProjectAsTemplate(p); } });
     fileMenuItems(p).forEach(function (it) { items.push(it); });
+    items.push(helpMenuItem(p));
     items.push({
-      icon: '❓',
+      icon: '🧭',
       label: 'Show me around',
+      sub: 'A short tour of this screen',
+      group: 'help',
       run: function () {
         // A craft that registered its own tour (same id as the craft) gets it;
         // otherwise fall back to the crochet counter tour.
@@ -10603,7 +13482,32 @@
     try { extra = def.menuItems(p, ctx) || []; } catch (e) { extra = []; }
     if (!Array.isArray(extra)) return [];
     return extra.filter(function (it) { return it && typeof it.run === 'function' && it.label; })
-      .map(function (it) { return { icon: it.icon || '•', label: it.label, run: it.run }; });
+      .map(menuEntryOf);
+  }
+
+  var MENU_GROUP_IDS = { work: 1, pattern: 1, tools: 1, project: 1, share: 1, help: 1 };
+
+  /** A craft's menu item, checked: icon, label, run, and (wave L) group / sub / id. */
+  function menuEntryOf(it) {
+    var out = { icon: it.icon || '•', label: it.label, run: it.run };
+    out.group = MENU_GROUP_IDS[it.group] ? it.group : 'tools';
+    if (typeof it.sub === 'string' && it.sub) out.sub = it.sub;
+    if (typeof it.id === 'string' && it.id) out.id = it.id;
+    if (it.danger) out.danger = true;
+    return out;
+  }
+
+  /** "Questions about knitting": Help, opened on this project's craft. */
+  function helpMenuItem(p) {
+    var info = craftInfo(p && p.craft);
+    return {
+      icon: '❓',
+      label: 'Questions about ' + info.name.toLowerCase(),
+      sub: 'Answers and tours for ' + info.name.toLowerCase(),
+      group: 'help',
+      id: 'help',
+      run: function () { openHelpSheet(info.id); }
+    };
   }
 
   /** Wave H: the counter tour, or the counter craft's own when it registered one. */
@@ -10622,22 +13526,37 @@
     var p = Store.project(projectId);
     if (!p) return;
     var items = isCraftProject(p) ? craftMenuItems(p) : [
-      { icon: '🧩', label: 'Parts', run: function () { openPartsSheet(p.id); } },
-      { icon: '📋', label: 'Import pattern', run: function () { openImportSheet(p.id, ''); } },
-      { icon: '✅', label: 'Checklist', run: function () { openChecklistSheet(p.id); } },
-      { icon: '📝', label: 'Notes', run: function () { openNotesSheet(p.id); } },
-      { icon: '🎨', label: 'Yarn colours', run: function () { openYarnSheet(p.id); } },
-      { icon: '🕘', label: 'History', run: function () { openHistorySheet(p.id); } },
-      { icon: '🏷️', label: 'Status', run: function () { openStatusSheet(p.id); } },
+      { icon: '🧩', label: 'Parts', sub: 'Pieces, make-counts and targets', group: 'work', run: function () { openPartsSheet(p.id); } },
+      // wave L (counter-ux): "I'm actually on row 37" — also a tap on the big number
+      {
+        icon: '🔢', label: 'Go to a ' + partRowWord(p, Store.activePart(p)).toLowerCase(),
+        sub: 'Set where you are (or tap the big number)', group: 'work', id: 'goto-row',
+        run: function () { var q = Store.activePart(Store.project(p.id)); if (q) openGoToRowSheet(Store.project(p.id), q); }
+      },
+      { icon: '📋', label: importLabelFor(p.craft), sub: craftCopy(p.craft, 'importSub') || 'Read a PDF or pasted text into parts', id: 'import', group: 'work', run: function () { openImportSheet(p.id, ''); } },
+      // wave L round 6: full screen lives under Working in every craft (Stitch mode, Sewing mode, Work in 3D)
+      diagramAvailable() && Store.settings().liveDiagram !== false && window.WorkMode
+        ? { icon: '⤢', label: 'Work in 3D', sub: 'Full screen, big buttons, keeps your place', group: 'work', id: 'workmode', run: function () { openWorkMode(); } }
+        : null,
+      { icon: '🎨', label: 'Yarn colours', sub: 'The colours the pattern uses', group: 'pattern', run: function () { openYarnSheet(p.id); } },
+      // wave L round 6: the same order as every craft (Checklist, then Name and emoji)
+      { icon: '✅', label: 'Checklist', sub: 'The jobs around the stitching', group: 'project', run: function () { openChecklistSheet(p.id); } },
+      { icon: '✏️', label: 'Name and emoji', sub: 'Rename this project or change its emoji', group: 'project', id: 'rename', run: function () { openProjectEditor(p.id); } },
+      { icon: '📝', label: 'Notes', sub: 'Anything you want to remember', group: 'project', run: function () { openNotesSheet(p.id); } },
+      { icon: '🕘', label: 'History', sub: 'What you did, and when', group: 'project', run: function () { openHistorySheet(p.id); } },
+      { icon: '🏷️', label: 'Status', sub: 'Active, paused, finished or frogged', group: 'project', run: function () { openStatusSheet(p.id); } },
       {
         icon: '🧵',
         label: 'Save as template',
+        sub: 'Start the next one set up like this',
+        group: 'project',
         run: function () { saveProjectAsTemplate(p); }
       },
-      { icon: '❓', label: 'Show me around', run: function () { startTour(counterTourId(p)); } }
+      helpMenuItem(p),
+      { icon: '🧭', label: 'Show me around', sub: 'A short tour of this screen', group: 'help', run: function () { startTour(counterTourId(p)); } }
     ];
     if (!isCraftProject(p)) {
-      var at = items.length - 1;
+      var at = items.length - 2;
       // Wave H: a counter craft's own entries (knitting's Glossary) sit
       // above the file items, below Save as template.
       counterMenuExtras(p).forEach(function (it) { items.splice(at++, 0, it); });
@@ -10646,6 +13565,7 @@
         var unitNow = knitTapUnit(p);
         items.splice(at++, 0, {
           icon: '🔢',
+          group: 'tools',
           label: unitNow === 'repeat' ? 'Long rows: a tap counts a repeat (switch to stitches)'
             : 'Long rows: a tap counts a stitch (switch to repeats)',
           run: function () {
@@ -10659,23 +13579,14 @@
       }
       fileMenuItems(p).forEach(function (it) { items.splice(at++, 0, it); });
     }
-    openSheet({
+    // wave L (BUILD.md point 7): one heading per group, the same groups in every craft
+    var info = craftInfo(p.craft);
+    menuSheet({
       subject: projectId,
       title: p.name,
-      build: function (body, api) {
-        var list = el('div', 'list');
-        items.forEach(function (it) {
-          var b = button('menu-item');
-          b.appendChild(el('span', 'menu-icon', it.icon));
-          b.appendChild(el('span', null, it.label));
-          on(b, 'click', function () {
-            api.close();
-            it.run();
-          });
-          list.appendChild(b);
-        });
-        body.appendChild(list);
-      }
+      cls: 'sheet-project-menu',
+      items: items,
+      toolsHeading: info.name + ' tools'
     });
   }
 
@@ -10773,19 +13684,26 @@
   function exportBackup(viaShare) {
     if (backupBusy) return Promise.resolve(false);
     backupBusy = true;
+    var makingNote = toast('Making the backup file…', { ms: 15000 });   // wave L round 6: a tap always answers
     return buildBackupFile(null).then(function (f) {
       if (!f) return 'failed';
       if (viaShare === true) return deliverFile(f, 'Thready or Not backup').then(function (how) { return { how: how, f: f }; });
       return { how: downloadBlob(f.blob, f.filename) ? 'downloaded' : 'failed', f: f };
     }).then(function (r) {
+      if (makingNote) makingNote();
       backupBusy = false;
       if (!r || r === 'failed' || r.how === 'failed') {
         toast('Could not create the backup file');
         return false;
       }
-      if (r.how === 'cancelled') return false;
-      var what = r.how === 'shared' ? 'Backup shared' : 'Backup downloaded';
-      toast(r.f.images ? what + ' · ' + plural(r.f.images, 'page image') : what);
+      if (r.how === 'cancelled') { toast('No backup made. Nothing was changed.'); return false; }
+      // wave L round 5 (sewist): say what was saved and where it went, in a friend's words
+      var nProj = 0;
+      try { nProj = Store.projects().length; } catch (eN) { nProj = 0; }
+      var what = (r.how === 'shared' ? 'Backup sent: ' : 'Your browser saved the backup (usually in Downloads): ') + '“' + r.f.filename + '”, ' +
+        plural(nProj, 'project') + (r.f.images ? ' and ' + plural(r.f.images, 'page picture') : '') + '. Keep it somewhere safe.';
+      toast(what, { ms: 9000, actionText: 'More', onAction: function () { openSettingsSheet('backup'); } });
+      announce(what);
       return true;
     }, function () {
       backupBusy = false;
@@ -10798,18 +13716,28 @@
   function exportProject(projectId) {
     var p = Store.project(projectId);
     if (!p) return Promise.resolve(false);
+    // wave L round 6 (stitcher): a tap always answers: now, and again when it is done
+    var dismissMaking = toast('Making “' + p.name + '” into one file…', { ms: 15000 });
     return buildBackupFile(projectId).then(function (f) {
+      if (dismissMaking) dismissMaking();
       if (!f) {
-        toast('Could not create the project file');
+        toast('Could not make the project file. Nothing was changed; try Back up everything instead.', { ms: 6000 });
         return false;
       }
       return deliverFile(f, p.name).then(function (how) {
-        if (how === 'failed') toast('Could not create the project file');
-        else if (how === 'shared' || how === 'downloaded') {
-          toast('“' + p.name + '” saved as ' + f.filename + (f.images ? ' · ' + plural(f.images, 'page image') : ''), { ms: 4200 });
+        var pics = f.images ? ', with ' + plural(f.images, 'page picture') : '';
+        if (how === 'failed') toast('Could not save the project file. Nothing was changed.', { ms: 6000 });
+        else if (how === 'cancelled') toast('Not sent. “' + p.name + '” is still here as it was.');
+        else if (how === 'shared') toast('Sent “' + f.filename + '”' + pics + '. Open it on the other phone with ⋯ → Open a project file.', { ms: 8000 });
+        else if (how === 'downloaded') {
+          toast('Your browser saved “' + f.filename + '”' + pics + ' (usually in Downloads). Open it on another phone with ⋯ → Open a project file.', { ms: 8000 });
         }
         return how === 'shared' || how === 'downloaded';
       });
+    }, function () {
+      if (dismissMaking) dismissMaking();
+      toast('Could not make the project file. Nothing was changed.', { ms: 6000 });
+      return false;
     });
   }
 
@@ -10817,10 +13745,10 @@
   function fileMenuItems(p) {
     return [
       // wave K: a picture card of the project, for every craft (shell-ui.md §3)
-      { icon: '🖼️', label: 'Share a picture', run: function () { openShareCard(p.id); } },
-      { icon: '📦', label: 'Send this project', run: function () { exportProject(p.id); } },
-      { icon: '📂', label: 'Open a project file', run: function () { importBackup(); } },
-      { icon: '📤', label: 'Back up everything', run: function () { exportBackup(); } }
+      { icon: '🖼️', label: 'Share a picture', sub: 'A picture card of this project', group: 'share', run: function () { openShareCard(p.id); } },
+      { icon: '📦', label: 'Send this project', sub: 'One file, to another phone or a friend', group: 'share', run: function () { exportProject(p.id); } },
+      { icon: '📂', label: 'Open a project file', sub: 'A .thready file someone sent you', group: 'share', run: function () { importBackup(); } },
+      { icon: '📤', label: 'Back up everything', sub: 'Saves one file with every project (to Downloads, or where you choose)', group: 'share', run: function () { exportBackup(); } }
     ];
   }
 
@@ -10910,8 +13838,13 @@
     if (label) meta.push(label);
     // The craft's own name ("Cross-stitch"), not its id ("crossstitch").
     if (row.craft) meta.push(craftInfo(row.craft).name);
-    meta.push('in the file: ' + fmtBackupDate(row.updatedAt));
-    meta.push('on this phone: ' + (row.localUpdatedAt ? fmtBackupDate(row.localUpdatedAt) : 'not here yet'));
+    if (row.words) {
+      // wave L round 3 (data §2): "The file's copy is newer (changed 12 Nov)"
+      meta.push(row.words);
+    } else {
+      meta.push('in the file: ' + fmtBackupDate(row.updatedAt));
+      meta.push('on this phone: ' + (row.localUpdatedAt ? fmtBackupDate(row.localUpdatedAt) : 'not here yet'));
+    }
     if (row.pages) meta.push(plural(row.pages, 'page image'));
     main.appendChild(el('div', 'imp-row-meta', meta.join(' · ')));
     item.appendChild(main);
@@ -10945,6 +13878,16 @@
       title: read.scope === 'project' && preview.projects.length === 1 ? 'Import this project?' : 'Import this backup?',
       cls: 'sheet-import-preview',
       build: function (body) {
+        // wave L round 3 (data §2): what the file's own check found, before anything else
+        var integ = read && read.integrity;
+        if (integ) {
+          (integ.problems || []).forEach(function (pr) {
+            var w = el('p', 'imp-integrity warn', '⚠️ ' + pr);
+            w.setAttribute('data-integrity', 'problem');
+            body.appendChild(w);
+          });
+          if (integ.note) body.appendChild(el('p', 'muted imp-integrity', integ.note));
+        }
         countsLine(preview).split('\n').forEach(function (line) {
           body.appendChild(el('p', 'imp-counts', line));
         });
@@ -10983,7 +13926,8 @@
           var stext = el('span', 'restore-settings-text');
           var nChanges = typeof sp.count === 'number' ? sp.count : (Array.isArray(sp.changes) ? sp.changes.length : 0);
           stext.appendChild(el('span', 'imp-name', 'Settings'));
-          var labels = Array.isArray(sp.changes) ? sp.changes.slice(0, 4).map(function (c) { return c.label || c.key; }) : [];
+          // wave L round 4 (crocheter #27): never an app-internal word ("Settings for shell")
+          var labels = Array.isArray(sp.changes) ? sp.changes.slice(0, 4).map(function (c) { return settingChangeWords(c); }) : [];
           stext.appendChild(el('span', 'muted', ' — ' + (nChanges
             ? plural(nChanges, 'change') + (labels.length ? ': ' + labels.join(', ') + (nChanges > labels.length ? '…' : '') : '')
             : 'the same as this phone') + '. Theme, feedback, each craft’s settings and your profile.'));
@@ -11599,6 +14543,16 @@
     });
     card.appendChild(sw);
     card.appendChild(el('div', 'theme-name', (t.emoji ? t.emoji + ' ' : '') + (t.name || t.id)));
+    // wave L round 4 (crocheter #29): say which are light and which dark, not only by colour
+    var bg0 = Array.isArray(t.swatches) && t.swatches[0] ? String(t.swatches[0]) : '';
+    var mm = /^#?([0-9a-f]{6})$/i.exec(bg0);
+    if (mm) {
+      var v = parseInt(mm[1], 16);
+      var lum = (0.299 * (v >> 16 & 255) + 0.587 * (v >> 8 & 255) + 0.114 * (v & 255)) / 255;
+      var tag = el('span', 'theme-tone', lum > 0.5 ? 'light' : 'dark');
+      tag.setAttribute('data-tone', lum > 0.5 ? 'light' : 'dark');
+      card.appendChild(tag);
+    }
     if (t.tagline) card.appendChild(el('div', 'theme-tagline', t.tagline));
     on(card, 'click', function () {
       onPick(t.id);
@@ -11610,14 +14564,20 @@
    * 20b. Guided help (tours + FAQ)
    * ================================================================== */
 
+  /* wave L: while a craft registers, the FAQ entries it adds are its own */
+  var faqCraft = null;
+
   var FAQ = [
+    /* ---- crochet ---- */
     {
+      craft: 'crochet',
       q: 'How do I get a pattern into the app?',
-      a: 'Open a project, tap ⋯ and choose Import pattern. Paste the instructions straight out of your ' +
+      a: 'Open a project, tap ⋯ and choose Add your pattern. Paste the instructions straight out of your ' +
         'PDF — headings like BODY or “Wings (make 2)” turn into parts, and Create parts sets them all up. ' +
         'If the pattern is one piece, use “Put it all in …” instead and it goes into the part you are on.'
     },
     {
+      craft: 'crochet',
       q: 'Can I import a PDF when creating a project?',
       a: 'Yes — drop it straight into the New project sheet, under the template picker. The parts it ' +
         'finds are listed there to tick and rename, “From this PDF” appears as a template card, and ' +
@@ -11625,34 +14585,102 @@
         'already in place.'
     },
     {
+      craft: 'crochet',
       q: 'What does the ≈ in front of a stitch count mean?',
       a: 'It means nobody wrote that number down. Your pattern line had no count in brackets, so we worked ' +
         'it out from the instruction itself (6 sc in a magic ring, then inc ×6, and so on). A plain number ' +
         'with no ≈ was read straight off the page and is the one to trust.'
     },
     {
+      craft: 'crochet',
       q: 'How do repeats work?',
       a: 'Open the part editor (tap the tab you are already on), turn on Enable repeat and set From, To and ' +
         'Times. The counter then shows “Repeat 2 of 6 · round 3 of 4”, and the pattern line follows the ' +
         'repeated rows instead of running off the end of your pattern.'
     },
     {
+      craft: 'crochet',
       q: 'Can it buzz at a particular stitch?',
       a: 'Yes — the 🔔 Alerts button at the bottom of a project. Type the stitch numbers you care about ' +
         '(say 40, 80) and it flashes and buzzes there on every row. Good for increases you keep missing.'
     },
     {
+      craft: 'crochet',
       q: 'What does group size 0 do?',
-      a: 'It turns grouping off completely. Normally the readout counts you through groups of ten — ' +
-        '“Group 2 of 3 · stitch 4 of 10” — with a little buzz at each boundary. Set the group size to 0 in ' +
-        'the project editor and you just get the plain stitch number, no groups and no boundary buzz.'
+      a: 'It turns grouping off completely. On a row the pattern repeats, the readout follows the repeats ' +
+        '(“Repeat 3 of 6 · stitch 2 of 4”); on other rows it counts you through groups of the size you set, ' +
+        'with a little buzz at each boundary. Set the group size to 0 in the project editor and you get the ' +
+        'plain stitch number, no groups and no boundary buzz.'
     },
     {
+      craft: 'crochet',
+      q: 'I finished a part. How do I get to the next one?',
+      a: 'When a part is done it says so (“Body complete ✓ · next: Wings”) with a Go button that opens the ' +
+        'next unfinished part. You can also tap any part’s tab, or use ⋯ → Go to a round to jump within one.'
+    },
+    {
+      craft: 'crochet',
+      q: 'I hold my hook in my left hand. Can the big buttons move?',
+      a: 'Yes. In Work in 3D (the full-screen counter) open Options and choose ✋ Buttons on the left, or set it in ' +
+        'Settings → While you work. It is remembered on this phone.'
+    },
+    {
+      craft: 'crochet',
+      q: 'I tapped one too many. How do I take it back?',
+      a: 'Tap −1 under the stitch button for one stitch, or ↶ Undo at the bottom for the last thing you did ' +
+        '(a row, a reset, a jump). Undo goes back many steps, one at a time.'
+    },
+    {
+      craft: 'crochet',
+      q: 'What is the little 3D piece in the stitch button?',
+      a: 'Your piece as the pattern builds it, round by round, turning so the stitch you just made faces you. ' +
+        'Tap 3D view to look at it full size. Swipe on the button to spin it; a swipe never counts a stitch. ' +
+        'Turn it off in Settings → While you work if you prefer a plain button.'
+    },
+    {
+      craft: 'crochet',
+      q: 'My pattern comes in several sizes. Which numbers will I see?',
+      a: 'When a PDF lists sizes, the import asks for yours once (“Your size”). Every part then follows it, and ' +
+        'the chosen number is highlighted wherever the pattern lists all the sizes.'
+    },
+    /* ---- the app ---- */
+    {
       q: 'Where are my projects saved, and how do I back them up?',
-      a: 'Everything lives on this device, in this browser — nothing is uploaded anywhere. Back up now ' +
-        '(above) saves one .thready file with every project and its page images, to keep or move to another ' +
-        'phone; Import backup reads it back and shows you what will change first. To move a single project, ' +
-        'use Send this project in its ⋯ menu.'
+      a: 'Everything lives on this device, in this browser — nothing is uploaded anywhere. Settings → Backup ' +
+        'and restore → Back up now saves one .thready file with every project and its page pictures, to keep ' +
+        'or move to another phone; Restore reads it back and shows you what will change first. To move a ' +
+        'single project, use Send this project in its ⋯ menu.'
+    },
+    {
+      q: 'Can I put it on my home screen like an app?',
+      a: 'Yes. On an iPhone, open it in Safari, tap the Share button (the square with an arrow) and choose ' +
+        '“Add to Home Screen”. On Android, open it in Chrome, tap ⋮ and choose “Install app” or “Add to Home ' +
+        'screen”. It then opens full screen and works offline.'
+    },
+    {
+      q: 'Does it work without internet?',
+      a: 'Yes, once it has opened once. Counting, your projects and reading PDFs all happen on the phone. ' +
+        'Only the optional text reader for scanned pages is a one-time download.'
+    },
+    {
+      q: 'How do I get the newest version?',
+      a: 'When a new version is ready, a small note says so at the bottom of the home screen. Tap Update now ' +
+        'when you are between rows; it never reloads by itself, and your projects are not touched.'
+    },
+    {
+      q: 'The writing is too small. Can I make it bigger?',
+      a: 'Settings → Text size: Large or Larger makes lists, sheets, the pattern line and help bigger. ' +
+        'The app also follows your phone’s own text size.'
+    },
+    {
+      q: 'I just want to see what it does. Do I need a pattern?',
+      a: 'No. On the home screen (or in Help) tap Try a sample: you get a small ready-made project for that ' +
+        'craft to play with. Delete it whenever you like.'
+    },
+    {
+      q: 'What happens if I clear my browser data?',
+      a: 'Your projects go with it, because they live in the browser’s storage. Take a backup first ' +
+        '(Settings → Backup and restore), then restore it afterwards.'
     }
   ];
 
@@ -11761,56 +14789,6 @@
       .catch(noop);
   }
 
-  function helpSection() {
-    var wrap = el('div', 'field');
-    wrap.setAttribute('data-tour', 'settings-help');
-    wrap.appendChild(el('div', 'field-label', 'Help & tours'));
-
-    if (!tourAvailable()) {
-      wrap.appendChild(el('p', 'muted', 'Guided tours are unavailable right now.'));
-    } else {
-      var listWrap = el('div', 'help-list');
-      window.Tour.list().forEach(function (t) {
-        var row = el('div', 'help-item');
-        var main = el('div', 'help-main');
-        main.appendChild(el('div', 'help-name', t.title));
-        main.appendChild(el('div', 'help-blurb', t.blurb));
-        row.appendChild(main);
-        if (t.seen) {
-          var tick = el('span', 'help-seen', '✓');
-          tick.setAttribute('aria-label', 'Already seen');
-          row.appendChild(tick);
-        }
-        var go = button('btn', t.seen ? 'Replay' : 'Start');
-        go.setAttribute('aria-label', (t.seen ? 'Replay' : 'Start') + ' the tour: ' + t.title);
-        on(go, 'click', function () {
-          closeAllSheets();
-          startTour(t.id);
-        });
-        row.appendChild(go);
-        listWrap.appendChild(row);
-      });
-      wrap.appendChild(listWrap);
-      wrap.appendChild(
-        el('div', 'field-hint', 'A tour dims the screen and points at things — you can still tap them.')
-      );
-    }
-
-    wrap.appendChild(el('div', 'field-label faq-label', 'Common questions'));
-    var faqWrap = el('div', 'faq-list');
-    FAQ.forEach(function (item) {
-      var d = document.createElement('details');
-      d.className = 'faq';
-      var s = document.createElement('summary');
-      s.textContent = item.q;
-      d.appendChild(s);
-      d.appendChild(el('p', null, item.a));
-      faqWrap.appendChild(d);
-    });
-    wrap.appendChild(faqWrap);
-    return wrap;
-  }
-
   /**
    * Wave K (00 gap 18; shell-data.md §3): Settings → Your profile — the
    * maker's preferred unit, body measurements (every craft reads them:
@@ -11885,201 +14863,733 @@
     return wrap;
   }
 
-  function openSettingsSheet() {
-    openSheet({
-      title: 'Settings',
-      build: function (body) {
-        /* ---- Themes ---- */
-        var themes = themeList();
-        var themeWrap = el('div', 'field');
-        themeWrap.appendChild(el('div', 'field-label', 'Theme'));
-        if (!themes.length) {
-          themeWrap.appendChild(el('p', 'muted', 'Themes are unavailable right now.'));
-        } else {
-          var groups = [
-            { id: 'stardew', label: 'Stardew' },
-            { id: 'dragon', label: 'Dragon' }
-          ];
-          var seen = {};
-          function pick(id) {
-            applyTheme(id);
-            // refresh selection highlight
-            Array.prototype.forEach.call(themeWrap.querySelectorAll('.theme-card'), function (c) {
-              var on2 = c.getAttribute('data-theme-id') === id;
-              c.classList.toggle('on', on2);
-              c.setAttribute('aria-pressed', on2 ? 'true' : 'false');
-            });
-            fb('tap');
-          }
-          groups.forEach(function (g) {
-            var inGroup = themes.filter(function (t) { return t.group === g.id; });
-            if (!inGroup.length) return;
-            themeWrap.appendChild(el('div', 'group-title', g.label));
-            var grid = el('div', 'theme-grid');
-            inGroup.forEach(function (t) {
-              seen[t.id] = true;
-              var c = themeCard(t, Store.settings().theme, pick);
-              c.setAttribute('data-theme-id', t.id);
-              grid.appendChild(c);
-            });
-            themeWrap.appendChild(grid);
-          });
-          var rest = themes.filter(function (t) { return !seen[t.id]; });
-          if (rest.length) {
-            themeWrap.appendChild(el('div', 'group-title', 'More'));
-            var grid2 = el('div', 'theme-grid');
-            rest.forEach(function (t) {
-              var c2 = themeCard(t, Store.settings().theme, pick);
-              c2.setAttribute('data-theme-id', t.id);
-              grid2.appendChild(c2);
-            });
-            themeWrap.appendChild(grid2);
-          }
-        }
-        body.appendChild(themeWrap);
+  /* ---- wave L: the shell's own preferences ----
+   * Kept in the per-craft settings bag under the id 'shell' (backed up with
+   * everything else, no change to the Store's schema). Device-only things
+   * (the install hint, the update note) live in localStorage instead: they
+   * belong to this phone, not to the maker. */
 
-        /* ---- Toggles ---- */
-        var s = Store.settings();
-        var toggles = el('div', 'field');
-        toggles.appendChild(el('div', 'field-label', 'Feedback'));
-        toggles.appendChild(
-          switchRow('Haptics', 'Vibrate on taps and milestones.', s.haptics, function (v) {
-            Store.setSetting('haptics', v);
-            if (v) fb('tap');
-          })
-        );
-        toggles.appendChild(
-          switchRow('Sounds', 'Little synthesised clicks and chimes.', s.sounds, function (v) {
-            Store.setSetting('sounds', v);
-            if (v) fb('tap');
-          })
-        );
-        toggles.appendChild(
-          switchRow('Auto-advance rows', 'Complete the row when the pattern stitch count is reached.', s.autoAdvance, function (v) {
-            Store.setSetting('autoAdvance', v);
-          })
-        );
-        if (diagramAvailable()) {
-          toggles.appendChild(
-            switchRow('Live diagram', 'Your piece, in 3D, inside the stitch button.', s.liveDiagram !== false, function (v) {
-              Store.setSetting('liveDiagram', v);
-              if (v) mountLiveDiagram();
-              else destroyLiveDiagram();
-            })
-          );
-          // Wave F: the owner's request, on by default (see diagramFollowOn).
-          toggles.appendChild(
-            switchRow('3D follows your stitches', 'Each tap turns the piece so the stitch you just made faces you.',
-              diagramFollowOn(), function (v) {
-                setDiagramFollow(v);
-              })
-          );
-        }
-        if (wakeSupported) {
-          toggles.appendChild(
-            switchRow('Keep screen awake', 'While a project is open.', s.keepAwake, function (v) {
-              Store.setSetting('keepAwake', v);
-              syncWakeLock();
-              render();
-            })
-          );
-        }
-        body.appendChild(toggles);
+  function shellPrefs() {
+    try { return Store.craftSettings('shell') || {}; } catch (e) { return {}; }
+  }
 
-        /* ---- Templates ---- */
-        var tplField = el('div', 'field');
-        tplField.setAttribute('data-tour', 'settings-templates');
-        tplField.appendChild(el('div', 'field-label', 'Templates'));
-        var tplList = el('div', 'list');
-        renderTemplateList(tplList);
-        tplField.appendChild(tplList);
-        var newTpl = button('btn block', '＋ New template');
-        newTpl.setAttribute('data-tour', 'settings-new-template');
-        on(newTpl, 'click', function () {
-          newTemplateFlow(function () {
-            renderTemplateList(tplList);
-          });
-        });
-        tplField.appendChild(newTpl);
-        tplField.appendChild(el('div', 'field-hint', 'Templates set up the parts and checklist of a new project.'));
-        body.appendChild(tplField);
+  function setShellPref(k, v) {
+    try { Store.setCraftSetting('shell', k, v); } catch (e) { /* not saved: the default stays */ }
+  }
 
-        /* ---- Backup ---- */
-        var backup = el('div', 'field');
-        backup.appendChild(el('div', 'field-label', 'Backup'));
-        var lastLine = el('p', 'muted backup-last', lastBackupText());
-        lastLine.setAttribute('aria-live', 'polite');
-        backup.appendChild(lastLine);
-        var refreshLast = function () { lastLine.textContent = lastBackupText(); };
-        var exp = button('btn block', '📥 Back up now');
-        on(exp, 'click', function () { exportBackup().then(refreshLast); });
-        backup.appendChild(exp);
-        if (canShareBackup()) {
-          var shareBtn = button('btn block', '📤 Share backup');
-          on(shareBtn, 'click', function () { shareBackup().then(refreshLast); });
-          backup.appendChild(shareBtn);
-        }
-        var imp = button('btn block', '📂 Import backup');
-        on(imp, 'click', importBackup);
-        backup.appendChild(imp);
-        backup.appendChild(el('div', 'field-hint',
-          'A backup is one .thready file with every project, template and page image in it. ' +
-          'Import reads a .thready file or an older .json backup, and lets you choose what comes back.'));
-        body.appendChild(backup);
+  var DEVICE_KEY = 'thready.shell.device';
 
-        /* ---- Your profile (wave K) ---- */
-        var prof = profileSection();
-        if (prof) body.appendChild(prof);
+  function devicePref(k) {
+    try {
+      var o = JSON.parse(window.localStorage.getItem(DEVICE_KEY) || '{}');
+      return o && typeof o === 'object' ? o[k] : undefined;
+    } catch (e) { return undefined; }
+  }
 
-        /* ---- Read scanned pages (wave K, opt-in OCR) ---- */
-        if (window.Ocr) body.appendChild(ocrSettingsSection());
+  function setDevicePref(k, v) {
+    try {
+      var o = JSON.parse(window.localStorage.getItem(DEVICE_KEY) || '{}');
+      if (!o || typeof o !== 'object') o = {};
+      o[k] = v;
+      window.localStorage.setItem(DEVICE_KEY, JSON.stringify(o));
+    } catch (e) { /* private mode: asked again next time, which is harmless */ }
+  }
 
-        /* ---- Help & tours ---- */
-        body.appendChild(helpSection());
+  /* ---- Text size (BUILD.md point 8) ---- */
 
-        /* ---- Crafts ---- */
-        if (multiCraft()) {
-          var craftField = el('div', 'field');
-          craftField.appendChild(el('div', 'field-label', 'Crafts'));
-          var craftRows = el('div', 'help-list');
-          craftList().forEach(function (c) {
-            var row = el('div', 'help-item');
-            var cmain = el('div', 'help-main');
-            cmain.appendChild(el('div', 'help-name', c.emoji + ' ' + c.name));
-            if (c.tagline) cmain.appendChild(el('div', 'help-blurb', c.tagline));
-            row.appendChild(cmain);
-            craftRows.appendChild(row);
-          });
-          craftField.appendChild(craftRows);
-          craftField.appendChild(
-            el('div', 'field-hint', 'Pick the craft when you start a project — it cannot be changed later.')
-          );
-          body.appendChild(craftField);
-          // Wave H: a craft's own settings (`registerCraft({ settingsFields(body, ctx) })`),
-          // one section each, under the craft's name.
-          craftOrder.forEach(function (cid) {
-            var cdef = craftDefs[cid];
-            if (!cdef || typeof cdef.settingsFields !== 'function') return;
-            var sec = el('div', 'field craft-settings');
-            sec.setAttribute('data-craft-settings', cid);
-            var cinfo = craftInfo(cid);
-            sec.appendChild(el('div', 'field-label', cinfo.emoji + ' ' + cinfo.name));
-            try {
-              cdef.settingsFields(sec, ctx);
-            } catch (e) {
-              return;   // a broken module never breaks Settings
-            }
-            body.appendChild(sec);
-          });
-        }
+  var TEXT_SIZES = [
+    { id: 'md', label: 'Standard', scale: 1 },
+    { id: 'lg', label: 'Large', scale: 1.15 },
+    { id: 'xl', label: 'Larger', scale: 1.3 }
+  ];
 
-        /* ---- About ---- */
-        var about = el('div', 'field');
-        about.appendChild(el('div', 'field-label', 'About'));
-        about.appendChild(el('p', 'muted', 'Thready or Not v' + APP_VERSION + ' · everything stays on this device.'));
-        body.appendChild(about);
+  function textSizeNow() {
+    var v = shellPrefs().textSize;
+    return v === 'lg' || v === 'xl' ? v : 'md';
+  }
+
+  function applyTextSize(id) {
+    var t = TEXT_SIZES.filter(function (x) { return x.id === id; })[0] || TEXT_SIZES[0];
+    var root = document.documentElement;
+    if (t.id === 'md') root.removeAttribute('data-text');
+    else root.setAttribute('data-text', t.id);
+    root.style.setProperty('--text-scale', String(t.scale));
+  }
+
+  /* ---- The settings index (BUILD.md point 7: grouped, one line each) ---- */
+
+  /** The sheet of one settings section, stacked over the index. */
+  function openSettingsSection(id) {
+    var s = SETTINGS_SECTIONS[id];
+    if (!s) return null;
+    return openSheet({
+      title: s.title,
+      cls: 'sheet-settings-section',
+      build: function (body, api) {
+        body.setAttribute('data-settings-section', id);
+        s.build(body, api);
       }
     });
+  }
+
+  function currentThemeName() {
+    var id = Store.settings().theme;
+    var t = themeList().filter(function (x) { return x.id === id; })[0];
+    return t ? (t.emoji ? t.emoji + ' ' : '') + (t.name || t.id) : id;
+  }
+
+  function themeSection(body) {
+    var themes = themeList();
+    if (!themes.length) {
+      body.appendChild(el('p', 'muted', 'Themes are unavailable right now.'));
+      return;
+    }
+    // A live preview: the real buttons, chip and counter number in the theme you tap.
+    var prev = el('div', 'theme-preview');
+    prev.setAttribute('aria-hidden', 'true');
+    var pTop = el('div', 'theme-preview-top', 'Thready or Not');
+    var pBody = el('div', 'theme-preview-body');
+    var pNum = el('div', 'theme-preview-num', '24');
+    var pCap = el('div', 'theme-preview-cap', 'ROUND 6 · 18 / 36 sts');
+    var pRow = el('div', 'theme-preview-row');
+    pRow.appendChild(el('span', 'btn primary small', '+ Row'));
+    pRow.appendChild(el('span', 'btn small', 'Undo'));
+    pRow.appendChild(el('span', 'chip', '✓ 12 of 12'));
+    pBody.appendChild(pCap);
+    pBody.appendChild(pNum);
+    pBody.appendChild(pRow);
+    prev.appendChild(pTop);
+    prev.appendChild(pBody);
+    body.appendChild(prev);
+    var nowLine = el('p', 'muted theme-now', 'Now: ' + currentThemeName());
+    nowLine.setAttribute('aria-live', 'polite');
+    body.appendChild(nowLine);
+
+    var groups = [
+      { id: 'stardew', label: 'Cosy farm' },
+      { id: 'dragon', label: 'Dragon' }
+    ];
+    var seen = {};
+    function pick(id) {
+      applyTheme(id);
+      Array.prototype.forEach.call(body.querySelectorAll('.theme-card'), function (c) {
+        var on2 = c.getAttribute('data-theme-id') === id;
+        c.classList.toggle('on', on2);
+        c.setAttribute('aria-pressed', on2 ? 'true' : 'false');
+      });
+      nowLine.textContent = 'Now: ' + currentThemeName();
+      fb('tap');
+    }
+    function grid(list, label) {
+      if (!list.length) return;
+      body.appendChild(uiHeading(label));
+      var g = el('div', 'theme-grid');
+      list.forEach(function (t) {
+        seen[t.id] = true;
+        var c = themeCard(t, Store.settings().theme, pick);
+        c.setAttribute('data-theme-id', t.id);
+        g.appendChild(c);
+      });
+      body.appendChild(g);
+    }
+    groups.forEach(function (g) {
+      grid(themes.filter(function (t) { return t.group === g.id; }), g.label);
+    });
+    grid(themes.filter(function (t) { return !seen[t.id]; }), 'More');
+    body.appendChild(el('p', 'field-hint', 'The theme changes as you tap, so you can see it before you close this.'));
+  }
+
+  function textSizeControl() {
+    var wrap = el('div', 'field text-size-field');
+    wrap.setAttribute('data-settings', 'text-size');
+    var seg = segmented(TEXT_SIZES.map(function (t) { return { id: t.id, label: t.label }; }), textSizeNow(), function (v) {
+      setShellPref('textSize', v);
+      applyTextSize(v);
+      fb('tap');
+      render();
+    });
+    seg.node.setAttribute('aria-label', 'Text size');
+    seg.node.classList.add('text-size-seg');
+    wrap.appendChild(seg.node);
+    wrap.appendChild(el('div', 'field-hint',
+      'Makes reading text bigger: lists, sheets, the pattern line and help. The counters are already big. ' +
+      'Your phone’s own text size is followed too.'));
+    return wrap;
+  }
+
+  function feedbackSection(body) {
+    var s = Store.settings();
+    body.appendChild(uiHeading('Touch and sound'));
+    body.appendChild(switchRow('Haptics', 'A small buzz on each tap, a longer one at the end of a row or a group.', s.haptics, function (v) {
+      Store.setSetting('haptics', v);
+      if (v) fb('tap');
+    }));
+    body.appendChild(switchRow('Sounds', 'Soft clicks, and a chime at the end of a row or a part.', s.sounds, function (v) {
+      Store.setSetting('sounds', v);
+      if (v) fb('tap');
+    }));
+    if (wakeSupported) {
+      body.appendChild(switchRow('Keep screen awake', 'While a project is open the screen will not dim or lock. Uses a little more battery.', s.keepAwake, function (v) {
+        Store.setSetting('keepAwake', v);
+        syncWakeLock();
+        render();
+      }));
+    }
+    // wave L (counter-ux's ✋ toggle, per device: localStorage['thready.workHand'])
+    var leftNow = false;
+    try { leftNow = window.localStorage.getItem('thready.workHand') === 'left'; } catch (e) { leftNow = false; }
+    body.appendChild(switchRow('Big buttons on the left', 'In full screen (Work in 3D, Stitch mode, Sewing mode), for a left hand. Kept on this phone only.', leftNow, function (v) {
+      try { window.localStorage.setItem('thready.workHand', v ? 'left' : 'right'); } catch (e) { /* private mode */ }
+      if (workModeOn()) render();
+    }));
+    body.appendChild(uiHeading('Crochet and knitting counter'));
+    body.appendChild(switchRow('Auto-advance rows', 'When the stitches reach the pattern’s count, the row finishes by itself.', s.autoAdvance, function (v) {
+      Store.setSetting('autoAdvance', v);
+    }));
+    if (diagramAvailable()) {
+      body.appendChild(switchRow('Live diagram', 'Your piece, in 3D, inside the stitch button.', s.liveDiagram !== false, function (v) {
+        Store.setSetting('liveDiagram', v);
+        if (v) mountLiveDiagram();
+        else destroyLiveDiagram();
+      }));
+      // Wave F: the owner's request, on by default (see diagramFollowOn).
+      body.appendChild(switchRow('3D follows your stitches', 'Each tap turns the piece so the stitch you just made faces you.',
+        diagramFollowOn(), function (v) {
+          setDiagramFollow(v);
+        }));
+      // wave L round 3 (data §7): the 3D quality self-check and the simple view, this phone only
+      var Q = window.Diagram && window.Diagram.quality;
+      if (Q && typeof Q.get === 'function' && typeof Q.set === 'function') {
+        var qNow = null;
+        try { qNow = Q.get(); } catch (eQ) { qNow = null; }
+        var simple = !!(qNow && qNow.tier === 'simple');
+        var TIER_WORDS = { high: 'full detail', mid: 'a little less detail', low: 'light detail, for a slower phone', simple: 'the simple view' };
+        var qSub = simple
+          ? 'On: a flat outline instead of the 3D piece. Kept on this phone only.'
+          : '3D looks slow or jumpy? Use the simple view: a flat outline, no 3D. ' +
+            (qNow && qNow.tier ? 'Now: ' + TIER_WORDS[qNow.tier] + (qNow.source === 'measured' ? ' (this phone was measured)' : '') + '.' : 'This phone has not been measured yet.');
+        var qRow = switchRow('Simple view for 3D', qSub, simple, function (v) {
+          try { Q.set(v ? 'simple' : null); } catch (eS) { /* unchanged */ }
+          // remount any open 3D view at the new quality
+          destroyLiveDiagram();
+          if (Store.settings().liveDiagram !== false) mountLiveDiagram();
+          toast(v ? 'Simple view on, on this phone' : '3D back on. It sets its own detail for this phone.');
+        });
+        qRow.setAttribute('data-settings', 'quality');
+        body.appendChild(qRow);
+      }
+    }
+  }
+
+  function templatesSection(body) {
+    var tplField = el('div', 'field');
+    tplField.setAttribute('data-tour', 'settings-templates');
+    var tplList = el('div', 'list');
+    renderTemplateList(tplList);
+    tplField.appendChild(tplList);
+    var newTpl = button('btn block', '＋ New template');
+    newTpl.setAttribute('data-tour', 'settings-new-template');
+    on(newTpl, 'click', function () {
+      newTemplateFlow(function () {
+        renderTemplateList(tplList);
+      });
+    });
+    tplField.appendChild(newTpl);
+    tplField.appendChild(el('div', 'field-hint', 'A template sets up the parts, checklist and pattern of a new project. ' +
+      'Save one from any project with ⋯ → Save as template.'));
+    body.appendChild(tplField);
+  }
+
+  /** "Last backed up 3 days ago · 2 projects changed since" (data §2), else the old line. */
+  function backupFactsWords() {
+    if (typeof Store.backupFacts === 'function') {
+      try { var f = Store.backupFacts(); if (f && f.words) return f.words; } catch (e) { /* the old line */ }
+    }
+    return lastBackupText();
+  }
+
+  /** wave L: bytes in a friend's words: "0.4 MB", "120 KB", "10 GB". */
+  function sizeWords(bytes) {
+    var b = Number(bytes) || 0;
+    if (b >= 1073741824) return (Math.round(b / 107374182.4) / 10) + ' GB';
+    if (b >= 1048576) return mbText(b);
+    if (b >= 1024) return Math.round(b / 1024) + ' KB';
+    return b ? 'under 1 KB' : 'nothing';
+  }
+
+  function backupSection(body) {
+    var backup = el('div', 'field backup-section');
+    backup.setAttribute('data-settings', 'backup');
+    var lastLine = el('p', 'backup-last', backupFactsWords());
+    lastLine.setAttribute('aria-live', 'polite');
+    backup.appendChild(lastLine);
+    backup.appendChild(el('p', 'muted backup-why',
+      'Your projects live only on this phone, in this browser. A backup file protects you if the phone is lost ' +
+      'or the browser is cleared: one file with every project, template, setting and page picture. Keep it ' +
+      'somewhere safe (Files, Drive, an email to yourself).'));
+    var refreshLast = function () { lastLine.textContent = backupFactsWords(); };
+    var exp = button('btn primary block', '📥 Back up now');
+    exp.setAttribute('data-backup', 'now');
+    on(exp, 'click', function () {
+      exportBackup().then(function (ok) {
+        refreshLast();
+        // data §2: after a backup is a sensible moment to ask the browser to keep our data
+        if (ok && typeof Store.askPersistIfSensible === 'function') {
+          Promise.resolve(Store.askPersistIfSensible()).then(paintPersist, noop);
+        }
+      });
+    });
+    backup.appendChild(exp);
+    if (canShareBackup()) {
+      var shareBtn = button('btn block', '📤 Send the backup somewhere');
+      on(shareBtn, 'click', function () { shareBackup().then(refreshLast); });
+      backup.appendChild(shareBtn);
+    }
+    backup.appendChild(uiHeading('Bring a backup back'));
+    var imp = button('btn block', '📂 Restore from a backup file');
+    on(imp, 'click', importBackup);
+    backup.appendChild(imp);
+    backup.appendChild(el('div', 'field-hint',
+      'Restoring shows you what will change first, project by project: bring back just one project, or all of them. ' +
+      'Nothing is replaced unless you say so, and Undo restore puts everything back. Works with .thready files and ' +
+      'older .json backups.'));
+    body.appendChild(backup);
+
+    /* ---- safety copies (data §1) ---- */
+    if (typeof Store.listSnapshots === 'function') {
+      var safe = el('div', 'field safety-section');
+      safe.setAttribute('data-settings', 'safety');
+      safe.appendChild(uiHeading('Safety copies on this phone', {
+        sub: 'The app keeps the last 10 safety copies on this phone by itself, so you can go back to how things were ' +
+          'earlier today or this week. They live on this phone only: a backup file is what protects you if the phone is lost.'
+      }));
+      var snapList = el('div', 'ui-list');
+      snapList.appendChild(el('p', 'muted', 'Looking…'));
+      safe.appendChild(snapList);
+      body.appendChild(safe);
+      Promise.resolve(Store.listSnapshots()).then(function (rows) {
+        clear(snapList);
+        rows = Array.isArray(rows) ? rows : [];
+        if (!rows.length) {
+          snapList.appendChild(el('p', 'muted', 'None yet. The first one is made a few minutes after you change something.'));
+          return;
+        }
+        rows.slice(0, 10).forEach(function (r) {
+          var shown = r.names && r.names.length ? r.names.slice(0, 3) : [];
+          var sub = plural(r.projects || 0, 'project') + (shown.length ? ' · ' + shown.join(', ') +
+            ((r.projects || 0) > shown.length ? ' and ' + ((r.projects || 0) - shown.length) + ' more' : '') : '');
+          snapList.appendChild(uiRow({ icon: '🕒', label: r.label || r.when || 'Safety copy', sub: sub, trailing: 'Look',
+            focusKey: 'snap-' + r.id, onClick: function () { openSnapshotSheet(r); } }));
+        });
+      }, function () {
+        clear(snapList);
+        snapList.appendChild(el('p', 'muted', 'The safety copies could not be read on this phone right now.'));
+      });
+    }
+
+    /* ---- will the phone keep it? (data §2) ---- */
+    var persistLine = el('p', 'muted persist-line');
+    persistLine.setAttribute('data-settings', 'persist');
+    function paintPersist() {
+      if (typeof Store.persistInfo !== 'function') { persistLine.hidden = true; return; }
+      Promise.resolve(Store.persistInfo()).then(function (pi) {
+        if (!pi || !pi.supported) { persistLine.textContent = 'This browser does not say whether it will keep the app’s data. A backup file is the sure way.'; return; }
+        persistLine.textContent = pi.persisted || pi.granted
+          ? '🔒 This phone has agreed to keep the app’s data, even when space runs low.'
+          : 'This phone may clear the app’s data if space runs very low. Installing the app on your home screen and making a backup both help.';
+      }, function () { persistLine.hidden = true; });
+    }
+    paintPersist();
+    body.appendChild(persistLine);
+
+    /* ---- space (data §3) ---- */
+    if (typeof Store.storageReport === 'function') {
+      var space = el('div', 'field space-section');
+      space.setAttribute('data-settings', 'space');
+      space.appendChild(uiHeading('Space on this phone'));
+      var spaceBody = el('div', 'ui-list');
+      space.appendChild(spaceBody);
+      body.appendChild(space);
+      var paintSpace = function () {
+        clear(spaceBody);
+        Promise.resolve(Store.storageReport()).then(function (rep) {
+          clear(spaceBody);
+          if (!rep) return;
+          var used = rep.usage != null ? sizeWords(rep.usage) : sizeWords(rep.total || 0);
+          var of = rep.quota ? ' of about ' + sizeWords(rep.quota) + ' this browser allows' : '';
+          spaceBody.appendChild(el('p', rep.nearlyFull ? 'space-warn' : 'muted', (rep.nearlyFull ? '⚠️ Nearly full: ' : 'Using ') + used + of + '.'));
+          (rep.projects || []).slice(0, 3).forEach(function (pr) {
+            if (!pr.bytes) return;
+            spaceBody.appendChild(uiRow({ icon: '📁', label: pr.name, trailing: sizeWords(pr.bytes) }));
+          });
+          (rep.free || []).filter(function (f) { return f && f.bytes > 0; }).forEach(function (f) {
+            spaceBody.appendChild(uiRow({ icon: '🧹', label: f.label + ' · ' + sizeWords(f.bytes), sub: f.note || '', focusKey: 'free-' + f.id,
+              onClick: function () {
+                confirmSheet({
+                  title: f.label + '?',
+                  message: (f.note ? f.note + ' ' : '') + 'This frees ' + sizeWords(f.bytes) + '.' + (f.safe ? '' : ' It cannot be undone.'),
+                  confirmText: 'Free ' + sizeWords(f.bytes),
+                  danger: !f.safe
+                }).then(function (ok) {
+                  if (!ok) return;
+                  Promise.resolve(Store.freeSpace(f.id)).then(function (r) {
+                    toast('Freed ' + sizeWords(r && r.freed || 0));
+                    paintSpace();
+                  }, function () { toast('That could not be freed right now. Nothing was removed.'); });
+                });
+              } }));
+          });
+        }, function () { spaceBody.appendChild(el('p', 'muted', 'This browser does not say how much space it has.')); });
+      };
+      paintSpace();
+    }
+  }
+
+  /** wave L round 3: the store's sentence-per-action journal (data §6), the latest few, folded. */
+  function appendJournal(body, p) {
+    if (typeof Store.journal !== 'function') return;
+    var rows = [];
+    try { rows = Store.journal(p.id, { limit: 12 }) || []; } catch (e) { rows = []; }
+    if (!rows.length) return;
+    var d = document.createElement('details');
+    d.className = 'hist-journal';
+    d.setAttribute('data-history', 'journal');
+    var s = document.createElement('summary');
+    s.textContent = 'Latest: ' + rows[0].label;
+    d.appendChild(s);
+    var list = el('div', 'list');
+    rows.forEach(function (r) {
+      var row = el('div', 'hist-item');
+      row.appendChild(el('span', 'hist-what', r.label));
+      row.appendChild(el('span', 'hist-when', r.at ? fmtClock(r.at) : ''));
+      list.appendChild(row);
+    });
+    d.appendChild(list);
+    body.appendChild(d);
+  }
+
+  /** One safety copy: what would change, project by project, then restore one or all. */
+  function openSnapshotSheet(row) {
+    return openSheet({
+      title: '🕒 ' + (row.label || 'Safety copy'),
+      cls: 'sheet-snapshot',
+      build: function (body, api) {
+        body.setAttribute('data-snapshot', row.id);
+        var list = el('div', 'ui-list');
+        list.appendChild(el('p', 'muted', 'Comparing with now…'));
+        body.appendChild(list);
+        Promise.resolve(Store.previewSnapshot(row.id)).then(function (pv) {
+          clear(list);
+          if (!pv || !pv.projects || !pv.projects.length) {
+            list.appendChild(el('p', 'muted', 'This copy holds no projects.'));
+            return;
+          }
+          var c = pv.counts || {};
+          body.insertBefore(el('p', null, 'If you go back to this copy: ' + [
+            c.restore ? plural(c.restore, 'project') + ' go back' : '',
+            c.bringBack ? plural(c.bringBack, 'deleted project') + ' come back' : '',
+            c.keep ? plural(c.keep, 'newer project') + ' stay as they are' : '',
+            c.same ? c.same + ' unchanged' : ''
+          ].filter(Boolean).join(' · ') + '. Nothing is deleted, and Undo restore takes it back.'), list);
+          pv.projects.forEach(function (pr) {
+            var can = pr.change === 'restore' || pr.change === 'bringBack';
+            list.appendChild(uiRow({ icon: craftInfo(pr.craft).emoji, label: pr.name, sub: pr.words,
+              trailing: can ? 'Restore' : '', focusKey: 'snap-p-' + pr.id,
+              onClick: can ? function () {
+                Promise.resolve(Store.restoreSnapshot(row.id, { projectId: pr.id })).then(function () {
+                  closeAllSheets();
+                  render();
+                  undoRestoreToast('“' + pr.name + '” is back as it was at ' + (row.label || 'that time'));
+                }, function () { toast('That could not be restored. Nothing was changed.'); });
+              } : null }));
+          });
+          if ((c.restore || 0) + (c.bringBack || 0) > 1) {
+            var all = uiButton('Go back to this copy (' + plural((c.restore || 0) + (c.bringBack || 0), 'project') + ')',
+              { kind: 'primary', block: true, onClick: function () {
+                Promise.resolve(Store.restoreSnapshot(row.id, {})).then(function (r) {
+                  closeAllSheets();
+                  render();
+                  undoRestoreToast(plural(r && r.restored || 0, 'project') + ' restored from ' + (row.label || 'the safety copy'));
+                }, function () { toast('That could not be restored. Nothing was changed.'); });
+              } });
+            all.setAttribute('data-snapshot-all', '1');
+            body.appendChild(all);
+          }
+        }, function () {
+          clear(list);
+          list.appendChild(el('p', 'muted', 'This copy could not be read. Nothing was changed.'));
+        });
+      }
+    });
+  }
+
+  function undoRestoreToast(msg) {
+    toast(msg, {
+      ms: 8000,
+      actionText: 'Undo',
+      onAction: function () {
+        if (typeof Store.canUndoImport === 'function' && Store.canUndoImport()) {
+          Promise.resolve(Store.undoImport()).then(function () { render(); toast('Put back as it was'); }, noop);
+        }
+      }
+    });
+  }
+
+  function aboutSection(body) {
+    body.appendChild(el('p', null, 'Thready or Not v' + APP_VERSION + '.'));
+    body.appendChild(el('p', 'muted',
+      'A counter for crochet, knitting, cross-stitch and sewing. Everything you make here stays on this device: ' +
+      'no account, nothing uploaded, works offline.'));
+    var wn = uiRow({ icon: '✨', label: 'What’s new', sub: WHATS_NEW[0] ? WHATS_NEW[0].title : '', onClick: function () { openWhatsNew(true); } });
+    var inst = uiRow({ icon: '📲', label: 'Install on your phone', sub: 'Add it to your home screen, like an app', onClick: function () { openInstallSheet(); } });
+    body.appendChild(uiList([wn, inst]));
+  }
+
+  function craftSettingsSection(cid, body) {
+    var cdef = craftDefs[cid];
+    var cinfo = craftInfo(cid);
+    if (cinfo.tagline) body.appendChild(el('p', 'muted', cinfo.tagline));
+    if (!cdef || typeof cdef.settingsFields !== 'function') {
+      body.appendChild(el('p', 'muted', 'Nothing to set for ' + cinfo.name.toLowerCase() + ' yet.'));
+      return;
+    }
+    var sec = el('div', 'field craft-settings');
+    sec.setAttribute('data-craft-settings', cid);
+    try {
+      cdef.settingsFields(sec, ctx);
+    } catch (e) {
+      body.appendChild(el('p', 'muted', 'These settings could not be shown. Your projects are not affected.'));
+      return;
+    }
+    body.appendChild(sec);
+  }
+
+  var SETTINGS_SECTIONS = {
+    theme: { title: 'Theme', build: themeSection },
+    feedback: { title: 'While you work', build: feedbackSection },
+    templates: { title: 'Templates', build: templatesSection },
+    backup: { title: 'Backup and restore', build: backupSection },
+    profile: {
+      title: 'Your profile',
+      build: function (body) {
+        var prof = profileSection();
+        if (prof) body.appendChild(prof);
+        else body.appendChild(el('p', 'muted', 'Your profile is unavailable right now.'));
+      }
+    },
+    ocr: { title: 'Read scanned pages', build: function (body) { body.appendChild(ocrSettingsSection()); } },
+    about: { title: 'About', build: aboutSection }
+  };
+
+  function openSettingsSheet(sectionId) {
+    var api = openSheet({
+      title: 'Settings',
+      cls: 'sheet-settings',
+      build: function (body) {
+        var s = Store.settings();
+        var nTpl = 0;
+        try { nTpl = Store.templates().length; } catch (e) { nTpl = 0; }
+
+        body.appendChild(uiHeading('Look'));
+        body.appendChild(uiList([
+          uiRow({ icon: '🎨', label: 'Theme', sub: currentThemeName() + ' · colours and lettering', focusKey: 'set-theme',
+            onClick: function () { openSettingsSection('theme'); } })
+        ]));
+        var ts = el('div', 'settings-inline');
+        ts.appendChild(el('div', 'ui-row-label settings-inline-label', '🔠 Text size'));
+        ts.appendChild(textSizeControl());
+        body.appendChild(ts);
+
+        body.appendChild(uiHeading('While you work'));
+        var bits = [];
+        bits.push(s.haptics ? 'buzz on' : 'buzz off');
+        bits.push(s.sounds ? 'sounds on' : 'sounds off');
+        if (wakeSupported) bits.push(s.keepAwake ? 'screen stays awake' : 'screen may sleep');
+        body.appendChild(uiList([
+          uiRow({ icon: '👆', label: 'Touch, sound and screen', sub: bits.join(' · '), focusKey: 'set-feedback',
+            onClick: function () { openSettingsSection('feedback'); } })
+        ]));
+
+        body.appendChild(uiHeading('Your things'));
+        var mine = [];
+        if (typeof Store.profile === 'function') {
+          mine.push(uiRow({ icon: '📏', label: 'Your profile', sub: 'Measurements and stash, for every craft', focusKey: 'set-profile',
+            onClick: function () { openSettingsSection('profile'); } }));
+        }
+        mine.push(uiRow({ icon: '🧵', label: 'Templates', sub: plural(nTpl, 'template') + ' · start projects set up', focusKey: 'set-templates',
+          onClick: function () { openSettingsSection('templates'); } }));
+        mine.push(uiRow({ icon: '💾', label: 'Backup and restore', sub: backupFactsWords(), focusKey: 'set-backup',
+          onClick: function () { openSettingsSection('backup'); } }));
+        body.appendChild(uiList(mine));
+
+        if (multiCraft()) {
+          body.appendChild(uiHeading('Crafts'));
+          var rows = [];
+          craftList().forEach(function (c) {
+            var d = craftDefs[c.id];
+            // wave L round 4 (crocheter #28): every craft is listed, crochet first; crochet's own
+            // settings are the counter's (auto-advance, 3D), the others' come from their module
+            if (c.id === CROCHET.id) {
+              rows.push(uiRow({ icon: c.emoji, label: c.name, sub: 'Auto-advance, the 3D piece and the simple view', focusKey: 'set-craft-crochet',
+                onClick: function () { openSettingsSection('feedback'); } }));
+              return;
+            }
+            rows.push(uiRow({ icon: c.emoji, label: c.name, sub: c.tagline || 'Settings for ' + c.name.toLowerCase(),
+              focusKey: 'set-craft-' + c.id,
+              onClick: function () {
+                openSheet({
+                  title: c.emoji + ' ' + c.name,
+                  cls: 'sheet-settings-section',
+                  build: function (b2) { b2.setAttribute('data-settings-section', 'craft-' + c.id); craftSettingsSection(c.id, b2); }
+                });
+              } }));
+          });
+          if (rows.length) body.appendChild(uiList(rows));
+        }
+
+        body.appendChild(uiHeading('Help'));
+        var help = [
+          uiRow({ icon: '❓', label: 'Help and tours', sub: 'Answers and short tours for each craft', focusKey: 'set-help',
+            onClick: function () { openHelpSheet(); } })
+        ];
+        if (window.Ocr) {
+          help.push(uiRow({ icon: '🔍', label: 'Read scanned pages', sub: 'Optional: read patterns that are pictures', focusKey: 'set-ocr',
+            onClick: function () { openSettingsSection('ocr'); } }));
+        }
+        help.push(uiRow({ icon: 'ℹ️', label: 'About', sub: 'Version, what’s new, install on your phone', focusKey: 'set-about',
+          onClick: function () { openSettingsSection('about'); } }));
+        body.appendChild(uiList(help));
+        body.appendChild(el('p', 'field-hint settings-foot', 'Thready or Not v' + APP_VERSION + ' · everything stays on this device.'));
+      }
+    });
+    if (sectionId && SETTINGS_SECTIONS[sectionId]) openSettingsSection(sectionId);
+    return api;
+  }
+
+  /* ---- Help: tours and questions, by craft (BUILD.md point 11) ---- */
+
+  /** The craft help opens on: the open project's, else the app's own. */
+  function helpCraftNow() {
+    var p = currentProject();
+    return p ? (p.craft || CROCHET.id) : 'app';
+  }
+
+  /** Which craft a tour belongs to ('app' for the home and general ones). */
+  function tourCraft(t) {
+    if (!t) return 'app';
+    if (t.craft) return t.craft;
+    if (t.id === 'home') return 'app';
+    if (t.id === 'counter' || t.id === 'import' || t.id === 'templates') return CROCHET.id;
+    if (craftDefs[t.id]) return t.id;
+    for (var cid in craftDefs) {
+      if (craftDefs[cid] && craftDefs[cid].tourId === t.id) return cid;
+    }
+    return 'app';
+  }
+
+  function helpTopics() {
+    var out = craftList().map(function (c) { return { id: c.id, label: c.emoji + ' ' + c.name }; });
+    out.push({ id: 'app', label: '📱 The app' });
+    return out;
+  }
+
+  function openHelpSheet(topic) {
+    var topics = helpTopics();
+    var now = topics.some(function (t) { return t.id === topic; }) ? topic : helpCraftNow();
+    if (!topics.some(function (t) { return t.id === now; })) now = 'app';
+    return openSheet({
+      title: 'Help',
+      cls: 'sheet-help',
+      build: function (body) {
+        var chips = el('div', 'help-topics');
+        chips.setAttribute('role', 'group');
+        chips.setAttribute('aria-label', 'Help for');
+        var content = el('div', 'help-content');
+        content.setAttribute('aria-live', 'polite');
+        function paint() {
+          Array.prototype.forEach.call(chips.children, function (c) {
+            c.setAttribute('aria-pressed', c.getAttribute('data-topic') === now ? 'true' : 'false');
+          });
+          clear(content);
+          content.setAttribute('data-help-topic', now);
+          var tours = [];
+          if (tourAvailable()) {
+            try { tours = window.Tour.list().filter(function (t) { return tourCraft(t) === now; }); } catch (e) { tours = []; }
+            // the craft's own screen tour first, then the shell's start and menu tours
+            var mainId = now === CROCHET.id ? 'counter' : ((craftDefs[now] && craftDefs[now].tourId) || now);
+            tours.sort(function (a, b) { return (a.id === mainId ? 0 : 1) - (b.id === mainId ? 0 : 1); });
+          }
+          if (tours.length) {
+            content.appendChild(uiHeading('Short tours'));
+            var tl = el('div', 'help-list');
+            tours.forEach(function (t) {
+              var row = el('div', 'help-item');
+              var main = el('div', 'help-main');
+              main.appendChild(el('div', 'help-name', t.title));
+              if (t.blurb) main.appendChild(el('div', 'help-blurb', t.blurb));
+              row.appendChild(main);
+              if (t.seen) {
+                var tick = el('span', 'help-seen', '✓');
+                tick.setAttribute('aria-label', 'Already seen');
+                row.appendChild(tick);
+              }
+              var go = button('btn', t.seen ? 'Replay' : 'Start');
+              go.setAttribute('aria-label', (t.seen ? 'Replay' : 'Start') + ' the tour: ' + t.title);
+              on(go, 'click', function () {
+                closeAllSheets();
+                startTour(t.id);
+              });
+              row.appendChild(go);
+              tl.appendChild(row);
+            });
+            content.appendChild(tl);
+            content.appendChild(el('div', 'field-hint', 'A tour dims the screen and points at things. You can still tap them, and Skip any time.'));
+          }
+          var qs = FAQ.filter(function (f) { return (f.craft || 'app') === now; });
+          content.appendChild(uiHeading('Common questions'));
+          if (!qs.length) {
+            content.appendChild(el('p', 'muted', 'No questions here yet.'));
+          } else {
+            var faqWrap = el('div', 'faq-list');
+            qs.forEach(function (item) {
+              var d = document.createElement('details');
+              d.className = 'faq';
+              var s = document.createElement('summary');
+              s.textContent = item.q;
+              d.appendChild(s);
+              d.appendChild(el('p', null, item.a));
+              faqWrap.appendChild(d);
+            });
+            content.appendChild(faqWrap);
+          }
+          if (now !== 'app' && canMakeSample(now)) {
+            var info = craftInfo(now);
+            content.appendChild(uiHeading('Try it'));
+            content.appendChild(uiRow({ icon: info.emoji, label: 'Make a ' + info.name.toLowerCase() + ' sample',
+              sub: 'A small project to play with, no pattern needed. Delete it any time.',
+              onClick: function () { closeAllSheets(); makeSample(now, { open: true }); } }));
+          }
+        }
+        topics.forEach(function (t) {
+          var c = uiChip(t.label, { pressed: t.id === now, onClick: function () { now = t.id; paint(); } });
+          c.setAttribute('data-topic', t.id);
+          chips.appendChild(c);
+        });
+        body.appendChild(chips);
+        body.appendChild(content);
+        paint();
+      }
+    });
+  }
+
+  /* kept for anything that still asks for the old inline block */
+  function helpSection() {
+    var wrap = el('div', 'field');
+    wrap.setAttribute('data-tour', 'settings-help');
+    var b = button('btn block', '❓ Help and tours');
+    on(b, 'click', function () { openHelpSheet(); });
+    wrap.appendChild(b);
+    return wrap;
   }
 
   /* ================================================================== *
@@ -12199,10 +15709,41 @@
 
     // Bottom bar
     on(els.btnUndo, 'click', function () {
+      // round 3 (shell-ux §18): the one Undo of every craft, in the store's
+      // words with a Redo; the counter's own sentence below only where the
+      // store has no words for the change
+      if (typeof ctx.undoWithWords === 'function' && typeof Store.undoLabel === 'function' && Store.undoLabel()) {
+        ctx.undoWithWords();
+        return;
+      }
+      // wave L (counter-ux): say what came back, not just "Undone"
+      var before = counterSnap();
       if (Store.undo()) {
         fb('undo');
         render();
-        toast('Undone');
+        var after = counterSnap();
+        var said = undoSentence(before, after);
+        // round 3: the store's sentence says WHAT was undone ("Finished rows
+        // 12–14 on Body"); the counter's part says where that leaves you
+        var lu = typeof Store.lastUndone === 'function' ? Store.lastUndone() : null;
+        if (lu && lu.label) said = undoWithLabel(lu.label, before, after);
+        // and a Redo, where the store can take it forward again
+        if (typeof Store.canRedo === 'function' && Store.canRedo()) {
+          toast(said, { ms: 6000, actionText: 'Redo', onAction: function () {
+            var b2 = counterSnap();
+            var rl = typeof Store.redoLabel === 'function' ? Store.redoLabel() : null;
+            if (Store.redo()) {
+              fb('tap');
+              render();
+              var r2 = rl ? 'Redone · ' + lcFirst(rl) : undoSentence(b2, counterSnap()).replace(/^Undone/, 'Redone');
+              toast(r2);
+              announce(r2);
+            }
+          } });
+        } else {
+          toast(said);
+        }
+        announce(said);
       }
     });
     on(els.btnWake, 'click', function () {
@@ -12283,6 +15824,7 @@
     }
 
     applyTheme(Store.settings().theme, false);
+    applyTextSize(textSizeNow());   // wave L
     bindEvents();
     // Save failures, a corrupt key and a second tab all have to be visible
     // before the first tap (13 #1–#3).
@@ -12293,17 +15835,38 @@
     craftOrder.forEach(function (id) {
       var d = craftDefs[id];
       if (d && typeof d.onInit === 'function') {
+        faqCraft = id;   // wave L: the FAQ entries it adds are this craft's
         try { d.onInit(ctx); } catch (e) { /* a broken module is not fatal */ }
+        faqCraft = null;
       }
     });
     booted = true;
 
     render();
+    maybeWhatsNew();   // wave L: once, after an update the maker chose
+    welcomeBack();     // wave L round 4: "You were on Rnd 12 of Body"
     window.setInterval(tick, 1000);
+    // wave L: time-to-usable, for the perf measurement (docs/wave-l/shell-ux.md)
+    try { if (window.performance && performance.mark) performance.mark('thready-usable'); } catch (e) { /* ignore */ }
   }
 
   window.App = {
     init: init,
+    // wave L (docs/wave-l/api/shell-ux.md)
+    ui: ctx.ui,
+    undoToast: undoToast,
+    menuSheet: menuSheet,
+    openHelpSheet: openHelpSheet,
+    openSettingsSection: openSettingsSection,
+    makeSample: makeSample,
+    canMakeSample: canMakeSample,
+    sampleIds: sampleIds,
+    removeSamples: removeSamples,
+    updateReady: updateReady,
+    openWhatsNew: openWhatsNew,
+    openInstallSheet: openInstallSheet,
+    applyTextSize: applyTextSize,
+    __shell: { statusWord: statusWord, templatePreview: templatePreview, tidyFileName: tidyFileName, importedName: importedName, welcomeBack: welcomeBack, settingChangeWords: settingChangeWords, projectSummary: projectSummary, counterImportPreview: counterImportPreview, nameFragment: nameFragment, milestoneText: milestoneText, guessCraft: guessCraft, prefs: shellPrefs, setPref: setShellPref, devicePref: devicePref, setDevicePref: setDevicePref, WHATS_NEW: WHATS_NEW, groupMenuItems: groupMenuItems, builtinSample: builtinSample, phoneKind: phoneKind },
     render: render,
     toast: toast,
     confirmSheet: confirmSheet,
@@ -12369,6 +15932,8 @@
       },
       scanSignal: function () { return knitScanSignal; }
     },
+    /** QA only (wave L, counter-ux): the counter screen's own helpers, for test/workmode.test.html. */
+    __counterQa: counterQa,
     /** QA only (wave K, K1): the viewer's whole-piece switch, for test/crafts.test.html. */
     __viewerQa: {
       wholeAvailable: function (p) { return wholeAvailable(p); },

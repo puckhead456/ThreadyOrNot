@@ -5,7 +5,10 @@ Thready or Not started as a crochet counter. From September 2026 it also serves
 (November 2026) gave every craft the shell's shared surfaces — working mode, the check
 sheet, the share card, the page viewer, templates, count events and work sessions, heavy
 data in IndexedDB, the opt-in text reader — through new optional registration fields;
-they are collected in **"Wave K: shared surfaces"** at the end of this document. Each
+they are collected in **"Wave K: shared surfaces"** at the end of this document. Wave L
+(November 2026) added the hooks that make every craft feel like one app (samples, grouped
+menus, history, milestones, import words and progress) and the data layer's safety copies;
+they are in **"Wave L: shared contracts"**, after wave K's. Each
 craft is a module in its own files that plugs into the existing shell (home
 screen, project header, sheets, themes, export/import, service worker). The
 crochet code paths stay exactly as they are; a project with `craft: 'crochet'`
@@ -251,6 +254,15 @@ def = {
   sharePicture(project, { size }) → canvas | Promise<canvas> | null,   // the craft's picture on the share card
   shareProgress(project),            // the card's progress line (optional)
   counterPaint(p, prt, nodes)        // counter craft only: paint own widgets after each counter paint
+  // --- wave L (see "Wave L: shared contracts"); every one optional and feature-detected ---
+  sample(ctx) → { name, emoji, craftData?, parts?, gauge?, checklist? } | Promise | projectId,  // "Try a sample"
+  history(body, project, ctx) → false | anything,   // ⋯ → History body; false hands back to the shell's diary
+  milestone(ev) → string | null,     // the craft's words for a milestone; null = the shell's
+  importPreview(page, soFar) → string | null,       // "Found: …" while a PDF is still being read
+  // copy gains importLabel / importSub ("Add your pattern", "Add your chart");
+  // menuItems items gain group ('work'|'pattern'|'tools'|'project'|'share'|'help'), sub, id, danger, top;
+  // importAccept may be a function (what the reader takes right now);
+  // workMode.label is the maker's name for the craft's full screen ("Stitch mode", "Sewing mode")
 }
 ctx = {
   // the shell's helpers, so craft UIs look identical to the rest of the app
@@ -321,7 +333,11 @@ ctx = {
   `Export backup`, `Show me around` stay. A counter craft's project keeps
   crochet's whole menu (Parts, Import pattern, Yarn colours, Save as template …)
   with `def.menuItems(p, ctx)` above the file items, and "Show me around" starts
-  `def.tourId` (see "Counter crafts").
+  `def.tourId` (see "Counter crafts"). **Since wave L the menu is grouped** for every craft
+  (Working / The pattern / <Craft> tools / This project / Save and share / Help, in that order,
+  each item with a one-line `sub`); an item without a `group` goes under the craft's tools; the
+  import row is "Add your pattern" (`def.copy.importLabel`), and This project and Save and share
+  hold the shared items in one order (`docs/wave-l/api/shell-ux.md` §3, the shell-ux report round 6).
 - `App.registerCraft` is also exported as `App.crafts()` → `[{ id, name, emoji, tagline }]`
   for settings/help copy.
 - Settings gains a **Crafts** line under Help & tours listing the registered
@@ -485,10 +501,15 @@ What `XStitch.parseKey` now promises beyond the research spec:
   "N 28.8 in." is a stitch count plus a floss length, not part of the name.
 - **Brand columns.** A key with DMC / Anchor / Madeira (or Cosmo) columns reads one
   colour per row from the DMC column; the other brands are equivalents, never colours of
-  their own.
+  their own (since wave L they are kept on the row as the pattern's own columns, `alt`, shown
+  "Also: Anchor 2 · Madeira 2402"). A key printed in another brand only (Anchor, AuriFloss, …)
+  is read as that brand with its codes as printed and "colour not known" unless the key gives a
+  swatch or a DMC equivalent; it is never turned into DMC (`docs/wave-l/api/xs-core.md` §1).
 - **Symbols.** Symbol fonts extract as their font codes and KG-Chart draws glyphs as
   paths, so `applyPdf` always assigns the app's own symbol set; the app key and the
-  paper chart can differ.
+  paper chart can differ. Since wave L a symbol-font or drawn-symbol chart read keeps the
+  pattern's own symbols (the drawn `glyph`, or the font symbol's letter), and the app fills in
+  only rows with none, never with a letter the pattern uses (xs-ux report, round 6).
 
 ## Cross-stitch chart rules (`js/xstitch.js`, `js/app-xstitch.js`, wave F)
 
@@ -617,7 +638,15 @@ What the sewist sees, the pane checks and what is left: `docs/wave-f/sewing.md`
   stripped. Care, washing and social pages are not taken from outside the
   instructions. The step list shows construction first and the extras in a collapsed
   **"Optional — N extras, not counted"** group that opens by itself on an extra; they
-  never count toward progress or finishing.
+  never count toward progress or finishing. Since wave L numbered tips under a "… Basics" /
+  "Tips" / "Helpful hints" heading are `optional` cards with `tip: true` (counted apart: "+ 10 tips,
+  not counted"), and `Sewing.stepCount` is the one step count everywhere
+  (`docs/wave-l/api/sew-engine.md` §4e, §5b).
+- **Alternatives (wave L).** Rows printed "<Word> size only" and versions of one piece (long /
+  short, view A …) form one group (`alt`), asked once (`Sewing.altGroups`, `chooseAlt`,
+  `craftData.cutChoice`); `cutTotals` counts only the chosen option (the first until one is chosen,
+  `defaulted: true`). One fabric at several bolt widths carries `widthChoice` and is one thing to
+  buy, joined by "or", until the width is known (`sew-engine.md` §4, §4e).
 - **Shopping list.** `Sewing.shoppingList(data, { fabric, notions, thread })` puts
   fabric first (the chosen size's amount per bolt width, else every size range, a
   grid row's groups), then the notions not ticked off (minus one that only names a
@@ -734,8 +763,10 @@ missing one gives today's behaviour.
 `heavy: { fields, minBytes }`. The shell forwards `def.template` / `def.settings` with
 `Store.setCraftHooks(id, …)`, so a craft may declare them on either side. As built: cross-stitch
 registers `heavy` and `template` from `js/xstitch.js` and `workMode`, `sharePicture`, `copy` from
-`js/app-xstitch.js`; sewing registers `workMode`, `sharePicture`, `copy` (no `template` hook yet,
-so a sewing template keeps name, emoji and checklist only); knitting registers `counterPaint`.
+`js/app-xstitch.js`; sewing registers `workMode`, `sharePicture`, `copy` (and, since wave L, a
+`template` hook in `js/app-sewing.js` that keeps the pattern, size, alterations, fitting log and
+machine settings; in wave K a sewing template kept name, emoji and checklist only); knitting
+registers `counterPaint`.
 
 - **Working mode** (`def.workMode`, `docs/wave-k/api/shell-ui.md` §1). The craft supplies a
   surface and actions (`primary`, `forward`, `back`, `undo`, `secondary`, `readout`, `panel`,
@@ -758,8 +789,10 @@ so a sewing template keeps name, emoji and checklist only); knitting registers `
   `sharePicture(project, { size })` gives the picture (crochet and knitting get a 3D still from
   `handle.snapshot()`).
 - **Templates for every craft** (§4, shell-data §2): `template.fromProject(project)` returns the
-  seed with progress dropped; a template whose craftData is over 256 KB of JSON is refused with a
-  plain sentence (templates live in localStorage). "＋ New template" asks for the craft first.
+  seed with progress dropped. A template whose craftData is over 256 KB of JSON was refused in wave
+  K (templates live in localStorage); since wave L it is kept in IndexedDB instead, and only a
+  browser without IndexedDB still refuses it (`docs/wave-l/api/data.md` §9). "＋ New template"
+  asks for the craft first.
 - **Count events and sessions** (shell-data §5, shell-ui §5). After each user action's own
   `updateCraftData`, a craft calls **`Store.counted({ projectId, n, unit, part? })`** once, with
   the units that action really moved (a whole-colour mark of 1,204 stitches is one event, n 1204;
@@ -811,11 +844,84 @@ paint (`nodes = { extra, patternLine, patternTag, patternText, … }`); the work
 those nodes, so a widget painted there shows in working mode too. The knitting store additions
 (stretch phases `Project.rowPhases`, `lineInfo`, `stretchInfo` / `endStretch`, `tapStitches`,
 markers that move) are knitting-only regions of `js/store.js`: `docs/wave-k/api/knit-store.md`.
+(Since wave L crochet garments use the same stretch functions: a crochet project with
+`Project.rowPhases` passes the gates, `Store.isPhasePart(prt)` says which parts number their
+stretches on their own; `docs/wave-l/api/crochet-engine.md` §1.)
 
-**Rules that carry over unchanged**: crochet never moves (every crochet suite keeps its count);
+**Rules that carry over unchanged**: crochet never moves (every crochet suite keeps its count;
+wave L lifted this for crochet **garments** only, with the pattern's truth written beside every
+changed assertion, while amigurumi stays exactly);
 every writer is one undo snapshot; estimates are marked ≈ and become a target only when the maker
 taps "Use"; units follow the pattern with a per-project switch; the pattern's own symbols and
 swatches are shown only when captured cleanly; nothing runs on a server.
+
+## Wave L: shared contracts
+
+What each worker built and left: `docs/wave-l/<worker>.md`; the exact signatures are
+`docs/wave-l/api/<worker>.md` (the app side `shell-ux.md` and `counter-ux.md`, the store side
+`data.md`). As for wave K, this section is the shape of the contract and the rules; every field is
+optional and feature-detected on both sides.
+
+- **Consistency rules** (`shell-ux.md` §0): tap targets ≥ 44 × 44 px; 16 px body text; one primary
+  button per screen or sheet; Undo (`ctx.undoToast`, 6 s) for anything reversible, `ctx.confirmSheet`
+  only for what cannot be undone; colour never the only signal; theme variables only, except chart,
+  floss and fabric colours. Reading text scales with Settings → Text size through `--text-scale`
+  (`html[data-text]`); counters, big buttons and canvases never do (§7). Layouts must survive Larger
+  and the Pixel Wyrm font without an ellipsis on anything that matters.
+- **Builders** (`ctx.ui`, also `App.ui`, §1): `heading`, `row`, `list`, `chip`, `button`, `empty`,
+  `progress`, `mark`, `help`. `ctx.menuSheet` for any long menu of a craft's own (§3).
+- **The ⋯ menu** (§3): items carry `group`, `sub`, `id` (→ `data-menu`) and `danger`; the shell
+  draws the groups in a fixed order and adds its own items (Name and emoji, the four Save and share
+  items, Questions about <craft>, Show me around). Keep a group to about seven items.
+- **Samples** (§4): `def.sample(ctx)` returns the project to make (`craftData` under 50 KB for a
+  screen craft; `parts` with `patternText`, `gauge`, `checklist` for a counter craft), a Promise of it,
+  or the id of a project it made itself. The shell makes it through `Store.createSample(craft, def)`
+  (`Project.sample`, `Store.isSample`, `Store.removeSample`; `data.md` §8), offers the craft's tour
+  once, never nags for a backup of samples alone. As built: knitting "Little rib hat", cross-stitch
+  `XStitch.sample()` (a generated 40 × 40 strawberry), sewing a tote bag; crochet's "Little bunny" is
+  the shell's.
+- **Help** (§5): `def.faq` and `ctx.addFaq` entries are filed under the craft automatically; a
+  `Tour.register({ id, craft, … })` tour is listed under its craft; a tour step whose target is not on
+  screen is skipped (`fallback: 'center'` keeps a centred card).
+- **History** (§10): `def.history(body, project, ctx)` fills ⋯ → History after the shell's "Today: …"
+  line and folded journal (§18); return `false` to hand back to the counter diary. Cross-stitch,
+  sewing and knitting supply one.
+- **Milestones** (§11): `def.milestone(ev)` gives the craft's words (`ev.kind` `'piece' | 'part' |
+  'group' | 'project'` or the craft's own); a screen craft calls `ctx.milestone({ kind, text, … })` so
+  the celebration, buzz and one announcement follow one policy; `ctx.milestoneText` gives the words
+  alone. Counter crafts get it at "piece N of M" and "part complete" for free.
+- **Getting a pattern in** (§12–§14, §17, §19): `def.copy.importLabel` / `importSub` ("Add your
+  pattern"; a chart craft "Add your chart"); the drop zone shows the reader's stages and a working
+  Stop, and a craft's own long steps after the read use the same bar with
+  `zone.progress(words, fraction)` and stop on `zone.signal()`; `def.importPreview(page, soFar)` returns
+  a short "Found: …" while a PDF is still being read (provisional; never write anything from it); a
+  section may carry `unread` / `notRead` and the import list says so; `def.importAccept` may be a
+  function, and the picker must accept whatever `copy.dropLabel` promises. A sheet that must not close
+  silently passes `openSheet({ confirmClose(api) → null | Promise<bool> })` (`api.requestClose()`),
+  as New project does after a pattern was read (shell-ux report, round 6).
+- **Undo in words** (§18): `ctx.undoWithWords()` undoes with the store's label and offers Redo;
+  `ctx.undoToast(msg)` with no function uses it. Every craft's Undo button should call it.
+- **Full screen** (`counter-ux.md` §3–§5, shell-ux §19): `def.workMode.label` is what a maker reads
+  (never "working mode"); the readout follows the rules in counter-ux §3 (two big cells at most,
+  captions in the maker's word, no internal words); `readout().cells[i].swatch = '#hex'` draws a
+  colour chip that must be named in the caption or sub; sideways a craft surface gets the bigger free
+  rectangle (`api.insets()`), and a tall readout column scrolls; "✋ Buttons on the left" is the
+  engine's, nothing for a craft to do.
+- **Counter crafts** (`counter-ux.md` §2): widgets painted by `def.counterPaint` take a rank (cards
+  first, reference chips last, `data-rank="7"`); with more than three small chips the reference ones
+  fold behind "+N more". The stretch card can be painted on a crochet part with
+  `AppKnitting.paintStretchCard(project, part, { extra, patternTag })` (`knit-ux.md` §3b).
+- **The data layer** (`data.md`): a craft needs nothing to get safety copies (§1), the merge of two
+  tabs (§5, default policy `'merge'`), backup integrity and restore-one (§2) or the storage report
+  (§3); a heavy craft's chart revisions referenced by a safety copy are kept until the copy goes.
+  History words come from `Store.counted({ …, label })` and the journal (§6). Round notes take a stable
+  `key` (`Store.addRowNote` / `rowNotes`, §11; knitting passes `Store.knitRowKey`). PdfText reports
+  stage words, streams `onPage`, and fails with an error `code` and `words` (§10).
+- **Honesty, carried into the data**: a reader that cannot be sure returns a "not sure" value, never a
+  guess (crochet `Line.countUnsure`, knitting `Part.unread` / `proseWhy` / `otherSizeNotes`,
+  cross-stitch `"colour not known"` / `from` / `sizeCheck`, sewing `unsure` cutting rows and
+  `readSummary`); every long reader call takes a `signal` and has a time limit (cross-stitch
+  `XSRead` / `XStitch` readers: `reason: 'cancelled' | 'too-slow'`, `xs-read.md` §0, `xs-core.md`).
 
 ## Build order
 

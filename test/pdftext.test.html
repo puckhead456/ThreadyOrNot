@@ -846,6 +846,122 @@ step(function () {
   });
 });
 
+/* ---- wave L (data): progress with words, a turn for the browser, real cancel, plain failures ---- */
+var MEASURE = /(?:^|[?&])measure=1(?:&|$)/.test(location.search);
+step(function () {
+  group('wave L: progress words, a yield between pages, cancel that stops, plain failures');
+  return blobOf('bear.pdf').then(function (blob) {
+    if (!blob) return skip('wave L progress', 'bear.pdf not in tmp-pdf');
+    var stages = [], prog = [], between = [], marker = 0;
+    var ch = new MessageChannel();
+    ch.port1.onmessage = function () { marker++; };
+    var got = [];
+    return window.PdfText.extract(blob, {
+      onPage: function (pg) { got.push(pg); stages.push('page:' + pg.page); },
+      onStatus: function (i) { stages.push(i.stage + ':' + i.words); },
+      onProgress: function (p, total, info) {
+        prog.push([p, total, info && info.words]);
+        between.push(marker);
+        ch.port2.postMessage(0);   // a message the page posts while page p is read
+      }
+    }).then(function (res) {
+      var total = res.pages;
+      eq(stages[0], 'opening:Opening the PDF', 'onStatus: "Opening the PDF" first');
+      eq(stages[1], 'reading:Reading page 1 of ' + total, 'then "Reading page 1 of N"');
+      eq(stages[stages.length - 1], 'done:Done', 'and "Done" last');
+      eq(got.map(function (g) { return g.page; }).join(','), Array.apply(null, { length: total }).map(function (x, i) { return i + 1; }).join(','),
+        'onPage hands every page over as soon as it is read, in order');
+      ok(stages.indexOf('page:1') < stages.indexOf('reading:Reading page 2 of ' + total), 'page 1 arrives before page 2 is even started (results can stream)');
+      ok(got.every(function (g) { return g.provisional === true && g.total === total && typeof g.text === 'string'; }), 'each says it is provisional (the cross-page passes come at the end)');
+      // (a running head such as "Snor the Sleeping Bear 3 of 6" IS in a page's lines and is
+      // dropped from the final text: that is what "provisional" means)
+      var p3 = got[2] ? got[2].lines.slice().sort(function (a, b) { return b.length - a.length; })[0] : null;
+      ok(!!p3 && res.text.indexOf(p3.slice(0, 20)) >= 0, 'and its body lines are the ones the final text keeps', p3);
+      ok(stages.indexOf('checking:Checking the pages') > 0, 'with "Checking the pages" after the last page');
+      eq(prog[2] && prog[2][2], 'Reading page 3 of ' + total, 'onProgress gets the same words as a third argument (old two-argument callers unchanged)');
+      ok(between.slice(1).every(function (m, i) { return m >= i + 1; }),
+        'before each next page the browser ran the message posted during the page before (it yields between pages)', between.join(','));
+      var sig = { cancelled: false };
+      var after = 0;
+      return window.PdfText.extract(blob, {
+        signal: sig,
+        onProgress: function (p) { if (p >= 2) { if (sig.cancelled) after++; sig.cancelled = true; } }
+      }).then(function () { log(false, 'a cancel mid-way rejects'); }, function (err) {
+        eq([err && err.name, err && err.code], ['AbortError', 'cancelled'], 'a cancel mid-way rejects as cancelled, with a code');
+        eq(after, 0, 'and no page is read after it');
+        ok(/Nothing was changed/.test(err.words || ''), 'with words to show', err.words);
+      });
+    });
+  }).then(function () {
+    return window.PdfText.extract(new Blob(['this is not a pdf at all'], { type: 'application/pdf' })).then(function () {
+      log(false, 'a non-PDF rejects');
+    }, function (err) {
+      eq(err.code, 'damaged', 'a file that is not a PDF: code "damaged"');
+      eq(err.message, 'That file isn’t a readable PDF.', 'the message is unchanged (fixtures pin it)');
+      ok(/Download it again/.test(err.words), 'and the words say what to do', err.words);
+    });
+  }).then(function () {
+    // a password-locked PDF: pdf.js names it PasswordException
+    var fe = window.PdfText._friendlyError;
+    if (typeof fe !== 'function') return skip('password words', '_friendlyError not exported');
+    var e = new Error('No password given'); e.name = 'PasswordException';
+    var out = fe(e);
+    eq([out.code, out.message], ['password', 'That PDF is password protected.'], 'a locked PDF: code "password"');
+    ok(/save a copy without the password/.test(out.words), 'with what to do next', out.words);
+  });
+});
+
+step(function () {
+  // wave L (xs-core's ask): a key table that runs into the bottom 8% keeps its last rows
+  return withFixture('xs-anchor-new-home.pdf', 'anchor new home key rows', function (f) {
+    var ls = pageLines(f, 2);
+    var tail = ls.slice(-8).join(' | ');
+    ok(ls.some(function (l) { return /\b0240\b/.test(l); }), 'xs-anchor-new-home p2: the key row 0240 in the bottom band is kept', tail);
+    ok(ls.some(function (l) { return /\b1045\b/.test(l); }), 'xs-anchor-new-home p2: and 1045, the last one', tail);
+    ok(!ls.some(function (l) { return /^\s*2\s*$/.test(l); }), 'while the page number still goes', tail);
+  }).then(function () {
+    return withFixture('xs-anchor-tea-time.pdf', 'anchor tea time key rows', function (f) {
+      // the materials line names ten threads; the key column, running into the bottom band,
+      // now lists all ten (before: the last two, 0289 and 0943, were read as page numbers)
+      var ls = pageLines(f, 2), i = ls.indexOf('Color No.');
+      var col = i >= 0 ? ls.slice(i + 1, i + 11) : [];
+      eq(col.join(','), '0400,0398,0001,1066,0167,0241,0008,0006,0289,0943',
+        'xs-anchor-tea-time p2: the key column keeps its last two codes in the bottom band');
+      ok(/\b0289 0943\b/.test(f.res.text), 'and they are the two the materials line names too');
+    });
+  });
+});
+
+step(function () {
+  if (!MEASURE) return skip('memory after big PDFs', 'add ?measure=1&heavy=1');
+  group('wave L: time and memory on the big files (measured, ?measure=1)');
+  var mem = function () { return performance.memory ? performance.memory.usedJSHeapSize : null; };
+  var chainM = Promise.resolve();
+  ['xs-pokemon-tl.pdf', 'xs-apl-orr-book14.pdf'].forEach(function (name) {
+    chainM = chainM.then(function () { return blobOf(name); }).then(function (blob) {
+      if (!blob) return skip(name, 'not in tmp-pdf');
+      if (blob.size > 17 * 1048576 && !HEAVY) return skip(name, 'add ?heavy=1');
+      var m0 = mem(), t0 = performance.now(), peak = m0, longest = 0, last = performance.now();
+      var iv = setInterval(function () { var m = mem(); if (m > peak) peak = m; }, 50);
+      return window.PdfText.extract(blob, {
+        allowEmpty: true,
+        onProgress: function () { var t = performance.now(); if (t - last > longest) longest = t - last; last = t; }
+      }).then(function (res) {
+        clearInterval(iv);
+        var ms = performance.now() - t0;
+        return new Promise(function (r) { setTimeout(r, 500); }).then(function () {
+          var m1 = mem();
+          log(true, 'measured: ' + name + ' (' + Math.round(blob.size / 1048576) + ' MB, ' + res.pages + ' pages) ' +
+            (ms / 1000).toFixed(1) + ' s; longest page ' + Math.round(longest) + ' ms; heap ' +
+            (m0 === null ? 'n/a' : Math.round(m0 / 1048576) + ' → peak ' + Math.round(peak / 1048576) + ' → ' + Math.round(m1 / 1048576) + ' MB after'));
+          if (m0 !== null) ok(m1 - m0 < 40 * 1048576, name + ': memory is given back afterwards (under 40 MB kept)', Math.round((m1 - m0) / 1048576) + ' MB');
+        });
+      }, function (err) { clearInterval(iv); log(false, name + ' read', String(err && err.message)); });
+    });
+  });
+  return chainM;
+});
+
 chain.then(function () {
   var el = document.getElementById('summary');
   el.textContent = passed + ' passed, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : '');

@@ -311,6 +311,8 @@ function fireStorage(text) {
   un();
 
   // --- unsaved work in flight: conflict ---------------------------------
+  // wave L: the default is to merge; the wave 1 bar is the 'ask' policy
+  if (typeof Store.setConflictPolicy === 'function') Store.setConflictPolicy('ask');
   var conflicts = [];
   var un2 = Store.onConflict(function (e) { conflicts.push(e); });
   Store.tapRow(p.id, p.parts[0].id);              // arms the debounce, sets dirty
@@ -356,6 +358,7 @@ function fireStorage(text) {
   assertTrue(!!Store.project('ZW1tabD'), 'their project is now ours');
   assertEqual(Store.canUndo(), false, 'the undo stack went with our discarded state');
   assertEqual(Store.resolveConflict('keepMine'), false, 'resolving twice does nothing');
+  if (typeof Store.setConflictPolicy === 'function') Store.setConflictPolicy('merge');
 })();
 
 /* ====================================================================== */
@@ -1709,7 +1712,10 @@ function waveK() {
       }).then(function (keys) {
         var k3 = diskProject(p.id).heavy.fields['grid.cells'].key;
         assertTrue(keys.indexOf(k3) >= 0 && keys.indexOf(k2) >= 0, 'the current revision and the one before it are kept (a second tab may still read it)');
-        assertTrue(keys.indexOf(k1) === -1, 'older revisions are deleted', keys.join(', '));
+        // wave L: a revision a safety copy points at is kept while that copy is
+        var refs = typeof Store.__snap === 'object' ? Store.__snap.refs() : '';
+        var extra = keys.filter(function (k) { return k !== k3 && k !== k2 && refs.indexOf('"' + k + '"') < 0; });
+        assertTrue(extra.length === 0, 'older revisions are deleted (unless a safety copy still points at them)', extra.join(', '));
       });
     });
   }).then(function () {
@@ -2037,6 +2043,11 @@ function countsAndSessions(B, ids) {
   var day = 86400000;
   var today10 = new Date(); today10.setHours(10, 0, 0, 0);
   var t10 = Math.min(today10.getTime(), Date.now() - 31 * 60000);
+  // wave L: in the first 31 minutes after midnight "31 minutes ago" is yesterday,
+  // which broke the six-day streak; then the session starts just after midnight
+  // (partly ahead of the clock, which pace() takes as today)
+  var midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  if (t10 < midnight.getTime()) t10 = midnight.getTime() + 60000;
   for (var d = 5; d >= 0; d--) {
     var st = t10 - d * day;
     // six counts of 50, six minutes apart: one 30-minute session of 300
@@ -2148,6 +2159,573 @@ function countsAndSessions(B, ids) {
   });
 }
 
+/* ====================================================================== *
+ * Wave L (data; docs/wave-l/api/data.md)
+ * ====================================================================== */
+
+function waveL() {
+  var B = window.BlobStore;
+  if (!B || !B.available()) { skip('wave L', 'IndexedDB is not available'); return Promise.resolve(); }
+  var ids = [];
+  var chain = Promise.resolve();
+  function step(fn) { chain = chain.then(fn); }
+
+  /* ---- L1 kill during a heavy write, at every step ---------------------- */
+  var K2 = K + '.crashcopy';
+  var hp = null;
+  function cdOf(n) { return { grid: { w: 100, cells: bigString(50000, n) }, progress: { done: bigString(3000, n + 50), count: n } }; }
+  function whole(p, label, allowed) {
+    var cd = p && p.craftData;
+    var n = cd && cd.progress ? cd.progress.count : -1;
+    var ok = !!cd && allowed.indexOf(n) >= 0 && cd.grid.cells === bigString(50000, n) && cd.progress.done === bigString(3000, n + 50);
+    assertTrue(ok, label, 'count ' + n + ', cells ' + (cd && cd.grid && cd.grid.cells ? cd.grid.cells.length : 'none'));
+  }
+  function crashAndReload(id) {
+    // the tab dies: its memory is gone; what is on disk (localStorage + IndexedDB) is all a reload sees
+    window.localStorage.setItem(K2, window.localStorage.getItem(K));
+    Store.__setKeyForTests(K2);
+    return Store.whenReady(id).then(function () { return Store.project(id); });
+  }
+  function back() { window.localStorage.removeItem(K2); Store.__setKeyForTests(K); }
+
+  step(function () {
+    group('wave L 1. A crash at any step of a chart write reloads one whole version (never a mix)');
+    fresh();
+    Store.registerCraft(heavyCraftDef('zzheavyL'));
+    hp = Store.createProject({ name: 'L crash', craft: 'zzheavyL', craftData: cdOf(1) });
+    ids.push(hp.id);
+    Store.flush();
+    return Store.heavyIdle().then(function () { Store.flush(); });
+  });
+  step(function () {
+    Store.updateCraftData(hp.id, function () { return cdOf(2); });
+    Store.flush();
+    // before IndexedDB has even been asked
+    return crashAndReload(hp.id).then(function (p) {
+      whole(p, 'killed before the IndexedDB write: the reload has version 1, whole', [1]);
+      back();
+      return Store.whenReady(hp.id);
+    });
+  });
+  ['afterIdb', 'afterReadback'].forEach(function (where, i) {
+    step(function () {
+      var v = 3 + i;
+      var paused = Store.__heavy.pauseAt(where);
+      Store.updateCraftData(hp.id, function () { return cdOf(v); });
+      Store.flush();
+      var held = null;
+      return paused.then(function (h) {
+        held = h;
+        return crashAndReload(hp.id);
+      }).then(function (p) {
+        held.resume();   // the dead tab's pipeline finds its runtime gone and stops
+        whole(p, 'killed ' + (where === 'afterIdb' ? 'after the IndexedDB transaction committed' : 'after the read-back') +
+          ': the reload has the previous version, whole', [i === 0 ? 1 : 3]);
+        back();
+        return Store.whenReady(hp.id);
+      }).then(function () {
+        // the "crashed" tab's version never reached localStorage: write it again for real
+        Store.updateCraftData(hp.id, function () { return cdOf(v); });
+        Store.flush();
+        return Store.heavyIdle().then(function () { Store.flush(); });
+      });
+    });
+  });
+  step(function () {
+    Store.updateCraftData(hp.id, function () { return cdOf(6); });
+    Store.flush();
+    return Store.heavyIdle().then(function () {
+      Store.flush();
+      // localStorage now points at version 6; the old revisions are being swept right now
+      return crashAndReload(hp.id);
+    }).then(function (p) {
+      whole(p, 'killed after localStorage moved on, mid-sweep: the reload has version 6, whole', [6]);
+      back();
+      return Store.whenReady(hp.id);
+    }).then(function () { return sleep(250); }).then(function () {
+      return crashAndReload(hp.id);
+    }).then(function (p) {
+      whole(p, 'and after the sweep has finished: still version 6, whole', [6]);
+      back();
+      return Store.whenReady(hp.id);
+    });
+  });
+  step(function () {
+    // the debounce: a change and an immediate page hide
+    Store.updateCraftData(hp.id, function (cd) { cd.progress.count = 6; cd.view = 'pagehide'; });
+    window.dispatchEvent(new Event('pagehide'));
+    assertEqual(JSON.parse(window.localStorage.getItem(K)).projects.filter(function (x) { return x.id === hp.id; })[0].craftData.view, 'pagehide',
+      'a change made just before the page hides is on disk at once (the store flushes on pagehide itself)');
+    return Store.heavyIdle();
+  });
+
+  /* ---- L2 safety copies ------------------------------------------------ */
+  var sp = null, firstSnap = null;
+  step(function () {
+    group('wave L 2. Safety copies: rolling, previewed, restorable, undoable');
+    fresh();
+    Store.__snap.resetClock();
+    return Store.__snap.wipe().then(function () {
+      sp = Store.createProject({ name: 'L bunny' });
+      ids.push(sp.id);
+      Store.tapRow(sp.id, sp.parts[0].id);
+      Store.tapRow(sp.id, sp.parts[0].id);
+      Store.flush();
+      return Store.takeSnapshot('manual');
+    });
+  });
+  step(function (row) {
+    firstSnap = row;
+    assertTrue(!!(row && row.id), 'takeSnapshot() makes a copy and returns its row');
+    assertEqual([row.projects, row.names[0], row.reason], [1, 'L bunny', 'manual'], 'the row names what is in it');
+    assertTrue(/^Today \d\d:\d\d$/.test(row.label), 'labelled in plain words ("Today 14:05")', row.label);
+    return B.keys('snap:');
+  });
+  step(function (keys) {
+    assertTrue(keys.some(function (k) { return k.indexOf('snap:k') === 0; }) && keys.indexOf('snap:' + firstSnap.id) === -1,
+      'a test page keeps its copies under its own key, never in the app\'s list');
+    for (var i = 0; i < 4; i++) Store.tapRow(sp.id, sp.parts[0].id);
+    Store.flush();
+    return Store.previewSnapshot(firstSnap.id);
+  });
+  step(function (pv) {
+    var r = pv.projects.filter(function (x) { return x.id === sp.id; })[0];
+    assertEqual(r && r.change, 'restore', 'the preview says the project goes back');
+    assertEqual(r && r.words, 'Goes back to how it was (Row 6 → Row 2)', 'in a maker\'s words, with the rows');
+    var later = Store.createProject({ name: 'L made later' });
+    ids.push(later.id);
+    return Store.previewSnapshot(firstSnap.id).then(function (pv2) {
+      var r2 = pv2.projects.filter(function (x) { return x.id === later.id; })[0];
+      assertEqual(r2 && r2.change, 'keep', 'a project made after the copy is kept as it is');
+      assertEqual(pv2.counts.keep, 1, 'and counted');
+      return Store.restoreSnapshot(firstSnap.id);
+    }).then(function (res) {
+      assertEqual(res.restored, 1, 'restoreSnapshot puts one project back');
+      assertEqual(Store.project(sp.id).parts[0].row, 2, 'at row 2, as it was in the copy');
+      assertTrue(!!Store.project(later.id), 'without deleting the project made later');
+      assertEqual(Store.canUndoImport(), true, 'and the restore is undoable');
+      Store.undoImport();
+      assertEqual(Store.project(sp.id).parts[0].row, 6, 'Undo puts row 6 back');
+      Store.deleteProject(sp.id);
+      Store.flush();
+      return Store.previewSnapshot(firstSnap.id);
+    }).then(function (pv3) {
+      var r3 = pv3.projects.filter(function (x) { return x.id === sp.id; })[0];
+      assertEqual([r3 && r3.change, r3 && r3.words], ['bringBack', 'Deleted since: comes back'], 'a deleted project is offered back');
+      return Store.restoreSnapshot(firstSnap.id, { projectId: sp.id });
+    }).then(function () {
+      assertTrue(!!Store.project(sp.id), 'and restoring just that one brings it back');
+      // rolling: many copies keep the newest 10 (all of today's)
+      var chain2 = Promise.resolve();
+      for (var i = 0; i < 13; i++) {
+        (function (n) {
+          chain2 = chain2.then(function () {
+            Store.updateProject(sp.id, { notes: 'copy ' + n });
+            Store.flush();
+            return Store.takeSnapshot('manual');
+          });
+        })(i);
+      }
+      return chain2;
+    }).then(function () {
+      return Store.listSnapshots();
+    }).then(function (list) {
+      assertEqual(list.length, 10, 'copies roll: the newest 10 are kept', String(list.length));
+      assertTrue(list[0].at >= list[list.length - 1].at, 'newest first');
+      return Store.__snap.reload();
+    }).then(function (idx) {
+      assertEqual(idx.length, 10, 'the index on disk agrees');
+      return Store.takeSnapshot('manual');
+    }).then(function (same) {
+      return Store.listSnapshots().then(function (list) {
+        assertEqual(list[0].id, same.id, 'the same state twice is one copy, not two');
+      });
+    });
+  });
+  step(function () {
+    // an automatic copy after a write, at most every 5 minutes
+    Store.__snap.resetClock();
+    Store.tapRow(sp.id, sp.parts[0].id);
+    Store.flush();
+    var at = Store.__snap.lastAt();
+    Store.tapRow(sp.id, sp.parts[0].id);
+    Store.flush();
+    assertTrue(at > 0 && Store.__snap.lastAt() === at, 'a write makes an automatic copy; the next one within 5 minutes does not');
+    return sleep(100);
+  });
+
+  /* ---- L3 two tabs merge ----------------------------------------------- */
+  step(function () {
+    group('wave L 3. Two tabs: merged project by project, the loser offered back');
+    fresh();
+    Store.setConflictPolicy('merge');
+    var a = Store.createProject({ name: 'L tab A' });
+    var b = Store.createProject({ name: 'L tab B' });
+    var c = Store.createProject({ name: 'L tab C' });
+    ids.push(a.id, b.id, c.id);
+    Store.flush();
+    var merges = [];
+    var unM = Store.onMerge(function (e) { merges.push(e); });
+    Store.tapStitch(a.id, a.parts[0].id);              // unsaved here
+    var text = foreignWrite(function (raw) {
+      var pb = raw.projects.filter(function (x) { return x.id === b.id; })[0];
+      pb.notes = 'from the other tab';
+      pb.updatedAt += 1000;
+      raw.projects = raw.projects.filter(function (x) { return x.id !== c.id; });   // they deleted C
+    }, 'writer-L', Store.revision() + 4);
+    fireStorage(text);
+    assertEqual(Store.conflict(), false, 'unsaved work and another tab\'s save: no conflict bar');
+    assertEqual(Store.project(a.id).parts[0].stitch, 1, 'this tab\'s stitch on A is kept');
+    assertEqual(Store.project(b.id).notes, 'from the other tab', 'the other tab\'s change to B is taken');
+    assertTrue(!Store.project(c.id), 'and C, which only they deleted, is gone');
+    var disk = JSON.parse(window.localStorage.getItem(K));
+    assertEqual(disk.writerId, Store.writerId(), 'the merge is written at once, so the other tab picks it up');
+    assertTrue(disk.revision > Store.revision() - 1 && disk.revision > 0, 'past their revision');
+    assertEqual(merges.length, 1, 'onMerge fired');
+    // both tabs changed the same project
+    Store.tapStitch(a.id, a.parts[0].id);
+    var mineAt = Store.project(a.id).updatedAt;
+    var text2 = foreignWrite(function (raw) {
+      var pa = raw.projects.filter(function (x) { return x.id === a.id; })[0];
+      pa.notes = 'their older edit of A';
+      pa.updatedAt = mineAt - 5000;
+    }, 'writer-L', Store.revision() + 4);
+    fireStorage(text2);
+    var last = merges[merges.length - 1];
+    assertEqual(Store.project(a.id).parts[0].stitch, 2, 'both changed A: the newer change (this tab\'s) is kept');
+    assertEqual(last.kept[0] && last.kept[0].from, 'thisTab', 'onMerge says which one was kept');
+    assertTrue(/changed in another tab too/.test(last.words), 'with a sentence the shell can show', last.words);
+    unM();
+    return sleep(150).then(function () { return Store.listSnapshots(); }).then(function (list) {
+      assertTrue(list.some(function (s) { return s.reason === 'otherTab' && /other tab/.test(s.label); }),
+        'the other tab\'s version is in Safety copies, so nothing is gone');
+      Store.setConflictPolicy('ask');
+      Store.tapStitch(a.id, a.parts[0].id);
+      fireStorage(foreignWrite(function () {}, 'writer-L', Store.revision() + 9));
+      assertEqual(Store.conflict(), true, "setConflictPolicy('ask') brings back the wave 1 bar");
+      Store.resolveConflict('keepMine');
+      Store.setConflictPolicy('merge');
+      Store.markOpen(a.id);
+      var o = JSON.parse(window.localStorage.getItem(K + '.open'));
+      o['other-tab'] = { p: b.id, at: Date.now() };
+      window.localStorage.setItem(K + '.open', JSON.stringify(o));
+      assertEqual([Store.openElsewhere(b.id), Store.openElsewhere(a.id)], [true, false],
+        'openElsewhere: B is open in another tab, A only here');
+      Store.markOpen(null);
+    });
+  });
+
+  /* ---- L4 history in sentences, redo ----------------------------------- */
+  step(function () {
+    group('wave L 4. Undo and history read like sentences; redo');
+    fresh();
+    var p = Store.createProject({ name: 'L bear' });
+    ids.push(p.id);
+    Store.updatePart(p.id, p.parts[0].id, { name: 'Body' });
+    var pid = p.parts[0].id;
+    Store.tapStitch(p.id, pid);
+    assertEqual(Store.undoLabel(), 'Stitch 1 on Body', 'undoLabel after a stitch');
+    Store.tapRow(p.id, pid);
+    assertEqual(Store.undoLabel(), 'Finished row 1 on Body', 'after a row');
+    Store.tapRow(p.id, pid);
+    Store.tapRow(p.id, pid);
+    var j = Store.journal(p.id);
+    assertEqual(j[0].label, 'Finished rows 1–3 on Body', 'the journal merges rows worked in a run');
+    assertEqual(j[1] && j[1].label, 'Counted 1 stitch on Body', 'and keeps the stitch line before it');
+    assertTrue(Store.undo(), 'undo');
+    assertEqual(Store.lastUndone().label, 'Finished row 3 on Body', 'lastUndone() says what was undone');
+    assertEqual(Store.journal(p.id)[0].label, 'Finished rows 1–2 on Body', 'and the journal follows the undo');
+    assertEqual([Store.canRedo(), Store.redoLabel()], [true, 'Finished row 3 on Body'], 'redo is offered, with its label');
+    assertTrue(Store.redo(), 'redo');
+    assertEqual(Store.project(p.id).parts[0].row, 3, 'redo puts row 3 back');
+    assertEqual(Store.undoLabel(), 'Finished row 3 on Body', 'and it can be undone again');
+    Store.undo();
+    Store.tapStitch(p.id, pid);
+    assertEqual(Store.canRedo(), false, 'a new change ends the redo');
+    Store.finishProject(p.id, { force: true });
+    assertEqual(Store.undoLabel(), 'Marked L bear as finished', 'a status change');
+    var t = Store.today(p.id);
+    assertTrue(/^Today: 2 rows, 2 stitches$/.test(t.words), 'today() sums the day in words', t.words);
+    // a craft's own count event
+    Store.registerCraft(heavyCraftDef('zzlabel', 0, true));
+    var x = Store.createProject({ name: 'L chart', craft: 'zzlabel', craftData: cdOf(1) });
+    ids.push(x.id);
+    Store.updateCraftData(x.id, function (cd) { cd.progress.count = 12; });
+    Store.counted({ projectId: x.id, n: 12, unit: 'stitch', part: 'DMC 310' });
+    assertEqual(Store.undoLabel(), 'Marked 12 stitches of DMC 310', 'a craft mark reads as the count event said it');
+    Store.updateCraftData(x.id, function (cd) { cd.progress.count = 40; });
+    Store.counted({ projectId: x.id, n: 28, unit: 'stitch', part: 'DMC 310' });
+    assertEqual(Store.journal(x.id)[0].label, 'Marked 40 stitches of DMC 310', 'the journal line grows while the same work goes on');
+    assertEqual(Store.undoLabel(), 'Marked 28 stitches of DMC 310', 'while undo names just the last action');
+    Store.counted({ projectId: x.id, n: 1, unit: 'step', label: 'Sewed the side seams' });
+    assertEqual(Store.journal(x.id)[0].label, 'Sewed the side seams', 'a craft may pass its own label');
+    Store.flush();
+    Store.__setKeyForTests(K);
+    assertEqual(Store.journal(x.id).length, 2, 'the journal survives a reload');
+    assertEqual(Store.canRedo(), false, 'redo does not');
+  });
+
+  /* ---- L5 samples ------------------------------------------------------ */
+  step(function () {
+    group('wave L 5. Sample projects: idempotent, cleanly removed, never "work to back up"');
+    fresh();
+    var s1 = Store.createSample('crochet', { name: 'Sample: Little bunny', emoji: '🐰', checklist: ['Stuff it'] });
+    var s2 = Store.createSample('crochet', { name: 'Another' });
+    assertEqual(s1 && s2 && s1.id === s2.id, true, 'a second call returns the same sample');
+    assertEqual([Store.isSample(s1.id), Store.sampleFor('crochet') === s1, s1.checklist[0].text], [true, true, 'Stuff it'], 'marked as a sample');
+    assertEqual(Store.backupStatus().due, false, 'a sample alone never asks for a backup');
+    assertEqual(Store.backupFacts().changedSince, 0, 'and is not "changed since the last backup"');
+    Store.flush();
+    Store.__setKeyForTests(K);
+    assertEqual(Store.project(s1.id).sample, 'crochet', 'the flag survives a reload');
+    var key = 'p:' + s1.id + ':page:1';
+    return B.put(key, 'x').then(function () {
+      return Store.removeSample('crochet');
+    }).then(function (ok) {
+      assertTrue(ok && !Store.project(s1.id), 'removeSample takes it away');
+      return B.keys('p:' + s1.id + ':');
+    }).then(function (keys) {
+      assertEqual(keys.length, 0, 'with its IndexedDB entries');
+      assertEqual(Store.canUndo(), false, 'and no undo step that would bring it back');
+    });
+  });
+
+  /* ---- L6 backup facts, persist ---------------------------------------- */
+  step(function () {
+    group('wave L 6. Backup facts and persistent storage');
+    fresh();
+    assertEqual(Store.backupFacts().words, 'Nothing to back up yet', 'a fresh install');
+    var p = Store.createProject({ name: 'L facts' });
+    ids.push(p.id);
+    assertEqual([Store.backupFacts().never, Store.backupFacts().words], [true, 'Never backed up'], 'work, never backed up');
+    Store.exportJSON();
+    assertEqual(Store.backupFacts().words, 'Last backed up today · nothing changed since', 'just after a backup');
+    return sleep(5).then(function () {
+      Store.tapRow(p.id, p.parts[0].id);
+      var f = Store.backupFacts();
+      assertEqual([f.changedSince, f.changedNames[0], f.words], [1, 'L facts', 'Last backed up today · 1 project changed since'], 'a change after it is counted');
+      assertEqual(f.kind, 'json', 'and which kind of backup it was');
+      return Store.persistInfo();
+    }).then(function (pi) {
+      assertTrue(pi && typeof pi.supported === 'boolean', 'persistInfo says whether the browser can keep data for sure');
+      return Store.askPersistIfSensible();
+    }).then(function (ans) {
+      assertTrue(ans === true || ans === false || ans === null, 'askPersistIfSensible asks once there is real work (or says it did not)');
+      return Store.askPersistIfSensible();
+    }).then(function (ans2) {
+      assertTrue(ans2 === null || ans2 === true, 'and not again within the week');
+    });
+  });
+
+  /* ---- L7 storage report ----------------------------------------------- */
+  step(function () {
+    group('wave L 7. Storage that explains itself');
+    fresh();
+    var f = Store.createProject({ name: 'L finished' });
+    ids.push(f.id);
+    Store.finishProject(f.id, { force: true });
+    Store.flush();
+    var page = new Blob([new Uint8Array(30000)], { type: 'image/jpeg' });
+    return B.putMany([
+      { key: 'p:' + f.id + ':chartpage:1', value: page },
+      { key: 'p:' + f.id + ':photo:1', value: new Blob([new Uint8Array(5000)], { type: 'image/jpeg' }) }
+    ]).then(function () { return Store.storageReport(); }).then(function (rep) {
+      var row = rep.projects.filter(function (x) { return x.id === f.id; })[0];
+      assertEqual([row && row.kinds.pages, row && row.kinds.photos], [30000, 5000], 'per project, by kind (pages, photos)');
+      var item = rep.free.filter(function (x) { return x.id === 'finishedPages'; })[0];
+      assertTrue(!!item && item.bytes >= 30000 && /^Remove the page pictures of finished projects: \d+ KB$/.test(item.label),
+        'it offers to free the page pictures of finished projects, with the size', item && item.label);
+      assertTrue(typeof rep.local === 'number' && rep.local > 0, 'localStorage is counted');
+      return Store.freeSpace('finishedPages');
+    }).then(function (res) {
+      assertTrue(res.count >= 1, 'freeSpace removes them');
+      return B.keys('p:' + f.id + ':');
+    }).then(function (keys) {
+      assertEqual(keys, ['p:' + f.id + ':photo:1'], 'only the page pictures went; the photo stays');
+      assertTrue(/full/.test(Store.storageWords('quota')) && /Settings → Storage/.test(Store.storageWords('quota')),
+        'a full-storage message says what happened and where to go');
+      return Store.spaceCheck(1024);
+    }).then(function (sc) {
+      assertEqual(sc.ok, true, 'spaceCheck: 1 KB fits');
+      var errs = [];
+      var un = Store.onStorageError(function (e) { errs.push(e); });
+      stubSetItem(function (k, v) { if (k === Store.KEY) { var e = new Error('full'); e.name = 'QuotaExceededError'; throw e; } return origSetItem.call(this, k, v); });
+      Store.tapRow(f.id, f.parts[0].id);
+      Store.flush();
+      unstubSetItem();
+      un();
+      assertTrue(errs[0] && errs[0].where === 'localStorage' && /not saved yet/.test(errs[0].words || ''),
+        'a failed write is an event with where and a plain sentence', errs[0] && errs[0].words);
+      Store.flush();
+    });
+  });
+
+  /* ---- L8 templates over 256 KB ---------------------------------------- */
+  step(function () {
+    group('wave L 8. A template over 256 KB moves to IndexedDB instead of being refused');
+    fresh();
+    var big = { chart: bigString(300000, 4) };
+    var t = Store.saveTemplate({ name: 'L big template', craft: 'zzbigtpl', parts: [{ name: 'Main', makeCount: 1 }], craftData: big });
+    assertEqual(Store.templateState(t.id), 'ready', 'saved, not refused');
+    return sleep(200).then(function () {
+      Store.flush();
+      var disk = JSON.parse(window.localStorage.getItem(K)).templates.filter(function (x) { return x.id === t.id; })[0];
+      assertTrue(!!disk && disk.craftData === null && !!disk.craftDataBlob, 'localStorage keeps a pointer, not the chart');
+      assertTrue(window.localStorage.getItem(K).length < 100000, 'and stays small');
+      Store.__setKeyForTests(K);
+      assertEqual(Store.templateState(t.id), 'loading', 'after a reload it loads in the background');
+      return Store.whenTemplateReady(t.id);
+    }).then(function (st) {
+      assertEqual(st, 'ready', 'whenTemplateReady');
+      assertEqual(Store.template(t.id).craftData.chart.length, 300000, 'whole');
+      var pr = Store.createProject({ templateId: t.id, name: 'L from big' });
+      ids.push(pr.id);
+      assertEqual(pr.craftData.chart.length, 300000, 'a project made from it gets the whole chart');
+      var ex = JSON.parse(Store.exportJSON()).templates.filter(function (x) { return x.id === t.id; })[0];
+      assertEqual(ex.craftData.chart.length, 300000, 'a backup carries it inline');
+      Store.deleteTemplate(t.id);
+      return sleep(100).then(function () { return B.keys('t:' + t.id + ':'); });
+    }).then(function (keys) {
+      assertEqual(keys.length, 0, 'deleting the template deletes its blob');
+    });
+  });
+
+  /* ---- L9 export complete, pace after midnight, perf ------------------- */
+  step(function () {
+    group('wave L 9. A quick JSON export never leaves a chart behind; pace just after midnight');
+    fresh();
+    var h = Store.createProject({ name: 'L export', craft: 'zzheavyL', craftData: cdOf(7) });
+    ids.push(h.id);
+    Store.flush();
+    return Store.heavyIdle().then(function () {
+      Store.flush();
+      Store.__setKeyForTests(K);
+      assertEqual(Store.heavyState(h.id), 'unloaded', 'unloaded after a reload');
+      return Store.exportJSONComplete();
+    }).then(function (txt) {
+      var p = JSON.parse(txt).projects.filter(function (x) { return x.id === h.id; })[0];
+      assertTrue(!p.heavy && p.craftData.grid.cells.length === 50000, 'exportJSONComplete has the chart inline');
+      var realNow = Date.now;
+      var mid = new Date(); mid.setHours(0, 10, 0, 0);
+      var fake = mid.getTime();
+      Date.now = function () { return fake; };
+      try {
+        var pc = Store.createProject({ name: 'L midnight' });
+        ids.push(pc.id);
+        var day = 86400000;
+        var start = fake - 31 * 60000;
+        var m0 = new Date(fake); m0.setHours(0, 0, 0, 0);
+        if (start < m0.getTime()) start = m0.getTime() + 60000;
+        for (var d = 5; d >= 0; d--) for (var e = 0; e < 6; e++) Store.counted({ projectId: pc.id, n: 50, unit: 'stitch', at: start - d * day + e * 6 * 60000 });
+        var pz = Store.pace(pc.id, { remaining: 3000 });
+        assertEqual([pz.streak, pz.perDay, pz.today], [6, 300, 300], 'at 00:10 the six-day streak and today\'s count hold (the old test failed here)');
+      } finally { Date.now = realNow; }
+    });
+  });
+
+  step(function () {
+    group('wave L 10. Measured: cold start with 50 projects, and a tap');
+    fresh();
+    var pat = '';
+    for (var r = 1; r <= 400; r++) pat += 'Rnd ' + r + ': (sc in next 4 sts, inc) 6 times. (' + (r * 6) + ')\n';
+    var made = [];
+    for (var i = 0; i < 50; i++) {
+      if (i % 5 === 0) {
+        made.push(Store.createProject({ name: 'L chart ' + i, craft: 'zzheavyL', craftData: cdOf(100 + i) }));
+      } else {
+        var p = Store.createProject({ name: 'L long ' + i });
+        Store.updatePart(p.id, p.parts[0].id, { patternText: pat });
+        made.push(p);
+      }
+    }
+    made.forEach(function (p) { ids.push(p.id); });
+    Store.flush();
+    return Store.heavyIdle().then(function () {
+      Store.flush();
+      var bytes = window.localStorage.getItem(K).length;
+      var times = [];
+      for (var k = 0; k < 5; k++) {
+        var t0 = performance.now();
+        Store.__setKeyForTests(K);
+        times.push(performance.now() - t0);
+      }
+      var pf = Store.perf();
+      log(true, 'measured: cold start of 50 projects (40 with a 400-round pattern, 10 charts in IndexedDB), ' +
+        bytes + ' chars in localStorage: ' + median(times).toFixed(1) + ' ms median of 5 (parse ' + pf.parseMs + ' ms, the rest ' + pf.normalizeMs + ' ms)');
+      assertTrue(median(times) < 1500, 'cold start stays well under the 2 s budget on this machine', median(times).toFixed(1) + ' ms');
+      var tp = Store.projects().filter(function (x) { return x.parts[0].patternText; })[0];
+      Store.tapStitch(tp.id, tp.parts[0].id);   // warm the line cache
+      var t1 = performance.now();
+      for (var n = 0; n < 200; n++) Store.tapStitch(tp.id, tp.parts[0].id);
+      var per = (performance.now() - t1) / 200;
+      log(true, 'measured: a counter tap on a project with a 400-round pattern, ' + per.toFixed(3) + ' ms of store work (mean of 200)');
+      assertTrue(per < 1, 'a tap\'s store work is under 1 ms', per.toFixed(3) + ' ms');
+      Store.flush();
+      var w = Store.perf().lastWriteMs;
+      log(true, 'measured: the debounced write itself (all 50 projects), ' + w + ' ms');
+    });
+  });
+
+  step(function () {
+    group('wave L 11. Where a target came from; notes that belong to a round (counter-ux asks)');
+    fresh();
+    var p = Store.createProject({ name: 'L notes' });
+    ids.push(p.id);
+    var pid = p.parts[0].id;
+    assertEqual(Store.targetInfo(Store.project(p.id).parts[0]).source, null, 'no target, no source');
+    Store.importPatternSections(p.id, [{ name: 'Main', text: 'Rnd 1: 6 sc in ring. (6)\nRnd 2: inc in each st around. (12)\nRnd 3: (sc, inc) 6 times. (18)' }]);
+    var pt = Store.project(p.id).parts[0];
+    assertEqual([pt.targetRows, Store.targetInfo(pt).source, Store.targetInfo(pt).words], [3, 'pattern', 'from the pattern'], 'an imported target is the pattern\'s');
+    Store.updatePart(p.id, pt.id, { targetRows: 5 });
+    pt = Store.project(p.id).parts[0];
+    assertEqual([Store.targetInfo(pt).source, Store.targetInfo(pt).words], ['user', 'you set this'], 'one typed in the part editor is the maker\'s');
+    var old = JSON.parse(JSON.stringify(pt)); delete old.targetSource; old.targetRows = 9;
+    assertEqual(Store.targetInfo(old).source, 'unknown', 'a part saved before wave L reads as unknown');
+    var n1 = Store.addRowNote(p.id, pt.id, 2, 'Switch to the blue yarn here', { keep: true });
+    Store.addRowNote(p.id, pt.id, 3, 'Place a marker');
+    Store.addRowNote(p.id, pt.id, 7, 'Knit note', { key: 'k:stretch1:4' });
+    assertEqual(Store.rowNotes(Store.project(p.id).parts[0], 2).map(function (n) { return n.text; }), ['Switch to the blue yarn here'], 'notes on round 2');
+    assertEqual(Store.rowNotes(Store.project(p.id).parts[0], 7).length, 0, 'a note made with a stable row id is not found by number');
+    assertEqual(Store.rowNotes(Store.project(p.id).parts[0], 12, { key: 'k:stretch1:4' }).length, 1, 'but by its id, wherever the row moved');
+    assertEqual(Store.undoLabel(), 'Added a note to round 7 of Main', 'adding a note is one undo step, with a label (in the part\'s own word: it is worked in rounds)');
+    Store.undo();
+    assertEqual((Store.project(p.id).parts[0].rowNotes || []).length, 2, 'undo takes it back');
+    Store.editRowNote(p.id, n1.id, { text: 'Switch to blue' });
+    assertEqual(Store.rowNotes(Store.project(p.id).parts[0], 2)[0].text, 'Switch to blue', 'edit');
+    var tpl = Store.saveTemplate(Store.templateFromProject(p.id));
+    assertEqual((tpl.parts[0].rowNotes || []).map(function (n) { return n.text; }), ['Switch to blue'], 'a template keeps only the notes marked "keep for next time"');
+    var q = Store.createProject({ templateId: tpl.id });
+    ids.push(q.id);
+    assertEqual(Store.rowNotes(q.parts[0], 2).length === 1 && q.parts[0].rowNotes[0].id !== n1.id, true, 'and a project made from it gets them (fresh ids)');
+    var ex = JSON.parse(Store.exportProjectJSON(p.id)).projects[0];
+    assertEqual(ex.parts[0].rowNotes.length, 2, 'backups carry the notes');
+    assertTrue(Store.removeRowNote(p.id, n1.id) && Store.rowNotes(Store.project(p.id).parts[0], 2).length === 0, 'remove');
+    Store.deleteTemplate(tpl.id);
+    // counter-ux: the part's own word in every undo / history line
+    assertEqual(Store.project(p.id).countMode, 'rows', '(the project itself counts rows)');
+    Store.tapRow(p.id, pt.id);
+    assertEqual(Store.undoLabel(), 'Finished round 1 on Main', 'a part worked in rounds says "round" in the undo label');
+    Store.tapRow(p.id, pt.id);
+    assertEqual(Store.journal(p.id)[0].label, 'Finished rounds 1–2 on Main', 'and in the history');
+    Store.undo();
+    assertEqual([Store.lastUndone().label, Store.redoLabel()], ['Finished round 2 on Main', 'Finished round 2 on Main'], 'and after an undo, and for redo');
+    assertTrue(/^Today: 1 round/.test(Store.today(p.id).words), 'and in today\'s line', Store.today(p.id).words);
+  });
+
+  step(function () {
+    return Promise.all(ids.map(function (id) { return B.deletePrefix('p:' + id + ':'); })).then(function () {
+      return Store.__snap.wipe();
+    }).then(function () {
+      Store.__setKeyForTests(K2);
+      return Store.__snap.wipe();
+    }).then(function () {
+      window.localStorage.removeItem(K2);
+      Store.__setKeyForTests(K);
+    });
+  });
+  return chain;
+}
+
 var summaryEl = document.getElementById('summary');
 
 Store.requestPersist().then(function (granted) {
@@ -2157,6 +2735,8 @@ Store.requestPersist().then(function (granted) {
   log(false, 'requestPersist() never rejects');
 }).then(function () {
   return waveK();
+}).then(function () {
+  return waveL();
 }).then(finish, function (err) {
   log(false, 'wave K: unexpected rejection', String(err && err.stack ? err.stack : err));
   finish();

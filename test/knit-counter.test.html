@@ -1591,7 +1591,15 @@ group('23. wave K (knit-store) P5: rows counted from charts');
   // an unknown cell: that row and every row after it have no count
   Store.setChartPages(cp.id, [{ page: 2, name: 'Crown', noImage: true, chart: { name: 'Crown', rows: 4, cols: 6, cells: [['k']], unknownRow: 3 } }], { undo: false });
   var cnt2 = [3, 4, 5, 6].map(function (r) { return Store.targetFor(Store.project(cp.id).parts[0], r); });
-  eq(cnt2, [36, 30, null, 24], 'a chart row with an unknown cell has no count (the line\'s printed 24 still ends the block)');
+  // wave L (knit-engine): ...unless the rows on each side pin it down: it takes
+  // what row 2 made (5 per repeat) and makes what row 4 takes (5): 30
+  eq(cnt2, [36, 30, 30, 24], 'a chart row with an unknown cell between two read rows takes its count from them (30)');
+  var lnU = Store.lineForRow(Store.project(cp.id).parts[0], 5);
+  eq(lnU && lnU.countsInferred, [5], '... and the line says which row was pinned that way (countsInferred)');
+  // an unknown cell on the first chart row (nothing below it read): no count from there on
+  Store.setChartPages(cp.id, [{ page: 2, name: 'Crown', noImage: true, chart: { name: 'Crown', rows: 4, cols: 6, cells: [['k']], unknownRow: 1 } }], { undo: false });
+  var cnt3 = [3, 4, 5, 6].map(function (r) { return Store.targetFor(Store.project(cp.id).parts[0], r); });
+  eq(cnt3, [null, null, null, 24], 'an unknown cell on the first chart row: that row and every row after it have no count (the line\'s printed 24 still ends the block)');
   window.KnitChart = REAL;
 })();
 
@@ -1716,6 +1724,42 @@ Store.__setKeyForTests(REAL_KEY);
  * ====================================================================== */
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+group('wave L (knit-engine): sides, row keys, pieces');
+(function () {
+  Store.registerCraftParser('knitting', FakeKnits);
+  // a lace section with no RS / WS tags: every even row is a plain purl row
+  var LC = fixture('lace-purl-rows', [
+    L(0, 'Start with 20 sts.', { kind: 'setup', count: 20 }),
+    L(1, 'Row 1: K7, k2tog, yo, k1, yo, ssk, k7 (20 sts).', { count: 20 }),
+    L(2, 'Row 2: P20 (20 sts).', { count: 20 }),
+    L(3, 'Row 3: K6, k2tog, yo, k3, yo, ssk, k6 (20 sts).', { count: 20 }),
+    L(4, 'Row 4: P20 (20 sts).', { count: 20 }),
+    L(5, 'Row 5: K5, k2tog, yo, k5, yo, ssk, k5 (20 sts).', { count: 20 }),
+    L(6, 'Row 6: Purl.', { count: 20 })
+  ]);
+  var lp = knitProject('Lace', [{ name: 'Part 1', patternText: LC }]);
+  var lprt = Store.project(lp.id).parts[0];
+  Store.jumpToRow(lp.id, lprt.id, 3);
+  var s3 = Store.sideInfo(Store.part(Store.project(lp.id), lprt.id));
+  Store.jumpToRow(lp.id, lprt.id, 4);
+  var s4 = Store.sideInfo(Store.part(Store.project(lp.id), lprt.id));
+  eq([s3.side, s3.source, s4.side], ['rs', 'inferred', 'ws'], 'untagged lace: the plain purl rows are the WS (source "inferred"), never "RS?"');
+  // a round line: no side
+  var RD = fixture('every-round', [
+    L(0, 'Start with 48 sts.', { kind: 'setup', count: 48 }),
+    L(1, 'Knit even every round until foot measures 6".', { kind: 'row', count: 48 })
+  ]);
+  var rp = knitProject('Rounds', [{ name: 'Foot', patternText: RD }]);
+  eq(Store.sideInfo(Store.project(rp.id).parts[0]).inRound, true, '"Knit even every round" is worked in rounds (no RS / WS)');
+  // the stable row key
+  var kp = Store.project(lp.id).parts[0];
+  var k5 = Store.knitRowKey(kp, 5);
+  ok(typeof k5 === 'string' && /^L\d+:[a-z0-9]{1,6}#\d+$/.test(k5), 'Store.knitRowKey gives "L<index>:<hash>#<k>"', k5);
+  eq(Store.knitRowFromKey(kp, k5), 5, '... and Store.knitRowFromKey finds the row again');
+  eq(Store.knitRowFromKey(kp, 'L99:zzzzzz#0'), null, '... a key for a line that is gone is null (never another row)');
+  eq(Store.knitPieces(Store.project(lp.id)).length, 1, 'Store.knitPieces lists one entry per piece');
+})();
 
 function runAppTests() {
   group('15. knit-qa: the app (index.html in an iframe, private storage key)');

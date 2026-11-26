@@ -186,6 +186,7 @@
     }
 
     function placed(w, h) {
+      lastF = frameSize();
       st.iw = w || 1;
       st.ih = h || 1;
       stage.style.width = st.iw + 'px';
@@ -339,6 +340,27 @@
     frame.addEventListener('wheel', wheel, { passive: false });
     frame.addEventListener('keydown', key);
 
+    // wave L round 5 (sewist): refit when the frame changes size (the phone turns, a sheet
+    // finishes opening, Sewing mode goes sideways). At fit it stays fit; zoomed in, the
+    // middle of what you were looking at stays in the middle.
+    var lastF = frameSize();
+    function refit() {
+      if (destroyed || !st.iw) return;
+      var f = frameSize();
+      if (Math.abs(f.w - lastF.w) < 1 && Math.abs(f.h - lastF.h) < 1) return;
+      var wasFit = st.s <= st.fitS * 1.02;
+      var cx = (lastF.w / 2 - st.tx) / st.s, cy = (lastF.h / 2 - st.ty) / st.s;
+      lastF = f;
+      st.fitS = fitScale(st.iw, st.ih, f.w, f.h);
+      if (wasFit) { fit(); return; }
+      lookAt(cx, cy, st.s);
+    }
+    var ro = null;
+    if (typeof window.ResizeObserver === 'function') {
+      try { ro = new window.ResizeObserver(function () { refit(); }); ro.observe(frame); } catch (e) { ro = null; }
+    }
+    if (!ro) window.addEventListener('resize', refit);
+
     var viewer = {
       show: show,
       index: function () { return idx; },
@@ -349,9 +371,11 @@
       lookAt: lookAt,
       state: function () { return { s: st.s, tx: st.tx, ty: st.ty, fitS: st.fitS, iw: st.iw, ih: st.ih }; },
       outlined: function () { return !mark.hidden; },
+      refit: refit,
       destroy: function () {
         destroyed = true;
         token++;
+        if (ro) { try { ro.disconnect(); } catch (e) { /* ignore */ } } else window.removeEventListener('resize', refit);
         revoke();
         frame.removeEventListener('pointerdown', down);
         frame.removeEventListener('pointermove', move);

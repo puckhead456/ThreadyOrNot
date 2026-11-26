@@ -125,6 +125,21 @@ var PV = window.PageViewer;
   await tick(20);
   eq(v.index(), 1, 'show() clamps to the last page');
 
+  group('wave L: it refits when the frame changes size (the phone turns)');
+  k('Home');
+  var fitBefore = v.state().fitS;
+  var oldCss = frame.style.cssText;
+  frame.style.width = (frame.getBoundingClientRect().width * 2) + 'px';
+  frame.style.height = (frame.getBoundingClientRect().height * 2) + 'px';
+  await tick(120);
+  if (typeof v.refit === 'function') v.refit();
+  var sw = v.state();
+  ok(sw.fitS > fitBefore * 1.5 && Math.abs(sw.s - sw.fitS) < 1e-6, 'at fit it stays fitted to the bigger frame', fitBefore + ' → ' + sw.fitS);
+  frame.style.cssText = oldCss;
+  await tick(120);
+  if (typeof v.refit === 'function') v.refit();
+  near(v.state().fitS, fitBefore, 0.001, 'and back again');
+
   group('a missing page says so');
   var f2 = document.createElement('div');
   f2.style.cssText = 'width:200px;height:200px';

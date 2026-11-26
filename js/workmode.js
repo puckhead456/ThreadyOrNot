@@ -280,6 +280,7 @@
       hud.appendChild(panel);
       host.appendChild(hud);
       s.hud = hud;
+      applyHand();
 
       if (typeof spec.build === 'function') call(spec.build, spec, n, api);
 
@@ -424,6 +425,14 @@
             var cell = el('div', 'work-cell' + (c.over ? ' over' : '') + (c.cls ? ' ' + c.cls : ''));
             if (c.cap) cell.appendChild(el('div', 'work-cap', c.cap));
             var line = el('div', 'work-numline');
+            // wave L (for xs-ux): `swatch: '#hex'` — the current colour beside the
+            // big value; a bordered chip, never the only signal (the cap / sub name it)
+            if (typeof c.swatch === 'string' && /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(c.swatch)) {
+              var sw = el('span', 'work-swatch');
+              sw.style.backgroundColor = c.swatch;
+              sw.setAttribute('aria-hidden', 'true');
+              line.appendChild(sw);
+            }
             line.appendChild(el('span', 'work-big', c.big === undefined || c.big === null ? '' : c.big));
             line.appendChild(el('span', 'work-of', c.of || ''));
             cell.appendChild(line);
@@ -464,6 +473,8 @@
         }
         n.tip.hidden = !r.tip;
         if (r.tip) n.tip.textContent = r.tip;
+        // wave L: no next and no tip — the foot's scrim must not leave a strip
+        n.foot.classList.toggle('work-foot-empty', !nx && !r.tip);
       }
       return r;
     }
@@ -491,19 +502,53 @@
       });
     }
 
+    /* wave L (counter-ux): left- or right-handed corner buttons. A per-device
+       convenience (localStorage, guarded), the same in every craft: the count
+       and row buttons move to the side of the hand that is free. */
+    var HAND_KEY = 'thready.workHand';
+    function handLeft() {
+      try { return window.localStorage.getItem(HAND_KEY) === 'left'; } catch (e) { return false; }
+    }
+    function applyHand() {
+      if (!s.hud) return;
+      var left = handLeft();
+      s.hud.classList.toggle('work-left', left);
+      if (!s.nodes.panel) return;
+      Array.prototype.forEach.call(s.nodes.panel.querySelectorAll('.work-hand'), function (b) {
+        b.classList.toggle('on', left);
+        b.setAttribute('aria-pressed', left ? 'true' : 'false');
+      });
+    }
+    function handButton() {
+      var b = button('btn work-hand', '✋ Buttons on the left', 'Put the row buttons on the left, for the left hand');
+      b.addEventListener('click', function () {
+        var next = handLeft() ? 'right' : 'left';
+        try { window.localStorage.setItem(HAND_KEY, next); } catch (e) { /* this visit only */ }
+        if (s.hud) s.hud.classList.toggle('work-left', next === 'left');
+        applyHand();
+        call(env.announce, env, next === 'left' ? 'Row buttons on the left' : 'Row buttons on the right');
+      });
+      return b;
+    }
+
     function buildPanel() {
       var panel = s.nodes.panel;
       clear(panel);
       call(spec.panel, spec, panel, api);
+      var acts = panel.querySelector('.work-actions');
       if (!panel.querySelector('.work-awake')) {
         var aw = awakeButton();
         if (aw) {
-          var acts = el('div', 'work-actions');
+          if (!acts) { acts = el('div', 'work-actions'); panel.appendChild(acts); }
           acts.appendChild(aw);
-          panel.appendChild(acts);
         }
       }
+      if (spec.buttons !== false && !panel.querySelector('.work-hand')) {
+        if (!acts) { acts = el('div', 'work-actions'); panel.appendChild(acts); }
+        acts.appendChild(handButton());
+      }
       syncAwake();
+      applyHand();
     }
 
     function setPanel(open) {
@@ -543,10 +588,39 @@
       var bt = n.btns.getBoundingClientRect();
       var ft = n.foot.getBoundingClientRect();
       var top, bottom, left = 8, right = 8;
-      if (mq(SIDE_MQ)) {
+      // wave L (counter-ux, for sew-ux): on its side the readout column has a
+      // fixed height; when the craft's hints do not fit, the column scrolls
+      // (and takes its own touches) instead of hiding the last hint behind Next
+      var side = mq(SIDE_MQ);
+      // (round 4: upright too — on a 320 × 568 phone a stretch card pushed the
+      // corner buttons off the bottom; the stack now has a ceiling and scrolls)
+      var over = n.stack.scrollHeight > n.stack.clientHeight + 1;
+      if (n.stack.classList.contains('work-stack-scroll') !== over) n.stack.classList.toggle('work-stack-scroll', over);
+      if (side) {
         left = Math.max(8, st.right - br.left + 8);
         top = Math.max(8, n.head.getBoundingClientRect().bottom - br.top + 4);
         bottom = Math.max(8, br.bottom - bt.top + 4);
+        // wave L (for xs-ux): a short readout leaves its column empty below it.
+        // A craft's own surface (a chart) gets whichever free rectangle is
+        // bigger: right of the column, or the full width under the readout.
+        if (!spec.adopt) {
+          var contentBottom = st.top;
+          for (var ci = n.stack.firstChild; ci; ci = ci.nextSibling) {
+            if (ci.nodeType === 1 && !ci.hidden) contentBottom = Math.max(contentBottom, ci.getBoundingClientRect().bottom);
+          }
+          var low2 = ft.height > 0 && !n.foot.classList.contains('work-foot-empty') ? Math.min(ft.top, bt.top) : bt.top;
+          var rightArea = (br.right - st.right - 16) * (bt.top - n.head.getBoundingClientRect().bottom);
+          var underTop = contentBottom - br.top + 6;
+          var underArea = (br.width - 16) * (low2 - contentBottom - 12);
+          if (underArea > rightArea && low2 - contentBottom > 120) {
+            left = 8;
+            top = Math.max(8, underTop);
+            bottom = Math.max(8, br.bottom - low2 + 6);
+            n.stack.classList.add('work-stack-short');
+          } else {
+            n.stack.classList.remove('work-stack-short');
+          }
+        }
       } else {
         top = Math.max(8, st.bottom - br.top + 6);
         var low = ft.height > 0 ? Math.min(ft.top, bt.top) : bt.top;

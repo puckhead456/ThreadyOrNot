@@ -221,6 +221,111 @@ function syntheticTests() {
   eq(lk9[0].mode + ',' + lk9[1].mode, 'page,page', 'numbered figures that cannot be counted: the page, not a nearby picture');
   log(/numbered/.test(lk9[0].reason), 'and the reason says why', lk9[0].reason);
 
+  group('wave L: pictures by reading order, sure / probably, the next page');
+  // two columns; a step that runs from the left column into the right one with a picture in
+  // each; a picture at the top of the right column between two parts of that step
+  var sP = 'Pockets. Place the pocket facing onto the skirt front and stitch the curved edge. Turn the facing out and press the seam allowances into the facing. Working from the wrong side of the skirt, place the pockets onto the facings and stitch them together.';
+  var sQ = 'Side seams. Stitch the right side seam with a narrow seam and neaten the edges together.';
+  var pr = { page: 7, width: W, height: H, lines: [
+    L('5. Pockets. Place the pocket facing onto the skirt', 40, 80, 290, 92),
+    L('front and stitch the curved edge.', 40, 96, 290, 108),
+    L('Turn the facing out and press the seam allowances', 40, 400, 290, 412),
+    L('into the facing.', 40, 416, 200, 428),
+    L('Working from the wrong side of the skirt, place the', 320, 80, 570, 92),
+    L('pockets onto the facings and stitch them together.', 320, 96, 570, 108),
+    L('6. Side seams. Stitch the right side seam with a', 320, 430, 570, 442),
+    L('narrow seam and neaten the edges together.', 320, 446, 570, 458)
+  ], images: [B(50, 130, 280, 380), B(50, 450, 280, 700), B(330, 130, 560, 380), B(330, 480, 560, 730)], drawings: [] };
+  var lr = F.link([{ text: sP, page: 7 }, { text: sQ, page: 7 }], { 7: pr });
+  eq(lr[0].mode, 'figure', 'a step running over two columns gets its pictures');
+  eq(lr[0].parts && lr[0].parts.length, 3, 'its three pictures, as separate figures');
+  log(lr[0].parts && lr[0].parts[0].x0 < 0.5 && lr[0].parts[1].x0 < 0.5 && lr[0].parts[2].x0 > 0.5 && lr[0].parts[0].y0 < lr[0].parts[1].y0,
+    'in reading order: the left column top to bottom, then the right column', JSON.stringify(lr[0].parts));
+  eq(lr[0].certainty, 'sure', 'pictures between a step\'s own lines are "sure"');
+  eq(lr[1].mode + ':' + lr[1].certainty, 'figure:sure', 'the picture after the last step\'s text, with nothing after it, is that step\'s');
+  log(/after the step's text/.test(lr[1].reason), 'reason: after the step\'s text', lr[1].reason);
+  eq(lr.filter(function (x) { return x.mode !== 'figure'; }).length, 0, 'no picture is lost');
+
+  // the step carries on over the page break: no picture on its own page, one on the next
+  var pc1 = { page: 6, width: W, height: H, lines: [
+    L('4. Waistband. Apply the fusing to the waistband pieces', 40, 700, 300, 712),
+    L('and stitch the side seams of the waistband together.', 40, 716, 300, 728)
+  ], images: [], drawings: [] };
+  var pc2 = { page: 7, width: W, height: H, lines: [
+    L('Press the seams open and turn the waistband down.', 40, 300, 300, 312),
+    L('5. Skirt. Gather the top edge of the skirt evenly.', 40, 500, 300, 512)
+  ], images: [B(40, 80, 300, 280)], drawings: [] };
+  var lc = F.link([{ text: 'Waistband. Apply the fusing to the waistband pieces and stitch the side seams of the waistband together. Press the seams open and turn the waistband down.', page: 6 },
+    { text: 'Skirt. Gather the top edge of the skirt evenly.', page: 7 }], { 6: pc1, 7: pc2 });
+  eq(lc[0].mode + ':' + lc[0].page, 'figure:7', 'a step with no picture on its page links its picture on the next page, where it carries on');
+  log(/next page/.test(lc[0].reason) && lc[0].certainty === 'sure', 'said so, and sure (between its own lines)', lc[0].reason);
+  eq(lc[1].mode, 'page', 'the next step does not get it');
+  // with a picture on its own page too: the next page's pictures come as `more`
+  var pc1b = JSON.parse(JSON.stringify(pc1));
+  pc1b.lines = [L('4. Waistband. Apply the fusing to the waistband pieces', 40, 400, 300, 412), L('and stitch the side seams of the waistband together.', 40, 416, 300, 428)];
+  pc1b.images = [B(40, 440, 300, 690)];
+  var lc2 = F.link([{ text: 'Waistband. Apply the fusing to the waistband pieces and stitch the side seams of the waistband together. Press the seams open and turn the waistband down.', page: 6 },
+    { text: 'Skirt. Gather the top edge of the skirt evenly.', page: 7 }], { 6: pc1b, 7: pc2 });
+  eq(lc2[0].page, 6, 'its own page first');
+  eq(lc2[0].more && lc2[0].more.page + ':' + lc2[0].more.parts.length, '7:1', 'and the picture where it carries on as `more`');
+
+  // a picture in a column of its own after the last step (variations, a logo) is nobody's
+  var pv = { page: 9, width: W, height: H, lines: [
+    L('8. Hem. Try the dress on and mark the hem length.', 40, 80, 290, 92),
+    L('Press the hem up twice and topstitch close to the fold.', 40, 96, 290, 108),
+    L('Variations: a longer skirt, or lace over the lining.', 40, 300, 290, 312),
+    L('Try a contrast fabric for the waistband and pockets.', 40, 316, 290, 328)
+  ], images: [B(340, 80, 560, 400), B(400, 450, 500, 520)], drawings: [] };
+  var lv = F.link([{ text: 'Hem. Try the dress on and mark the hem length. Press the hem up twice and topstitch close to the fold.', page: 9 },
+    { text: 'Variations: a longer skirt, or lace over the lining. Try a contrast fabric for the waistband and pockets.', page: 9 }], { 9: pv });
+  eq(lv[0].mode + ',' + lv[1].mode, 'page,page', 'pictures in a column of their own after the steps (variations, a logo) are given to no step');
+  // a key at the top of the page, before any step: nobody's
+  var pk = { page: 2, width: W, height: H, lines: [
+    L('1. Prepping. Print the pattern and cut out all pieces.', 40, 200, 560, 212),
+    L('Trace the pieces onto the wrong side of the fabric.', 40, 216, 560, 228)
+  ], images: [B(400, 120, 560, 180)], drawings: [] };
+  eq(F.link([{ text: 'Prepping. Print the pattern and cut out all pieces. Trace the pieces onto the wrong side of the fabric.', page: 2 }], { 2: pk })[0].mode, 'page',
+    'a key printed above the first step is not its picture');
+  // a labelled picture another step names is not given to a step by position
+  var pl = { page: 7, width: W, height: H, lines: [
+    L('9. Stop stitching before the corner (Diagram B1).', 40, 80, 290, 92),
+    L('Fold the strip up at 45 degrees (Diagram B2).', 40, 96, 290, 108),
+    L('10. Trim the seam and press it open. Turn the binding', 320, 80, 570, 92),
+    L('to the back of the quilt and stitch it by hand.', 320, 96, 570, 108),
+    L('DIAGRAM B1', 340, 200, 420, 210)
+  ], images: [], drawings: [{ box: { x0: 330, y0: 130, x1: 560, y1: 330 }, paths: 20 }] };
+  var ll = F.link([{ text: 'Stop stitching before the corner (Diagram B1). Fold the strip up at 45 degrees (Diagram B2).', page: 7 },
+    { text: 'Trim the seam and press it open. Turn the binding to the back of the quilt and stitch it by hand.', page: 7 }], { 7: pl });
+  eq(ll[0].mode, 'figure', 'the step that names "Diagram B1" gets it');
+  eq(ll[1].mode, 'page', 'the step printed above it does not');
+  // text running beside a drawing on a full-width line is cut off the crop
+  var pt = { page: 2, width: W, height: H, lines: [
+    L('1. Place the flap interfacing panel over the stabiliser and fuse it in place.', 40, 100, 480, 112),
+    L('Repeat for the main panel, centring the stabiliser on it.', 40, 116, 470, 128)
+  ], images: [B(300, 90, 560, 300)], drawings: [] };
+  var lt = F.link([{ text: 'Place the flap interfacing panel over the stabiliser and fuse it in place. Repeat for the main panel, centring the stabiliser on it.', page: 2 }], { 2: pt });
+  log(lt[0].mode === 'figure' && lt[0].rect.x0 > 470 / W, 'a drawing with the step\'s own text running into it: the crop starts after the text', JSON.stringify(lt[0].rect));
+  // pictures that overlap a little are counted one by one
+  var po = { page: 11, width: W, height: H, lines: [
+    L('2. Pockets. Sew round the pocket (Figure 5).', 300, 100, 570, 112),
+    L('Pin the pocket to the back (Figure 6).', 300, 116, 570, 128)
+  ], images: [B(40, 100, 250, 300), B(120, 280, 260, 500)], drawings: [] };
+  var lo = F.link([{ text: 'Pockets. Sew round the pocket (Figure 5). Pin the pocket to the back (Figure 6).', page: 11 }], { 11: po });
+  eq(lo[0].mode + ':' + (lo[0].parts || []).length, 'figure:2', 'two numbered pictures that overlap still count as two');
+  eq(lo[0].certainty, 'probably', 'figures placed by counting are "probably"');
+  // a label inside a captioned drawing does not block it
+  var pg9 = { page: 7, width: W, height: H, lines: [
+    L('Stop stitching a quarter inch before the edge (Diagram B1).', 40, 80, 300, 92),
+    L('Stop stitching before you reach the last few inches of the edge.', 320, 80, 570, 92),
+    L('DIAGRAM B1', 340, 200, 420, 210), L('Stop stitching here', 430, 220, 520, 230)
+  ], images: [], drawings: [{ box: { x0: 330, y0: 190, x1: 560, y1: 330 }, paths: 20 }] };
+  var l9 = F.link([{ text: 'Stop stitching a quarter inch before the edge (Diagram B1).', page: 7 }, { text: 'Stop stitching before you reach the last few inches of the edge. Stop stitching here.', page: 7 }], { 7: pg9 });
+  eq(l9[0].mode, 'figure', 'a short label inside the drawing is not another step\'s text');
+  // page-edge decoration does not glue a figure to the page
+  var pe = { page: 5, width: 612, height: 792, lines: [L('4. Assemble each block by rows following', 63, 112, 288, 122), L('the diagram below.', 63, 126, 160, 136)],
+    images: [B(0, 0, 41, 792), B(89, 183, 551, 628)], drawings: [] };
+  eq(F.link([{ text: 'Assemble each block by rows following the diagram below.', page: 5 }], { 5: pe })[0].mode, 'figure', 'a decorative strip down the page edge does not swallow the figure');
+
   group('assignLines (order-independent)');
   var own = F._assignLines([L('stitch the side seam and press it open', 0, 0, 10, 10), L('unrelated line here', 0, 20, 10, 30)],
     [{ text: 'First, stitch the side seam and press it open towards the back.' }]);
@@ -329,6 +434,44 @@ function syntheticTests() {
   eq(fm && fm.rows + 'x' + fm.cols, '2x3', 'corner labels split from one line: 2 rows of 3');
   eq(fm && fm.tiles.map(function (t) { return t.page; }).join(','), '1,2,3,4,5,6', 'in order');
 
+  group('wave L: the booklet\'s own picture of each quilt unit');
+  (function () {
+    var pu = { page: 9, width: 600, height: 800, lines: [
+      L('Draw a diagonal line across the wrong side of the squares and sew on the line.', 40, 80, 560, 92),
+      L('Unit 2a   Unit 2b', 100, 262, 300, 274),
+      L('Make 4    Make 4', 100, 276, 300, 288),
+      L('Unit 4 - Make 4', 400, 262, 500, 274)
+    ], images: [], drawings: [{ box: { x0: 90, y0: 150, x1: 310, y1: 255 }, paths: 30 }, { box: { x0: 390, y0: 150, x1: 510, y1: 255 }, paths: 30 }] };
+    var up = F.unitPictures([{ name: 'Unit 2a' }, { name: 'Unit 2b' }, { name: 'Unit 4' }, { name: 'Unit 7' }, { name: 'Block 3' }], { 9: pu });
+    log(up['Unit 4'] && up['Unit 4'].clean && up['Unit 4'].rect.x0 > 0.6, 'a drawing over its own label is that unit\'s picture', JSON.stringify(up['Unit 4']));
+    log(up['Unit 2a'].clean && up['Unit 2a'].rect.x1 < 0.37 && up['Unit 2b'].clean && up['Unit 2b'].rect.x0 > 0.3, 'two units drawn side by side: each gets its own half, cut at the middle between their labels', JSON.stringify([up['Unit 2a'].rect, up['Unit 2b'].rect]));
+    eq(up['Unit 7'].clean + ':' + up['Unit 7'].rect, 'false:null', 'a unit whose label is not printed has no picture (never guessed)');
+    eq(up['Block 3'], undefined, 'a block counter is not a unit');
+  })();
+
+  group('wave L: blocks with the same label are the same size (sashing is not a block\'s)');
+  (function () {
+    function sqq(x, y, s, fill) { return { poly: [[x, y], [x + s, y], [x + s, y + s], [x, y + s]], box: { x0: x, y0: y, x1: x + s, y1: y + s }, fill: fill || '#cc6633', image: null }; }
+    var sh = [], ln = [];
+    [100, 300].forEach(function (X, k) {
+      sh.push(sqq(X, 200, 30), sqq(X + 30, 200, 30, '#3366cc'), sqq(X, 230, 30, '#3366cc'), sqq(X + 30, 230, 30));
+      ln.push(L('T', X + 24, 224, X + 36, 236));
+    });
+    // a sashing strip of small squares right of the first block, nearer its label than any other
+    sh.push(sqq(160, 200, 15, '#999999'), sqq(160, 215, 15, '#999999'), sqq(160, 230, 15, '#999999'), sqq(160, 245, 15, '#999999'));
+    // and a long border along the bottom joining it all into one top
+    sh.push({ poly: [[100, 260], [360, 260], [360, 270], [100, 270]], box: { x0: 100, y0: 260, x1: 360, y1: 270 }, fill: '#777777', image: null });
+    var m = SQ.fromShapes({ page: 3, width: 400, height: 400, lines: ln.concat([L('Quilt Layout', 100, 150, 250, 165)]), shapes: sh }, []);
+    log(!!m && m.labels === 'blocks', 'a labelled model', m ? m.labels + ' ' + m.reason + ' ' + m.patches.length : 'null');
+    if (m) {
+      var ts = m.blocks.filter(function (b) { return b.label === 'T'; });
+      eq(ts.length, 2, 'two T blocks');
+      eq(ts.map(function (b) { return b.patches.length; }).join(','), '4,4', 'each keeps its own four patches, the sashing squares go to neither (one copy is clean: when every copy took extra pieces there is no template)');
+      log(ts.every(function (b) { return Math.abs((b.box.x1 - b.box.x0) - 60) < 1; }), 'and both are 60 pt wide', ts.map(function (b) { return b.box.x1 - b.box.x0; }).join(','));
+      log(ts.every(function (b) { return b.labelAt && typeof b.labelAt.x === 'number'; }), 'each block keeps where its label is printed (labelAt)');
+    }
+  })();
+
   group('quilt layout: blocks from patch outlines and labels');
   function sq(x, y, s, fill) { return { poly: [[x, y], [x + s, y], [x + s, y + s], [x, y + s]], box: { x0: x, y0: y, x1: x + s, y1: y + s }, fill: fill || '#cc6633', image: null }; }
   var shapes = [], qlines = [];
@@ -359,6 +502,11 @@ function syntheticTests() {
     eq(b3.join(','), '1,1,0,0', '4 of 8 "Block 3" (a counter of blocks) light two of the four B3 blocks');
     eq(pr.byBlock[qm.blocks.filter(function (b) { return b.label === 'B2a'; })[0].id], 1, 'Block 2a done → B2a in colour');
     near(pr.byBlock[qm.blocks.filter(function (b) { return b.label === 'B1'; })[0].id], 0.75, 0.01, '3 of 4 Block 1 → B1 three quarters');
+    // wave L: one "Block 2" counter makes the lettered copies B2a and B2b
+    var prS = SQ.progress(qm, { units: [{ name: 'Block 2', target: 2, done: 2 }] });
+    eq(qm.blocks.filter(function (b) { return /^B2[ab]$/.test(b.label); }).map(function (b) { return prS.byBlock[b.id]; }).join(','), '1,1', 'wave L: a "Block 2" counter fills B2a and B2b');
+    var prS2 = SQ.progress(qm, { units: [{ name: 'Block 2', target: 2, done: 2 }], steps: [{ n: 9, text: 'Sew the C cornerstones to the border.', done: true }] });
+    eq(prS2.byBlock[qm.blocks.filter(function (b) { return b.label === 'C'; })[0].id], 1, 'wave L: a block no counter makes fills from the step that names it');
     var pr2 = SQ.progress(qm, { units: [{ name: 'Block 3', target: 8, done: 6 }, { name: 'Block 2a', target: 1, done: 1 }, { name: 'Block 1', target: 4, done: 3 }] }, pr);
     log(!!pr2.newest, 'the block that just finished is reported as newest', pr2.newest);
     var po = SQ.progress(qm, { steps: [{ text: 'a', done: true }, { text: 'b', done: false }, { text: 'c', done: true }] });
@@ -452,6 +600,19 @@ function domTests() {
   var m = SQ.fromShapes({ page: 1, width: 600, height: 800, lines: lines, shapes: shapes }, []);
   eq(m && m.blocks.length, 4, '4 blocks of 4 patches');
   var tapped = null;
+  // wave L: the whole page picture (what the app keeps) is cut to the quilt's region before drawing
+  var pageImg = document.createElement('canvas'); pageImg.width = 600; pageImg.height = 800;
+  var pix = pageImg.getContext('2d'); pix.fillStyle = '#0000ff'; pix.fillRect(0, 0, 600, 800); pix.fillStyle = '#ff0000'; pix.fillRect(100, 100, 200, 200);
+  var cvP = document.createElement('canvas'); cvP.style.cssText = 'width:300px;height:300px;display:block'; host.appendChild(cvP);
+  var allDone = SQ.progress(m, { units: [1, 2, 3, 4].map(function (n) { return { name: 'Block ' + n, target: 1, done: 1 }; }) });
+  var ctlP = SQ.mount(cvP, m, { image: pageImg, progress: allDone, reducedMotion: true });
+  ctlP.redraw && ctlP.redraw();
+  var vP = ctlP.view(), cpx = cvP.getContext('2d');
+  // sample a point a quarter in from the quilt's corner, in canvas pixels
+  var sx = Math.round(vP.tx + vP.s * 50), sy = Math.round(vP.ty + vP.s * 50);
+  var px = cpx.getImageData(sx, sy, 1, 1).data;
+  log(px[0] > 200 && px[2] < 60, 'wave L: a whole-page picture is cut to the quilt (red region drawn, not the blue page margin)', [sx, sy, px[0], px[1], px[2]].join(','));
+  ctlP.destroy(); host.removeChild(cvP);
   var ctl = SQ.mount(cv, m, { progress: SQ.progress(m, { units: [{ name: 'Block 1', target: 1, done: 1 }] }), onTapBlock: function (b) { tapped = b; }, reducedMotion: true });
   log(cv.width > 0 && cv.height > 0, 'canvas sized');
   log(/1 of 4 blocks/.test(cv.getAttribute('aria-label')), 'aria-label says how many blocks are made', cv.getAttribute('aria-label'));
@@ -517,6 +678,20 @@ function domTests() {
   tctl.update({ 2: true, 3: true });
   eq(tmHost.querySelectorAll('.sew-tape-tile.is-done').length, 2, 'update marks tiles done');
   tctl.destroy();
+  // Wave L: the engine's sheets count rows and columns from 1 (Margo A4: "8 tiles for 15
+  // sheets, an empty first row and column")
+  var one = { rows: 3, cols: 5, tiles: [] };
+  for (var rr = 1; rr <= 3; rr++) for (var cc = 1; cc <= 5; cc++) one.tiles.push({ label: rr + 'ABCDE'.charAt(cc - 1), page: 2 + (rr - 1) * 5 + cc, row: rr, col: cc });
+  var oneHost = document.createElement('div'); host.appendChild(oneHost);
+  var octl = F.mountTapeMap(oneHost, one, { done: { '1A': true } });
+  var orects = oneHost.querySelectorAll('.sew-tape-tile rect');
+  eq(orects.length, 15, 'wave L: a 1-based 3 × 5 map draws all 15 sheets');
+  var vb = oneHost.querySelector('svg').getAttribute('viewBox').split(' ').map(Number);
+  log([].every.call(orects, function (r) { return +r.getAttribute('x') + +r.getAttribute('width') <= vb[2] + 1 && +r.getAttribute('y') + +r.getAttribute('height') <= vb[3] + 1; }) && +orects[0].getAttribute('x') < 4 && +orects[0].getAttribute('y') < 4,
+    'wave L: every sheet inside the map, 1A in the top-left corner (no empty first row or column)');
+  eq(oneHost.querySelectorAll('.sew-tape-tile.is-done').length, 1, 'wave L: taped by label as before');
+  eq(one.tiles[0].row, 1, 'wave L: the map passed in is not changed');
+  octl.destroy();
   var bHost = document.createElement('div'); host.appendChild(bHost);
   var tappedRow = null;
   var bctl = SQ.mountBoard(bHost, [{ id: 'c1', piece: 'square', dims: '2½" squares', qty: 4, cutCount: 4, note: 'Fabric A' }, { id: 'c2', piece: 'Front', qty: 2, cutCount: 0 }], { onTap: function (r) { tappedRow = r; } });
@@ -573,12 +748,19 @@ function probe(name, pages, shapes) {
 function viewQuilt(name, pageNo, units) {
   return openFixture(name).then(function (h) {
     if (!h) { skip(name + ' absent'); return; }
+    var pre = !Q.made ? Promise.resolve() : textOfFixture(name, h).then(function (text) {
+      var dd = Sewing.toCraftData(Sewing.parse(text));
+      (dd.units || []).forEach(function (u) { u.done = u.target; });
+      if (Q.made === 'steps') (dd.steps || []).forEach(function (s) { s.done = true; });
+      window.__madeData = dd;
+    });
+    return pre.then(function () {
     return F.readPages(h, [pageNo], { shapes: true }).then(function (P) {
       var pg = P[pageNo];
       var m = SQ.fromShapes(pg, []);
       if (!m) { info('no model'); return; }
       info('model ' + m.mode + ' labels=' + m.labels + ' patches=' + m.patches.length + ' blocks=' + m.blocks.length + ' ' + m.reason);
-      m.blocks.forEach(function (b) { info('  ' + b.id + ' ' + b.label + ' patches=' + b.patches.length + ' box=' + [b.box.x0, b.box.y0, b.box.x1, b.box.y1].map(Math.round).join(',')); });
+      m.blocks.forEach(function (b) { info('  ' + b.id + ' ' + b.label + ' patches=' + b.patches.length + ' box=' + [b.box.x0, b.box.y0, b.box.x1, b.box.y1].map(Math.round).join(',') + (b.labelAt ? ' at=' + Math.round(b.labelAt.x) + ',' + Math.round(b.labelAt.y) : '') + (b.twinWin !== undefined ? ' win=' + b.twinWin : '')); });
       info('  region ' + [m.region.x0, m.region.y0, m.region.x1, m.region.y1].map(Math.round).join(','));
       m.patches.slice().sort(function (a, b) { return (b.box.x1 - b.box.x0) * (b.box.y1 - b.box.y0) - (a.box.x1 - a.box.x0) * (a.box.y1 - a.box.y0); }).slice(0, 5).forEach(function (p) {
         info('  big ' + p.id + ' ' + [p.box.x0, p.box.y0, p.box.x1, p.box.y1].map(Math.round).join(',') + ' ' + (p.image || p.fill) + ' block=' + p.block);
@@ -588,10 +770,14 @@ function viewQuilt(name, pageNo, units) {
       info('  unassigned patches: ' + unassigned);
       return F._renderPdfRegion(h, pageNo, m.box, 900, 2e6).then(function (img) {
         var cv = document.createElement('canvas');
-        cv.style.cssText = 'width:343px;height:343px;display:block;margin:8px 0;background:#fff';
+        cv.style.cssText = 'width:' + (Q.qs || 343) + 'px;height:' + (Q.qs || 343) + 'px;display:block;margin:8px 0;background:#fff';
         document.body.insertBefore(cv, out);
         var d = { units: units || [], steps: [] };
-        var ctl = SQ.mount(cv, m, { image: img, progress: SQ.progress(m, d), reducedMotion: true });
+        if (window.__madeData) d = window.__madeData;
+        var prg = SQ.progress(m, d);
+        info('progress ' + prg.mapping + ' ' + prg.done + '/' + prg.total + ' ' + JSON.stringify(prg.byBlock));
+        info('waits ' + JSON.stringify(prg.waitsFor));
+        var ctl = SQ.mount(cv, m, { image: img, progress: prg, reducedMotion: true });
         info(cv.getAttribute('aria-label'));
         window.__ctl = ctl;
         if (Q.outline) {
@@ -600,11 +786,12 @@ function viewQuilt(name, pageNo, units) {
           var cols = ['#f00', '#0a0', '#00f', '#f0f', '#0aa', '#a50', '#000'];
           m.blocks.forEach(function (b, i) {
             x.strokeStyle = cols[i % cols.length]; x.lineWidth = 2 / v.s * 2;
-            x.strokeRect(b.box.x0 - m.region.x0, b.box.y0 - m.region.y0, b.box.x1 - b.box.x0, b.box.y1 - b.box.y0);
+            x.strokeRect(b.box.x0 - m.region.x0, b.box.y0 - m.region.y0, b.box.x1 - b.box.x0, b.box.y1 - b.box.y0); x.fillStyle = x.strokeStyle; x.font = (14 / v.s) + 'px sans-serif'; x.fillText(b.id + ' ' + b.label, b.box.x0 - m.region.x0 + 2, b.box.y0 - m.region.y0 + 14 / v.s);
           });
         }
         h.destroy();
       });
+    });
     });
   });
 }
@@ -624,7 +811,8 @@ var FIX = [
   { f: 'sew-pencilskirt-pattern', kind: 'sheet' },
   { f: 'sew-tianas-jogger-12m-6y', kind: 'sheet' },
   { f: 'sew-tianas-jogger-7-12', kind: 'sheet' },
-  { f: 'sew-peppermint-apron-A0', kind: 'sheet' }
+  { f: 'sew-peppermint-apron-A0', kind: 'sheet' },
+  { f: 'sew-tianas-margo-top-A4', kind: 'sheet' }
 ];
 window.__table = [];
 function realFixture(fx) {
@@ -688,15 +876,43 @@ function realFixture(fx) {
         }
         info(fx.f + ': steps ' + row.steps + ' · figure ' + row.figure + ' · page ' + row.page + ' · none ' + row.none + ' · read ' + row.readMs + ' ms · link ' + row.linkMs + ' ms');
         if (Q.links) links.forEach(function (l, i) { info('  ' + i + ' p' + l.page + ' ' + l.mode + ' ' + l.confidence + ' ' + l.reason + ' | ' + String(steps[i].text).slice(0, 60)); });
+        if (Q.debug && F._lastDebug) info('  debug ' + JSON.stringify(F._lastDebug()));
         window.__table.push(row);
         var more = fx.kind === 'quilt' ? quiltChecks(fx, parsed, P, h) : (fx.f === 'sew-sundress' ? cropChecks(fx, links, h) : null);
         if (fx.kind === 'sheet') sheetChecks(fx, P, text);
-        if (fx.f === 'sew-sundress') log(row.figure >= 5, fx.f + ': at least 5 of its 11 steps get their own figure', row.figure + ' of ' + row.steps);
-        if (fx.f === 'sew-peppermint-samford-pants') {
-          log(row.figure >= 2, fx.f + ': p12 two steps get their figures (p11 and p13–15 cannot be counted, so they give the page)', row.figure + ' of ' + row.steps);
-          log(/figures 7, 8, 9, 10 by their order/.test(links[3].reason) && /figures 11, 12 by their order/.test(links[4].reason), fx.f + ': p12 figures counted in order (7–10 to step 4, 11–12 to step 5)', links[3].reason + ' / ' + links[4].reason);
-          eq(links[0].mode, 'page', fx.f + ': p11, whose numbered figures cannot be counted, gives the page, not a guess');
+        // Wave L: every figure link says how sure it is; every expected link below was checked by eye
+        // on the page overlay (?view=page&f=<fixture>&p=<pages>).
+        log(links.every(function (l) { return l.mode === 'figure' ? /^(sure|probably)$/.test(l.certainty) : l.certainty === null; }), fx.f + ': wave L: a figure link is "sure" or "probably"; others say nothing');
+        if (fx.f === 'sew-sundress') {
+          log(row.figure >= 7, fx.f + ': wave L: at least 7 of its 15 cards get their own figure (wave K: 5)', row.figure + ' of ' + row.steps);
+          eq(links[4].mode + ':' + links[4].page, 'figure:7', fx.f + ': wave L: the waistband card\'s drawings are where its text carries on (p7)');
+          eq((links[5].parts || []).length, 4, fx.f + ': wave L: the pocket card gets all four of its drawings, over both columns');
+          log(links[5].parts && links[5].parts[0].x0 < 0.5 && links[5].parts[3].x0 > 0.5, fx.f + ': wave L: in reading order (left column first)');
+          eq(links.slice(10).filter(function (l) { return l.mode === 'figure'; }).length, 0, fx.f + ': wave L: the variations pictures and the logo on p9 are no step\'s');
         }
+        if (fx.f === 'sew-peppermint-samford-pants') {
+          log(row.figure >= 13, fx.f + ': wave L: 13 of 16 cards by counting their numbered pictures (wave K: 3)', row.figure + ' of ' + row.steps);
+          log(/figures 7, 8, 9, 10 by their order/.test(links[3].reason) && /figures 11, 12 by their order/.test(links[4].reason), fx.f + ': p12 figures counted in order (7–10 to step 4, 11–12 to step 5)', links[3].reason + ' / ' + links[4].reason);
+          log(/figures 1, 2 by their order/.test(links[0].reason) && /figures 6 by/.test(links[2].reason), fx.f + ': wave L: p11, six pictures (two overlap) for six figures, counted one by one', links[0].reason);
+          eq(links[12].mode + ',' + links[13].mode + ',' + links[14].mode, 'page,page,page', fx.f + ': wave L: p15 names five figures over four pictures: the page, not a guess');
+          log(links.filter(function (l) { return / by their order/.test(l.reason); }).every(function (l) { return l.certainty === 'probably'; }), fx.f + ': wave L: figures placed by counting are "probably"');
+        }
+        if (fx.f === 'sew-swoon-mabel-bag') {
+          log(row.figure >= 10, fx.f + ': wave L: at least 10 of 13 cards (wave K: 8)', row.figure);
+          eq(links[0].mode, 'page', fx.f + ': wave L: the "Where to stitch" key above step 1 is not its picture');
+          log(links[1].mode === 'figure' && links[1].rect.x0 > 0.6, fx.f + ': wave L: the narrow drawing beside its text is cut without the text', JSON.stringify(links[1].rect));
+        }
+        if (fx.f === 'sew-agf-joyous-picnic-quilt') {
+          eq([3, 4, 13].map(function (i) { return links[i].mode; }).join(), 'figure,figure,figure', fx.f + ': wave L: the block diagram (step 3), the row diagram (step 4, past the page-edge strip) and Diagram B1–B3 (step 13)');
+          eq(links[15].mode, 'page', fx.f + ': wave L: the binding diagrams step 13 names are not step 15\'s');
+        }
+        if (fx.f === 'sew-agf-catwalk-quilt') eq(links[33].mode + ',' + links[22].mode, 'page,page', fx.f + ': wave L: Diagram B1–B3 (named by step 31) and Diagram 3 (named by step 23) are not given to their neighbours');
+        if (fx.f === 'sew-peppermint-apron') eq(row.figure, 0, fx.f + ': wave L: its pages are photographs, not step drawings: no figure');
+        if (fx.f === 'sew-freespirit-harmony-quilt') {
+          eq(row.figure, 14, fx.f + ': wave L: the 14 captioned figures; the finishing steps have none');
+          log(links[13].rect && links[13].rect.x1 - links[13].rect.x0 > 0.4, fx.f + ': wave L: Fig. 14 is the whole strip, not the piece the caption points at', JSON.stringify(links[13].rect));
+        }
+        if (fx.f === 'sew-pencilskirt') log(row.figure >= 10, fx.f + ': wave L: at least 10 of 11 cards', row.figure);
         if (fx.f === 'sew-peppermint-westend-jacket') eq(row.figure, 0, fx.f + ': an image-only booklet links no figure');
         return more;
       });
@@ -775,6 +991,48 @@ function quiltLayoutChecks(fx, parsed, P, h, clean) {
       eq(lay && lay.model.labels, 'blocks', 'Harmony: read by block labels');
       log(lay && lay.model.blocks.length >= 13, 'Harmony: at least the 13 labelled regions (B1, B2a–d, B3 ×4, C ×4)', lay && lay.model.blocks.length);
       eq(lay && lay.model.blocks.filter(function (b) { return b.label === 'B3'; }).length, 4, 'Harmony: B3 four times');
+      // Wave L: the app's own path (fromShapes on the page quiltTop names) gives the same blocks
+      var fs = S[12] ? SQ.fromShapes(S[12], parsed.fabric, {}) : null;
+      info('Harmony fromShapes: ' + (fs ? fs.mode + ' ' + fs.labels + ' ' + fs.blocks.length + ' blocks' : 'null'));
+      // Wave L: twins are the same size, at the medallion's mirrored places (checked on the picture)
+      var b3 = fs ? fs.blocks.filter(function (b) { return b.label === 'B3'; }) : [];
+      var cs = fs ? fs.blocks.filter(function (b) { return b.label === 'C'; }) : [];
+      log(b3.length === 4 && b3.every(function (b) { return Math.abs((b.box.x1 - b.box.x0) - (b3[0].box.x1 - b3[0].box.x0)) < 6; }) &&
+        Math.abs((b3[0].box.x0 + b3[1].box.x1) / 2 - (b3[2].box.x0 + b3[3].box.x1) / 2) < 6,
+        'Harmony: wave L: the four B3 blocks are one size, placed symmetrically (no sashing taken in)', b3.map(function (b) { return [b.box.x0, b.box.x1].map(Math.round).join('-'); }).join(' '));
+      eq(cs.map(function (b) { return b.patches.length; }).join(','), '1,1,1,1', 'Harmony: wave L: each C cornerstone is its one square (one of them took 5 pieces)');
+      eq(fs && fs.blocks.length, 17, 'Harmony: wave L: still 17 blocks');
+      // Wave L (sew-ux's report: "white rectangles outside the quilt, 4 of 17 blocks with every unit made")
+      var b2 = fs ? fs.blocks.filter(function (b) { return /^B2[a-d]$/.test(b.label); }) : [];
+      eq(b2.map(function (b) { return b.patches.length; }).join(','), '25,25,25,25', 'Harmony: wave L: B2a–B2d each its own 25 pieces (they took border strips before)');
+      eq(b3.map(function (b) { return b.patches.length + ':' + Math.round(b.box.y1 - b.box.y0); }).join(','), '13:84,13:84,13:84,13:84', 'Harmony: wave L: the four B3 the same 13 pieces, 84 pt tall');
+      var frame = null;
+      if (fs) fs.blocks.forEach(function (b) { frame = frame ? { x0: Math.min(frame.x0, b.box.x0), y0: Math.min(frame.y0, b.box.y0), x1: Math.max(frame.x1, b.box.x1), y1: Math.max(frame.y1, b.box.y1) } : { x0: b.box.x0, y0: b.box.y0, x1: b.box.x1, y1: b.box.y1 }; });
+      log(fs && fs.patches.every(function (p) { return p.box.x0 >= frame.x0 - 3 && p.box.y0 >= frame.y0 - 3 && p.box.x1 <= frame.x1 + 3 && p.box.y1 <= frame.y1 + 3; }),
+        'Harmony: wave L: nothing drawn outside the quilt (the corner prints behind the page margin are dropped)');
+      var allUnits = Sewing.toCraftData(parsed);
+      allUnits.units.forEach(function (u) { u.done = u.target; });
+      var pu = fs ? SQ.progress(fs, allUnits) : null;
+      log(pu && fs.blocks.filter(function (b) { return /^B[23]/.test(b.label); }).every(function (b) { return pu.byBlock[b.id] === 1; }), 'Harmony: wave L: every unit made → every B2 and B3 block filled (was 4 of 17)', pu && pu.done);
+      log(pu && fs.blocks.filter(function (b) { return /^(B1|C|H)$/.test(b.label); }).every(function (b) { return pu.byBlock[b.id] === 0; }), 'Harmony: wave L: the panel, cornerstones and borders wait for their steps (no counter makes them)');
+      // which step each step-made block waits for (the booklet: step 1 the panel, 16 the C squares, 17 the H borders)
+      var wf = pu ? pu.waitsFor : {};
+      var waitsOf = function (lab) { return fs.blocks.filter(function (b) { return b.label === lab; }).map(function (b) { var w = wf[b.id]; return w && w.kind === 'step' ? w.steps.join('+') : '-'; }).join(','); };
+      eq([waitsOf('B1'), waitsOf('C'), waitsOf('H')].join(' | '), '1 | 16,16,16,16 | 17,17,17,17', 'Harmony: wave L: B1 waits for step 1, the C cornerstones for step 16, the H borders for step 17 (waitsFor)');
+      log(fs.blocks.filter(function (b) { return /^B[23]/.test(b.label); }).every(function (b) { return wf[b.id] && wf[b.id].kind === 'unit'; }), 'Harmony: wave L: the B2 / B3 blocks wait for their counters (waitsFor kind unit)');
+      allUnits.steps.forEach(function (s) { s.done = true; });
+      var pa = fs ? SQ.progress(fs, allUnits) : null;
+      eq(pa && pa.done + '/' + pa.total, '17/17', 'Harmony: wave L: every unit and step done → all 17 blocks filled');
+      // Wave L: unit pictures (each checked by eye in ?view=units&f=sew-freespirit-harmony-quilt)
+      var up = F.unitPictures(parsed.units, P);
+      var cleanU = Object.keys(up).filter(function (k) { return up[k].clean; });
+      log(cleanU.length >= 13, 'Harmony: wave L: ' + cleanU.length + ' units have their own picture from the booklet (2a–6, 8–10b)', cleanU.join(', '));
+      eq(['Unit 7a', 'Unit 7b'].map(function (k) { return up[k] && up[k].clean; }).join(), 'false,false', 'Harmony: wave L: units 7a / 7b are only drawn inside Unit 8: no picture of their own');
+      log(up['Unit 2a'] && up['Unit 2b'] && up['Unit 2a'].rect.x1 <= up['Unit 2b'].rect.x0 + 0.01, 'Harmony: wave L: units 2a and 2b, drawn side by side, are cut apart', JSON.stringify([up['Unit 2a'] && up['Unit 2a'].rect, up['Unit 2b'] && up['Unit 2b'].rect]));
+      var cdH = Sewing.toCraftData(parsed);
+      var prH = fs ? SQ.progress(fs, cdH) : null;
+      info('Harmony progress on a fresh import: ' + (prH ? prH.mapping + ' ' + prH.done + '/' + prH.total : '-'));
+      if (Q.debug && fs) fs.blocks.forEach(function (b) { info('  block ' + b.id + ' ' + b.label + ' patches ' + b.patches.length); });
     }
     if (fx.f === 'sew-agf-joyous-picnic-quilt') {
       eq(lay, null, 'Joyous: the layout is a picture, so no vector model is claimed');
@@ -806,6 +1064,10 @@ function sheetChecks(fx, P, text) {
   if (fx.f === 'sew-sundress-pattern') log(tm && tm.ok && tm.tiles.length >= 24, 'sundress sheet: a tape-up grid of its tiles', tm && (tm.rows + 'x' + tm.cols));
   if (fx.f === 'sew-pencilskirt-pattern') log(tm && tm.ok && tm.tiles.length >= 16, 'pencil skirt sheet: a tape-up grid from its corner marks', tm && (tm.rows + 'x' + tm.cols));
   if (fx.f === 'sew-peppermint-apron-A0') eq(tm, null, 'A0 copy-shop sheet: no tiles, no map');
+  if (fx.f === 'sew-tianas-margo-top-A4') {
+    log(tx && tx.rows === 3 && tx.cols === 5 && tx.tiles.length === 15 && tx.tiles.every(function (t) { return t.row >= 0 && t.row < 3 && t.col >= 0 && t.col < 5; }), 'Margo A4: wave L: 15 sheets on a 3 × 5 map, counted from the top-left (it drew 8)', tx && tx.tiles.map(function (t) { return t.label + ':' + t.row + ',' + t.col; }).join(' '));
+    log(tx && tx.tiles[0].label === '1A' && tx.tiles[0].row === 0 && tx.tiles[0].col === 0 && tx.tiles[14].label === '3E', 'Margo A4: wave L: 1A top-left, 3E bottom-right');
+  }
 }
 // A reviewer page: every step's crop beside its text (?view=gallery&f=sew-sundress).
 function viewGallery(name) {
@@ -835,6 +1097,88 @@ function viewGallery(name) {
               cv.style.cssText = 'display:block;max-width:100%;border:1px solid ' + (l.mode === 'figure' ? '#0a0' : '#c80');
               card.appendChild(cv);
             });
+          });
+        });
+        return chain.then(function () { h.destroy(); });
+      });
+    });
+  });
+}
+// A reviewer page: whole pages with what link() sees drawn over them (?view=page&f=sew-apron&p=4,5).
+// Blue: graphic regions; coloured text boxes: the step that owns the line (by card index);
+// red outline: each step's figure rect, labelled with its card index and confidence.
+function viewPage(name, pageList) {
+  return openFixture(name).then(function (h) {
+    if (!h) { skip(name + ' absent'); return; }
+    return textOfFixture(name, h).then(function (text) {
+      var pp = Sewing.parse(text), cd0 = Sewing.toCraftData ? Sewing.toCraftData(pp) : null;
+      var steps = (cd0 && cd0.steps && cd0.steps.length ? cd0.steps : pp.steps) || [];
+      var want = pageList.slice();
+      steps.forEach(function (s) { if (typeof s.page === 'number') [s.page, s.page + 1].forEach(function (p) { if (p <= h.numPages && want.indexOf(p) < 0) want.push(p); }); });
+      return F.readPages(h, want, {}).then(function (P) {
+        var links = F.link(steps, P);
+        var cols = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#42d4f4', '#f032e6', '#9a6324', '#800000', '#469990'];
+        var chain = Promise.resolve();
+        pageList.forEach(function (n) {
+          chain = chain.then(function () {
+            var pg = P[n]; if (!pg) return;
+            var W = +(Q.w || 1200);
+            return F._renderPdfRegion(h, n, { x0: 0, y0: 0, x1: 1, y1: 1 }, W, 4e6).then(function (cv) {
+              var s = cv.width / pg.width, x = cv.getContext('2d');
+              x.lineWidth = 2;
+              x.strokeStyle = 'rgba(0,80,255,.8)';
+              F._graphicRegions(pg).forEach(function (g) { x.strokeRect(g.box.x0 * s, g.box.y0 * s, (g.box.x1 - g.box.x0) * s, (g.box.y1 - g.box.y0) * s); });
+              var idx = []; steps.forEach(function (st, i) { if (st.page === n || st.page === n - 1) idx.push(i); });
+              var owner = F._assignLines(pg.lines, idx.map(function (i) { return steps[i]; }));
+              pg.lines.forEach(function (l, li) {
+                if (owner[li] < 0) return;
+                var si = idx[owner[li]];
+                x.fillStyle = cols[si % cols.length]; x.globalAlpha = 0.18;
+                x.fillRect(l.box.x0 * s, l.box.y0 * s, (l.box.x1 - l.box.x0) * s, (l.box.y1 - l.box.y0) * s);
+                x.globalAlpha = 1; x.font = 'bold 14px sans-serif'; x.fillText(String(si), l.box.x0 * s - 18, l.box.y1 * s);
+              });
+              links.forEach(function (lk, i) {
+                if (lk.page !== n || lk.mode !== 'figure') return;
+                (lk.parts || [lk.rect]).forEach(function (r, k) {
+                  x.strokeStyle = cols[i % cols.length]; x.lineWidth = 4; x.setLineDash([10, 6]);
+                  x.strokeRect(r.x0 * cv.width, r.y0 * cv.height, (r.x1 - r.x0) * cv.width, (r.y1 - r.y0) * cv.height);
+                  x.setLineDash([]); x.fillStyle = cols[i % cols.length]; x.font = 'bold 22px sans-serif';
+                  x.fillText('#' + i + (k ? '.' + k : '') + ' ' + lk.confidence, r.x0 * cv.width + 4, r.y0 * cv.height + 22);
+                });
+              });
+              var cap = document.createElement('div'); cap.textContent = 'PAGE ' + n; document.body.insertBefore(cap, out);
+              cv.style.cssText = 'display:block;border:1px solid #888'; document.body.insertBefore(cv, out);
+            });
+          });
+        });
+        return chain.then(function () {
+          links.forEach(function (l, i) { info('  ' + i + ' p' + l.page + ' ' + l.mode + ' ' + l.confidence + ' ' + l.reason + ' | ' + String(steps[i].text).slice(0, 60)); });
+          h.destroy();
+        });
+      });
+    });
+  });
+}
+// A reviewer page: each quilt unit beside the picture unitPictures() found (?view=units&f=…).
+function viewUnits(name) {
+  return openFixture(name).then(function (h) {
+    if (!h) { skip(name + ' absent'); return; }
+    return textOfFixture(name, h).then(function (text) {
+      var pp = Sewing.parse(text);
+      var all = []; for (var p = 1; p <= Math.min(h.numPages, 40); p++) all.push(p);
+      return F.readPages(h, all, {}).then(function (P) {
+        var pics = F.unitPictures(pp.units, P);
+        var chain = Promise.resolve();
+        pp.units.forEach(function (u) {
+          chain = chain.then(function () {
+            var r = pics[u.name];
+            var card = document.createElement('div');
+            card.style.cssText = 'display:inline-block;vertical-align:top;margin:4px;padding:4px;background:#fff;color:#111;font:12px sans-serif;width:180px';
+            card.textContent = u.name + ' · ' + (r && r.clean ? 'clean' : 'not clean') + ' · ' + (r ? r.reason : '');
+            document.body.insertBefore(card, out);
+            info('UNIT ' + u.name + ' p' + (r && r.page) + ' ' + (r && r.clean) + ' ' + (r && r.reason));
+            if (!r || !r.rect) return;
+            return F._renderPdfRegion(h, r.page, r.rect, 170, 2e5).then(function (cv) { cv.style.cssText = 'display:block;border:1px solid ' + (r.clean ? '#0a0' : '#c80'); card.appendChild(cv); });
           });
         });
         return chain.then(function () { h.destroy(); });
@@ -884,6 +1228,8 @@ function realTests() {
   if (Q.view === 'widgets') return viewWidgets();
   if (Q.view === 'caps') return viewCaps(Q.f, Q.pages.split(',').map(Number));
   if (Q.view === 'gallery') return viewGallery(Q.f);
+  if (Q.view === 'page') return viewPage(Q.f, String(Q.p || '1').split(',').map(Number));
+  if (Q.view === 'units') return viewUnits(Q.f);
   if (Q.view === 'quilt') return viewQuilt(Q.f, +Q.page, Q.units ? JSON.parse(Q.units) : null);
   if (Q.probe) return probe(Q.probe, (Q.pages || '1').split(',').map(Number), Q.shapes === '1');
   var chain = Promise.resolve();

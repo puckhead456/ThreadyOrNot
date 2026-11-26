@@ -58,7 +58,7 @@ var NAME = /^XSA /;
 var frame = document.createElement('iframe');
 frame.style.cssText = 'position:fixed;left:-2000px;top:0;width:375px;height:812px;border:0;';
 var t0 = Date.now();
-var hard = setTimeout(function () { log(false, 'the suite finished in time (90 s)'); cleanup(); finish(); }, 90000);
+var hard = setTimeout(function () { log(false, 'the suite finished in time'); cleanup(); finish(); }, /[?&]real=1/.test(location.search) ? 1500000 : 240000);
 
 function cleanup() {
   try {
@@ -172,6 +172,132 @@ async function run(w) {
   Store.counted = function (ev) { spy.counted.push(ev); return realCounted.apply(Store, arguments); };
   Store.logMarks = function (id, list) { spy.marks.push({ id: id, list: list.slice() }); return realLog.apply(Store, arguments); };
   function resetSpy() { spy.counted = []; spy.marks = []; }
+
+  /* Round 2: ?real=1 walks real PDFs from tmp-pdf/ through "Add your chart" the way a
+     stitcher would (choose the file in the one zone, read what the review says, try the
+     offered reader), and writes what it saw as notes. Only a few assertions: it is a looking
+     tool (docs/wave-l/xs-ux.md "Real files"). Not part of the default run. */
+  if (/[?&]real=1/.test(location.search)) {
+    var FILES = (new URLSearchParams(location.search).get('files') || 'xs-pacman.pdf,xs-pokemon-tl.pdf,xs-satsuma-stayhome-color.pdf,xs-wocs-robin.pdf,xs-fqs-celebration-sampler.pdf,xs-anchor-new-home.pdf,xs-fqs-current-mood.pdf').split(',');
+    for (var fi = 0; fi < FILES.length; fi++) {
+      var fname = FILES[fi];
+      group('real: ' + fname);
+      var blob = null;
+      try { var rr0 = await w.fetch('../tmp-pdf/' + fname); if (rr0.ok) blob = await rr0.blob(); } catch (e) { blob = null; }
+      if (!blob) { note('not here'); continue; }
+      var rp0 = make('real ' + fname, X.normalize({}, null));
+      open(rp0);
+      T.openImportSheet(rp0.id);
+      await sleep(150);
+      var ish0 = topSheet(), zi0 = ish0 && ish0.querySelector('input[type="file"]');
+      var dt0 = new w.DataTransfer();
+      dt0.items.add(new w.File([blob], fname, { type: 'application/pdf' }));
+      zi0.files = dt0.files;
+      var tR = Date.now();
+      zi0.dispatchEvent(new w.Event('change', { bubbles: true }));
+      await until(function () { var pv = ish0.querySelector('.xs-preview'); return pv && !pv.hidden && /Import the|could not|pictures/.test(txt(pv)); }, 90000);
+      var pv0 = ish0.querySelector('.xs-preview');
+      note('review after ' + (Date.now() - tR) + ' ms');
+      note('band: ' + txt(pv0 && pv0.querySelector('.xs-confidence')));
+      var kr0 = pv0 ? Array.prototype.slice.call(pv0.querySelectorAll('.xs-preview-row')).map(function (r) { return txt(r).replace(/✕$/, ''); }) : [];
+      note('key rows: ' + kr0.length + (kr0.length ? ' · first: ' + kr0.slice(0, 4).join(' | ') : ''));
+      var meta0 = pv0 ? Array.prototype.slice.call(pv0.querySelectorAll('p.muted')).map(txt).filter(function (s) { return s.length < 200; }).slice(0, 3) : [];
+      note('meta: ' + meta0.join(' / '));
+      /* round 7: printed vs the app's usual, what the pattern says it contains, its own units */
+      var pvT = txt(pv0);
+      if (/pacman/.test(fname)) {
+        assertTrue(/2 strands \(the app’s usual: the pattern does not say\)/.test(pvT), 'Pac-Man: "2 strands" is the app’s usual, not the pattern’s fact');
+        assertTrue(/≈ over 2 \(worked out/.test(pvT), 'Pac-Man: "over 2" is marked ≈ worked out');
+      }
+      if (/robin/.test(fname)) {
+        assertTrue(/The pattern says it contains: .*fractionals/.test(pvT), 'robin: "The pattern says it contains: … fractionals" before any chart is read', (/The pattern says it contains[^.]*/.exec(pvT) || [''])[0]);
+        assertTrue(/backstitch in 1 strand/.test(pvT) && !/backstitch in 1 strand \(the app/.test(pvT), 'robin: backstitch in 1 strand, as printed');
+      }
+      if (/celebration|new-home/.test(fname)) {
+        assertTrue(kr0.length && kr0.every(function (r) { return /1 spool \(from the pattern\)/.test(r) && !/skein/.test(r); }), fname + ': each row says "1 spool (from the pattern)", never "skein"', kr0.slice(0, 2).join(' | '));
+      }
+      var warn0 = pv0 && pv0.querySelector('.xs-warnings');
+      if (warn0) note('notes: ' + txt(warn0).slice(0, 300));
+      var btns0 = pv0 ? Array.prototype.slice.call(pv0.querySelectorAll('button')).map(txt).filter(function (s) { return s && s !== '✕'; }) : [];
+      note('offered: ' + btns0.join(' | '));
+      assertTrue(btns0.length > 0, fname + ': the review always offers a next step');
+      var sym0 = pv0 && pv0.querySelector('.xs-sym-btn');
+      if (sym0) {
+        var tS = Date.now();
+        sym0.click();
+        var symBox0 = sym0.nextElementSibling;
+        await until(function () { return symBox0 && /Use it|could not|Stopped|too long|not|Read [0-9]/.test(txt(symBox0)) && !/^(Reading|Looking)/.test(txt(symBox0)); }, 120000);
+        await sleep(300);
+        note('"' + txt(sym0) + '" after ' + (Date.now() - tS) + ' ms: ' + txt(symBox0).slice(0, 600));
+        /* round 6 (the stitcher's blockers 2 and 3, against the robin's printed truth) */
+        if (/robin/.test(fname)) {
+          var useR = Array.prototype.slice.call(symBox0.querySelectorAll('button')).filter(function (b) { return /^Use it/.test(txt(b)); })[0];
+          if (useR) {
+            useR.click();
+            await sleep(400);
+            var cs = topSheet();
+            var yes = cs && Array.prototype.slice.call(cs.querySelectorAll('button')).filter(function (b) { return /^Use it anyway$/.test(txt(b)); })[0];
+            if (yes) { yes.click(); await sleep(400); }
+            var rd = data(rp0), sym = {};
+            rd.palette.forEach(function (e) { if ((e.kind || 'cross') === 'cross') sym[e.code] = e.symbol; });
+            var truth = { 'Blanc': 'Z', '317': 'J', '349': 'Q', '351': 'c', '435': 'l', '436': 'n', '437': 'v', '727': 'y', '762': '3', '799': 'f', '911': '9', '954': 'M', '3853': 'Y', '3854': 'i' };
+            var wrong = Object.keys(truth).filter(function (c) { return sym[c] !== undefined && sym[c] !== truth[c]; });
+            note('robin symbols after Use: ' + J(sym));
+            assertEqual(wrong, [], 'robin: the key keeps the pattern’s own symbols after a symbol read (Z J Q c l n v y 3 f 9 M Y i)');
+            var bk = rd.palette.filter(function (e) { return e.kind === 'back' || e.kind === 'knot'; });
+            note('robin back / knot rows: ' + J(bk.map(function (e) { return [e.code, e.kind, e.strands, e.bsStrands]; })));
+            assertTrue(bk.length > 0 && bk.every(function (e) { return T.strandsOf(e, rd) === 1; }), 'robin: backstitch and French knots in ONE strand, as printed');
+          }
+        }
+      }
+      var beta0 = pv0 && Array.prototype.slice.call(pv0.querySelectorAll('button')).filter(function (b) { return /read the grid|page pictures/i.test(txt(b)); })[0];
+      if (beta0 && d.contains(beta0)) {
+        var tB = Date.now();
+        beta0.click();
+        /* settled: the grid-read result in the import sheet, or a read sheet whose status is no longer busy */
+        await until(function () {
+          var s = topSheet();
+          if (!s) return false;
+          var stE = s.querySelector('.xs-read-status');
+          if (stE) return !/is-busy/.test(stE.className) && txt(stE).length > 0;
+          var bx0 = Array.prototype.slice.call(s.querySelectorAll('.xs-beta-box')).filter(function (q) { return !q.hidden && txt(q).length; })[0];
+          return /Use it|could not|No grid|Join the chart|Read page [0-9]+ as|Stopped|too long/.test(txt(bx0 || s.querySelector('.xs-pdfpic') || s)) && !/^(Looking|Reading|Drawing)/.test(txt(bx0 || s));
+        }, 150000);
+        await sleep(600);
+        var s2 = topSheet();
+        var stS = s2 && s2.querySelector('.xs-read-status');
+        note('"' + txt(beta0) + '" after ' + (Date.now() - tB) + ' ms: ' + (stS
+          ? 'status: ' + txt(stS) + ' · results: ' + txt(s2.querySelector('.xs-read-results')).slice(0, 600) + ' · size: ' + txt(s2.querySelector('.xs-size-note'))
+          : (s2 ? txt(s2.querySelector('.xs-beta-box') || s2).slice(0, 600) : '(no sheet)')));
+        /* round 6 (the stitcher's blocker 1, against the app's own Floss list on Pac-Man) */
+        if (/pacman/.test(fname) && s2) {
+          var useP2 = Array.prototype.slice.call(s2.querySelectorAll('.xs-beta-box button')).filter(function (b) { return /^Use it$/.test(txt(b)); })[0];
+          if (useP2) {
+            useP2.click();
+            await sleep(600);
+            var pd2 = data(rp0), shop = T.shoppingListText(Store.project(rp0.id)).text;
+            var line310 = shop.split('\n').filter(function (l) { return /DMC 310\b/.test(l); })[0] || '';
+            var i310 = pd2.palette.map(function (e) { return e.code; }).indexOf('310');
+            var plan310 = X.skeinPlan({ stitchCount: 56985, count: pd2.fabric.count, over: pd2.fabric.over, strands: pd2.palette[i310].strands || pd2.strandsDefault });
+            note('Pac-Man shopping list: ' + line310 + ' (Floss list plan: ' + plan310.text + ')');
+            assertTrue(new RegExp('— ≈ ' + plan310.mid + ' skeins').test(line310) && !new RegExp('— ≈? ?' + plan310.high + ' skeins').test(line310),
+              'Pac-Man: DMC 310 on the shopping list is ≈ ' + plan310.mid + ' (the Floss list’s buy), not the top of the range ' + plan310.high, line310);
+          }
+        }
+        var joinB = s2 && Array.prototype.slice.call(s2.querySelectorAll('button')).filter(function (b) { return /^Join the chart pages/.test(txt(b)); })[0];
+        if (joinB) {
+          var tJ = Date.now();
+          joinB.click();
+          await until(function () { var s3 = topSheet(); return s3 && /Joined|could not be joined|could not be read|Is this the layout/.test(txt(s3)); }, 240000);
+          await sleep(800);
+          note('join after ' + (Date.now() - tJ) + ' ms: ' + txt(topSheet()).replace(/^.*?(Joined|Page \d+ could)/, '$1').slice(0, 700));
+        }
+      }
+      App.closeAllSheets();
+      await sleep(300);
+    }
+    return;
+  }
 
   /* ================================================================ */
   group('1. XStitchApp.__test.selfCheck (19 pure checks of the wave K logic)');
@@ -613,7 +739,7 @@ async function run(w) {
   extras.forEach(function (it) {
     assertTrue(labels.some(function (l) { return l.indexOf(it.label) >= 0; }), '⋯ lists "' + it.label + '"');
   });
-  ['Stitch mode', 'Chart', 'Floss list', 'Row by row', 'Find my place', 'Share a picture', 'Parking notes'].forEach(function (l) {
+  ['Stitch mode', 'Chart', 'Floss list', 'Row by row', 'Find my place', 'Share a picture', 'Parking'].forEach(function (l) {
     assertTrue(labels.some(function (x) { return x.indexOf(l) >= 0; }), '⋯ lists "' + l + '"');
   });
   App.closeAllSheets();
@@ -767,6 +893,500 @@ async function run(w) {
   note('tap: median ' + med.toFixed(1) + ' ms, worst ' + worst.toFixed(1) + ' ms (headless; Store.counted, logMarks and the renderer included)');
   assertEqual(doneCount(bigp), 25, '25 taps mark 25 stitches');
   assertTrue(med < 30, 'median tap under 30 ms headless', med.toFixed(1));
+
+  /* ================================================================ */
+  group('18. Wave L (xs-ux): the grouped ⋯ menu');
+  var mp = make('menu', rawChart(X, 40, 30, 4));
+  open(mp);
+  await sleep(150);
+  var mi = T.def.menuItems(Store.project(mp.id));
+  var GROUPS = { work: 1, pattern: 1, tools: 1, project: 1, share: 1, help: 1 };
+  assertTrue(mi.every(function (it) { return GROUPS[it.group] && it.sub && it.id; }), 'every item names a shell group, a one-line sub and an id',
+    J(mi.filter(function (it) { return !GROUPS[it.group] || !it.sub || !it.id; }).map(function (it) { return it.label; })));
+  var mlabels = mi.map(function (it) { return it.label; });
+  assertTrue(mlabels.indexOf('Read a key from a picture') < 0, 'reading a key picture is not a menu item (it is in Add your chart)');
+  var hasPrintX = mi.some(function (it) { return it.extraId === 'print'; });
+  assertEqual(mi.filter(function (it) { return /^Print/.test(it.label); }).length, 1, 'one print item, never two (extras print listed: ' + hasPrintX + ')');
+  var uniq = {};
+  mlabels.forEach(function (l) { uniq[l] = (uniq[l] || 0) + 1; });
+  assertTrue(Object.keys(uniq).every(function (l) { return uniq[l] === 1; }), 'no label twice', J(uniq));
+  var pat = mi.filter(function (it) { return it.group === 'pattern'; }).map(function (it) { return it.label; });
+  var fl = pat.indexOf('Floss list'), fb2 = pat.indexOf('Fabric & size');
+  assertTrue(fl === 0 && fb2 > fl && pat.slice(fl, fb2).every(function (l) { return /Floss|brand|substitut/i.test(l); }),
+    'floss things together, then fabric things together, under The pattern', J(pat));
+  assertTrue(mi.filter(function (it) { return it.top; }).map(function (it) { return it.label; }).join() === 'Chart,Floss list', 'Chart and Floss list are marked top');
+  d.getElementById('c-menu').click();
+  await sleep(80);
+  var msh = topSheet();
+  var groupsShown = msh ? Array.prototype.slice.call(msh.querySelectorAll('[data-menu-group]')).map(function (s) { return s.getAttribute('data-menu-group'); }) : [];
+  assertTrue(groupsShown.length >= 4, 'the ⋯ sheet shows the items under headings (' + groupsShown.join(', ') + ')');
+  assertTrue(msh && /Parking threads/.test(txt(msh)) && /Save as an \.oxs chart file/.test(txt(msh)), 'plain names in the sheet (Parking threads, Save as an .oxs chart file)');
+  App.closeAllSheets();
+
+  /* ================================================================ */
+  group('19. Wave L: Add your chart (one front door) and the empty project');
+  var ep = make('empty', X.normalize({}, null));
+  assertEqual(T.importHave(data(ep)).line, 'This project is empty so far.', 'empty: says so');
+  assertTrue(/whatever you have/.test(T.importHave(data(ep)).next), 'empty: the next step is "whatever you have"');
+  var keyOnly = X.normalize({ palette: [{ brand: 'DMC', code: '310', hex: '000000', keyCount: 40 }, { brand: 'DMC', code: '321', hex: 'c72b3b', keyCount: 12 }] }, null);
+  var hk = T.importHave(keyOnly);
+  assertEqual(hk.line, 'This project has 2 colours with their counts.', 'a key alone: its colours and counts');
+  assertTrue(/^Next: add the chart/.test(hk.next), 'a key alone: next, add the chart', hk.next);
+  var hc = T.importHave(data(mp));
+  assertTrue(/^This project has a 40 × 30 chart, 4 colours with their counts\.$/.test(hc.line) && !hc.next, 'chart + counted key: nothing more to ask', J(hc));
+  open(ep);
+  await sleep(120);
+  var addE = scr.querySelector('.xs-empty-add');
+  assertTrue(!!addE && addE.classList.contains('primary') && /Add your chart/.test(txt(addE)), 'the empty project shows one primary "Add your chart"');
+  assertTrue(/Add your chart/.test(txt(scr.querySelector('.xs-page-empty'))) && /drop in whatever you have|A PDF/.test(txt(scr.querySelector('.xs-page-empty'))), 'the empty state says what goes here');
+  if (addE) addE.click();
+  await sleep(120);
+  var ish = topSheet();
+  assertTrue(ish && /Add your chart/.test(txt(ish.querySelector('.sheet-title') || ish)), 'it opens "Add your chart"');
+  assertTrue(ish && /This project is empty so far/.test(txt(ish.querySelector('.xs-import-now'))), 'the sheet starts with what the project has');
+  var rowsI = ish ? Array.prototype.slice.call(ish.querySelectorAll('.xs-import-more .menu-item')).map(function (b) { return txt(b); }) : [];
+  ['A PDF pattern', 'A chart file (.oxs)', 'A photo to turn into a pattern', 'Type the colours in by hand'].forEach(function (l) {
+    assertTrue(rowsI.some(function (r) { return r.indexOf(l) >= 0; }), '"' + l + '" is offered', J(rowsI));
+  });
+  if (T.readerAvailable()) assertTrue(rowsI.some(function (r) { return /A picture of the chart/.test(r); }), '"A picture of the chart" is offered');
+  if (T.keyReadAvailable()) assertTrue(rowsI.some(function (r) { return /A picture of the colour key/.test(r); }), '"A picture of the colour key" is offered');
+  assertTrue(rowsI.every(function (r) { return r.length > 30; }), 'every row says what it is for in one line');
+  var handRow = ish && ish.querySelector('.xs-have-hand');
+  if (handRow) handRow.click();
+  await sleep(150);
+  assertTrue(topSheet() && topSheet() !== ish && !!topSheet().querySelector('input'), '"Type the colours in by hand" opens the colour editor');
+  App.closeAllSheets();
+  var kp = make('keyonly', keyOnly);
+  open(kp);
+  await sleep(120);
+  assertTrue(/Now add your chart/.test(txt(scr.querySelector('.xs-page-empty'))) && /Add your chart/.test(txt(scr.querySelector('.xs-empty-add'))), 'a key with no chart: "Now add the chart"');
+
+  /* ================================================================ */
+  group('20. Wave L: Stitch mode readout never cuts what matters');
+  var rp = make('readout', rawChart(X, 60, 80, 4));
+  open(rp);
+  await sleep(150);
+  var ro = T.stitchModeReadout(Store.project(rp.id));
+  var ent0 = data(rp).palette[data(rp).current.paletteIndex];
+  assertEqual(ro.cells[0].cap, 'DMC ' + ent0.code, 'the caption is the code alone');
+  assertTrue(ro.cells[0].cap.length <= 12, 'short enough for Pixel Wyrm');
+  assertTrue(/stitches/.test(ro.cells[0].label) && ro.cells[0].label.indexOf(ent0.name || ent0.code) >= 0, 'the colour’s full name is in the spoken label', ro.cells[0].label);
+  assertTrue(!/island 1\/1/.test(ro.cells[0].sub), '"island 1/1" is not shown', ro.cells[0].sub);
+  assertEqual(ro.cells[0].swatch, '#' + ent0.hex, 'round 3: the thread’s colour chip rides with the code (swatch)');
+  assertTrue(ro.cells[1].swatch === undefined, 'the whole-piece cell has no chip');
+  assertTrue(/left in block \d+,\d+/.test(ro.cells[0].sub), 'what is left in the block, in words', ro.cells[0].sub);
+  assertTrue(/^All colours: /.test(ro.cells[1].label || ''), 'the whole-piece cell has a spoken label');
+  assertEqual(T.workCap({ name: 'Ultra Dark Pistachio Green Very Long' }), 'ULTRA DARK', 'a code-less colour: a short name cut between words');
+
+  /* ================================================================ */
+  group('21. Wave L: the keyboard path on the chart, and the tool sentences');
+  Store.setCraftSetting('crossstitch', 'seenHints', {});
+  XA.openSheet('chart');
+  await sleep(200);
+  var csh = topSheet();
+  var cv = csh && csh.querySelector('canvas.xs-chart');
+  assertTrue(!!cv && cv.tabIndex === 0 && cv.getAttribute('role') === 'application' && /Arrow keys/.test(cv.getAttribute('aria-label')), 'the chart takes focus and says how to use it');
+  var vw = T.view();
+  var cx0 = vw.cx, cy0 = vw.cy;
+  if (cv) {
+    cv.focus();
+    cv.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    cv.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true }));
+  }
+  assertEqual([T.view().cx - cx0, T.view().cy - cy0], [Math.min(1, 59 - cx0), Math.min(10, 79 - cy0)], 'ArrowRight moves one stitch, Shift+ArrowDown ten');
+  assertTrue(/^col \d+ · row \d+, /.test(T.keyCellWords(T.view().cx, T.view().cy)), 'each move is said ("col … · row …, DMC …")', T.keyCellWords(T.view().cx, T.view().cy));
+  var before21 = doneCount(rp);
+  var ci21 = T.view().cy * 60 + T.view().cx;
+  var hasStitch = T.view().cells[ci21] >= 0;
+  if (cv) cv.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await sleep(60);
+  assertEqual(doneCount(rp) - before21, hasStitch ? 1 : 0, 'Enter marks the stitch under the red square (Tap tool)');
+  var hintP = csh && csh.querySelector('.xs-hint');
+  assertTrue(hintP && /^Tap: a tap marks one stitch/.test(txt(hintP)), 'the line under the chart says what Tap does', txt(hintP));
+  var dragB = csh && Array.prototype.slice.call(csh.querySelectorAll('.xs-tool-seg button')).filter(function (b) { return txt(b) === 'Drag'; })[0];
+  if (dragB) dragB.click();
+  await sleep(40);
+  assertTrue(/^Drag: sweep a finger/.test(txt(hintP)), 'picking Drag changes the line', txt(hintP));
+  var seen = Store.craftSettings('crossstitch').seenHints || {};
+  assertTrue(seen['tool-paint'] === 1, 'Drag introduced itself once (remembered)');
+  var toastsNow = d.querySelectorAll('.toast').length;
+  var tapB = csh && Array.prototype.slice.call(csh.querySelectorAll('.xs-tool-seg button')).filter(function (b) { return txt(b) === 'Tap'; })[0];
+  if (dragB && tapB) { tapB.click(); dragB.click(); }
+  await sleep(40);
+  assertTrue(Array.prototype.slice.call(d.querySelectorAll('.toast')).filter(function (t) { return /^Drag: sweep/.test(txt(t)); }).length <= 1, 'and never again');
+  App.closeAllSheets();
+
+  /* ================================================================ */
+  group('22. Wave L: milestones (first colour, 25 / 50 / 75 %), each once');
+  var mlp = make('milestones', rawChart(X, 20, 20, 2));
+  open(mlp);
+  await sleep(150);
+  Store.setCraftSetting('crossstitch', 'milestones', {});
+  var vv = T.view(), all = [], col0 = [];
+  for (var ii = 0; ii < 400; ii++) if (vv.cells[ii] >= 0) { all.push(ii); if (vv.cells[ii] === 0) col0.push(ii); }
+  var quarter = all.slice(0, Math.ceil(all.length * 0.3));
+  T.markCellList(mlp.id, quarter, true, -1);
+  await sleep(60);
+  var memo = T.milestoneMemo(mlp.id);
+  assertTrue(memo.pct25 > 0 && !memo.pct50, '30% marked: the quarter is recorded, not the half', J(memo));
+  assertTrue(Array.prototype.slice.call(d.querySelectorAll('.toast')).some(function (t) { return /25% of the piece is stitched/.test(txt(t)); }), 'and said ("25% of the piece is stitched")');
+  var stamp = memo.pct25;
+  Store.undo();
+  await sleep(60);
+  open(mlp);
+  await sleep(80);
+  T.markCellList(mlp.id, quarter, true, -1);
+  await sleep(60);
+  assertEqual(T.milestoneMemo(mlp.id).pct25, stamp, 'Undo and marking again never celebrate the same quarter twice');
+  T.markCellList(mlp.id, all.slice(0, Math.ceil(all.length * 0.55)), true, -1);
+  await sleep(60);
+  assertTrue(T.milestoneMemo(mlp.id).pct50 > 0, 'past half: "Halfway there" recorded');
+  T.markCellList(mlp.id, col0, true, 0);
+  await sleep(60);
+  assertTrue(Array.prototype.slice.call(d.querySelectorAll('.toast')).some(function (t) { return /Your first colour is finished/.test(txt(t)); }), 'the first colour finished is said as the first');
+  var hb = d.createElement('div');
+  T.historyInto(hb, Store.project(mlp.id));
+  assertTrue(/Milestones/.test(txt(hb)) && /Halfway there/.test(txt(hb)) && /25% of the piece/.test(txt(hb)), 'History for a chart lists the milestones (def.history)', txt(hb).slice(0, 160));
+  assertTrue(/Stitching sessions/.test(txt(hb)) && !/completed rows/.test(txt(hb)), 'and the stitching sessions, never "No completed rows"');
+  assertTrue(typeof T.def.history === 'function', 'def.history is published for the shell');
+
+  /* ================================================================ */
+  group('23. Wave L: def.sample() (Try a sample)');
+  var sm = T.def.sample();
+  assertTrue(sm && /^Sample: /.test(sm.name) && sm.emoji && Array.isArray(sm.checklist) && sm.checklist.length >= 3, 'a named sample with an emoji and a checklist');
+  assertTrue(JSON.stringify(sm.craftData).length < 50000, 'under 50 KB of craftData (' + JSON.stringify(sm.craftData).length + ' bytes)');
+  var spj = Store.createProject({ name: 'XSA ' + sm.name, craft: 'crossstitch', emoji: sm.emoji, craftData: sm.craftData });
+  var sd = data(spj), sst = T.statsOf(sd);
+  var gen = typeof X.sample === 'function';
+  assertTrue(gen ? (sd.chart.w === 40 && sd.chart.h === 40 && sd.palette.length >= 6) : (sd.chart.w === 22 && sd.chart.h === 24 && sd.palette.length === 5),
+    gen ? 'round 4: xs-core’s generated 40 × 40 sample with its six-colour key' : 'a 22 × 24 chart with a 5-row key', [sd.chart.w, sd.chart.h, sd.palette.length]);
+  assertTrue(sst.total > 100 && sst.done > 0 && sst.done < sst.total, 'some stitches done, most to do (' + sst.done + ' of ' + sst.total + ')');
+  assertTrue(sd.palette.filter(function (e) { return (e.kind || 'cross') === 'cross'; }).every(function (e) { return e.keyCount > 0; }) && sd.chart.back.length > 0, 'the key prints counts, and there is backstitch');
+  if (!gen) assertEqual(sd.parking.length, 1, 'one parked thread to show parking');
+  open(spj);
+  await sleep(150);
+  assertTrue(!!scr.querySelector('#xs-stitch-btn') && !scr.querySelector('.xs-empty-add'), 'the sample opens on a working chart');
+
+  /* ================================================================ */
+  group('25. Wave L: the high-contrast chart (reads by symbol, never by colour)');
+  var hcp = make('contrast', rawChart(X, 20, 20, 3));
+  open(hcp);
+  await sleep(100);
+  var hv = T.view(), doneI = -1, todoI = -1, curI = data(hcp).current.paletteIndex;
+  T.markCellList(hcp.id, [0, 1, 2, 3].filter(function (i) { return hv.cells[i] >= 0; }), true, -1);
+  await sleep(40);
+  hv = T.view();
+  for (var hi = 0; hi < 400; hi++) {
+    var hb2 = (hv.bits.bytes[hi >> 3] >> (hi & 7)) & 1;
+    if (hv.cells[hi] >= 0 && hb2 && doneI < 0) doneI = hi;
+    if (hv.cells[hi] >= 0 && hv.cells[hi] !== curI && !hb2 && todoI < 0) todoI = hi;
+  }
+  Store.setCraftSetting('crossstitch', 'highContrast', true);
+  hv.img = null;
+  App.render();
+  await sleep(60);
+  var im = T.viewImage();
+  assertTrue(T.highContrast() && !!im, 'the setting is on and the chart is redrawn');
+  if (im && doneI >= 0 && todoI >= 0) {
+    assertEqual([im.data[doneI * 4], im.data[doneI * 4 + 1], im.data[doneI * 4 + 2]], [96, 96, 96], 'a done square is one mid grey, whatever its floss');
+    assertEqual([im.data[todoI * 4], im.data[todoI * 4 + 1], im.data[todoI * 4 + 2]], [255, 255, 255], 'a square to do (not the current colour) is white');
+  }
+  var setBody = d.createElement('div');
+  T.def.settingsFields(setBody, App.ctx);
+  assertTrue(/High-contrast chart/.test(txt(setBody)) && /symbol alone/.test(txt(setBody)), 'Settings → Cross-stitch offers it, with a one-line why');
+  Store.setCraftSetting('crossstitch', 'highContrast', false);
+  T.view().img = null;
+  App.render();
+
+  /* ================================================================ */
+  group('27. Wave L: "these pages are pictures": the fix is one tap away; notes in plain words');
+  assertEqual(T.plainWarning('cloth palette entry skipped'), 'The file’s fabric colour is the background, not a thread, so it is not in the key.', 'an engine note in plain words');
+  assertTrue(/^One kind of object in the file \(“foo”\)/.test(T.plainWarning('unknown objecttype "foo"')), 'a templated engine note too');
+  assertEqual(T.plainWarning('very large chart'), 'Very large chart', 'anything else keeps its words, in sentence case');
+  assertEqual(T.itVoice('This chart seems to use 172 different symbols, more than the 60 I can sort out. Try a sharper picture.'),
+    'This chart seems to use 172 different symbols, more than the 60 the app can sort out. Try a sharper picture.', 'round 3: a reader’s "I" is said in the app’s voice');
+  assertEqual(T.itVoice('I could not find a grid.'), 'The app could not find a grid.', 'and at the start of a sentence');
+  var mWords = T.markMilestone({ kind: 'progress', text: 'Halfway there: 1 of 2 stitches 🎉', celebrate: false });
+  assertTrue(typeof mWords === 'string' && mWords.length > 0, 'round 3: celebrations go through ctx.milestone (' + (typeof App.ctx.milestone === 'function' ? 'shell' : 'by hand') + ')');
+  var pp27 = make('picture pdf', X.normalize({}, null));
+  var box27 = d.createElement('div');
+  T.handlePdfText(pp27.id, { text: '', chars: 0 }, null, function (n) { box27.innerHTML = ''; if (n) box27.appendChild(n); });
+  assertTrue(/These pages are pictures/.test(txt(box27)), 'a PDF of pictures says so', txt(box27).slice(0, 120));
+  if (T.keyReadAvailable()) {
+    assertTrue(!!box27.querySelector('.xs-pdf-keypic') && /screenshot of the page with the colour key/.test(txt(box27)),
+      'and offers "Read the key from a picture of it", saying what to do');
+  }
+
+  /* ================================================================ */
+  group('28. Round 2: drawing the pages is never silent (count, rough time, Stop, chart usable)');
+  var pj = make('pages job', rawChart(X, 20, 20, 3));
+  open(pj);
+  await sleep(100);
+  var fake = { numPages: 6, renderPage: function () {
+    return new Promise(function (res) { setTimeout(function () { var c = d.createElement('canvas'); c.width = 40; c.height = 50; res(c); }, 60); });
+  }, destroy: function () { fake.destroyed = true; } };
+  var pline = d.createElement('p');
+  var pjDone = T.renderPages(pj.id, fake, { design: {} }, pline, null);
+  await sleep(20);
+  var band = scr.querySelector('.xs-pagejob');
+  assertTrue(band && !band.hidden && /^Drawing the chart pages: 0 of 6 · working out how long$/.test(txt(band.querySelector('.xs-pagejob-text'))), 'the band says what is happening at once', txt(band));
+  assertTrue(!!scr.querySelector('#xs-stitch-btn') && !topSheet(), 'the chart is usable meanwhile (no sheet in the way)');
+  await until(function () { return /: [23] of 6/.test(txt(band)); }, 3000);
+  assertTrue(/ of 6 · (under a minute|about \d+ min) left/.test(txt(band)), 'after two pages, a rough time', txt(band));
+  assertTrue(band.querySelector('[role="progressbar"]').getAttribute('aria-valuetext') === txt(band.querySelector('.xs-pagejob-text')), 'the bar says the same words to a screen reader');
+  band.querySelector('.xs-pagejob-stop').click();
+  var nKept = await pjDone;
+  assertTrue(nKept >= 2 && nKept < 6, 'Stop keeps the pages drawn so far (' + nKept + ' of 6)');
+  assertEqual(data(pj).pages.length, nKept, 'and saves them on the project');
+  assertTrue(band.hidden, 'the band goes away');
+  assertTrue(Array.prototype.slice.call(d.querySelectorAll('.toast')).some(function (t) { return /^Stopped: \d+ pages of 6 kept/.test(txt(t)); }), 'and says what was kept');
+  assertEqual(T.pageJobWords({ done: 3, total: 22, times: [5000, 5000] }), 'Drawing the chart pages: 3 of 22 · about 2 min left', '19 pages at 5 s: about 2 min');
+
+  /* ================================================================ */
+  group('29. Round 2: brands as printed (Anchor, colour not known, the pattern’s own other codes)');
+  var bpal = [
+    T.carryKeyMeta({ brand: 'Anchor', code: '0400', name: 'Grey', hex: '808080', kind: 'cross', stitchCount: 40 }, { brand: 'Anchor', hexFrom: null }),
+    T.carryKeyMeta({ brand: 'DMC', code: '321', name: 'Red', hex: 'c72b3b', kind: 'cross', stitchCount: 10 },
+      { brand: 'DMC', hexFrom: 'dmc-table', alt: [{ brand: 'Anchor', code: '9046' }, { brand: 'Madeira', code: '0510' }] }),
+    T.carryKeyMeta({ brand: 'AuriFloss', code: '1103', name: '', hex: '8a2030', kind: 'cross', stitchCount: 5 }, { brand: 'AuriFloss', hexFrom: 'pattern-dmc' })
+  ];
+  assertEqual(T.brandCode(bpal[0]), 'Anchor 0400', 'an Anchor code as printed (leading zero kept)');
+  assertEqual(bpal[0].hexFrom, 'none', 'a colour the app does not know is marked "none"');
+  assertEqual(T.altLine(bpal[1]), 'Also: Anchor 9046 · Madeira 0510', 'the pattern’s own other codes');
+  assertTrue(/DMC thread the pattern names/.test(T.colourSource(bpal[2])), 'a pattern-named DMC equivalent says so');
+  var bp = make('brands', X.normalize({ palette: bpal }, null));
+  open(bp);
+  await sleep(120);
+  var rowsB = Array.prototype.slice.call(scr.querySelectorAll('.xs-key-row')).map(function (r) { return txt(r); });
+  assertTrue(rowsB.some(function (r) { return /Anchor 0400/.test(r) && /colour not known/.test(r); }), 'the key row says "Anchor 0400 … colour not known"', J(rowsB));
+  assertTrue(rowsB.some(function (r) { return /Also: Anchor 9046 · Madeira 0510/.test(r); }), 'and shows the other brands the pattern prints');
+  assertTrue(!!scr.querySelector('.xs-key-row .xs-swatch.is-unknown'), 'an unknown colour is hatched, never a made-up grey');
+
+  /* ================================================================ */
+  group('26. Wave L: an .oxs file dropped on Add your chart (skips without tmp-pdf)');
+  var oxsBlob = null;
+  try { var ro2 = await w.fetch('../tmp-pdf/xs-ursa-piggies.oxs'); if (ro2.ok) oxsBlob = await ro2.blob(); } catch (e) { oxsBlob = null; }
+  if (!oxsBlob) {
+    note('skipped: tmp-pdf/xs-ursa-piggies.oxs not here');
+  } else {
+    var op = make('oxs', X.normalize({}, null));
+    open(op);
+    T.openImportSheet(op.id);
+    await sleep(100);
+    var osh = topSheet(), zin = osh && osh.querySelector('input[type="file"]');
+    assertTrue(!!zin, 'the one zone has a file input');
+    if (zin) {
+      var dt = new w.DataTransfer();
+      dt.items.add(new w.File([oxsBlob], 'piggies.oxs', { type: 'application/xml' }));
+      zin.files = dt.files;
+      zin.dispatchEvent(new w.Event('change', { bubbles: true }));
+    }
+    await until(function () { var pv = osh.querySelector('.xs-preview'); return pv && !pv.hidden && txt(pv).length > 20; }, 8000);
+    var pvT = txt(osh.querySelector('.xs-preview'));
+    note('preview: ' + pvT.slice(0, 220));
+    assertTrue(/\d+ × \d+|colour/.test(pvT), 'the .oxs is read and shown for review before anything changes', pvT.slice(0, 160));
+    assertTrue(!/palette entry skipped/.test(pvT), 'its notes are in a stitcher’s words (no "cloth palette entry skipped")', pvT.slice(0, 260));
+    var useO = sheetBtn(/^(Use|Import|Start)/, osh);
+    assertTrue(!!useO, 'with one button to use it (' + (useO ? txt(useO) : 'none') + ')');
+    if (useO) useO.click();
+    await sleep(400);
+    var od = data(op);
+    note('after use: ' + (od.chart ? od.chart.w + ' × ' + od.chart.h : 'no chart') + ', ' + od.palette.length + ' colours');
+    assertTrue(od.chart && od.chart.w > 0 && od.palette.length > 1, 'the project has the chart and its colours');
+    App.closeAllSheets();
+  }
+
+  /* ================================================================ */
+  group('30. Round 2: the fix-it-right-there review (type the size, read again under a second)');
+  if (!cb || !T.readerAvailable()) {
+    note('skipped: tmp-pdf/xs-potatoes-preview.webp not here, or the reader is missing');
+  } else {
+    var fx = make('fix it', {});
+    open(fx);
+    T.openReadSheet(fx.id, { blob: cb, name: 'preview.webp' });
+    await until(function () { return /Read \d+ × \d+/.test(txt(topSheet())); }, 30000);
+    var fsh = topSheet(), sb = fsh && fsh.querySelector('.xs-read-size');
+    assertTrue(!!sb && !sb.closest('details'), 'the size is on the review itself, not inside "Adjust the read"');
+    var ins = sb ? sb.querySelectorAll('input') : [];
+    assertEqual(ins.length >= 2 ? [+ins[0].value, +ins[1].value] : null, [144, 85], 'the steppers show the size found (144 × 85)');
+    if (ins.length >= 2) {
+      ins[0].value = '140';
+      ins[0].dispatchEvent(new w.Event('change', { bubbles: true }));
+    }
+    var tFix = Date.now();
+    await until(function () { return /Read again in|Read 140 ×/.test(txt(fsh.querySelector('.xs-read-status'))); }, 15000);
+    var fixMs = Date.now() - tFix;
+    var stF = txt(fsh.querySelector('.xs-read-status'));
+    note('typed 140 × 85: "' + stF + '" after ' + fixMs + ' ms; size note: "' + txt(fsh.querySelector('.xs-size-note')) + '"');
+    assertTrue(/Read 140 × 85/.test(stF), 'typing the width reads the chart again at that size', stF);
+    if (typeof w.XSRead.reread === 'function') {
+      assertTrue(/Read again in \d/.test(stF), 'through the fast box re-read, and it says how long it took', stF);
+      assertTrue(fixMs < 1500, 'the check is back in about a second (' + fixMs + ' ms, headless, under load)');
+      var sn = fsh.querySelector('.xs-size-note');
+      assertTrue(/squares in the picture fit/.test(txt(sn)) && sn.classList.contains('is-off'), 'the reader says the squares do not fit 140 wide, in words', txt(sn));
+      var ub = fsh.querySelector('.sheet-foot button.xs-size-demoted, .sheet-foot button.check-demoted');
+      assertTrue(!!ub, 'so "Use this chart" stays available but is not primary');
+      ins[0].value = '144';
+      ins[0].dispatchEvent(new w.Event('change', { bubbles: true }));
+      await until(function () { return /Read 144 × 85/.test(txt(fsh.querySelector('.xs-read-status'))); }, 15000);
+      assertTrue(/agrees/.test(txt(fsh.querySelector('.xs-size-note'))) && !fsh.querySelector('.xs-size-note').classList.contains('is-off'), 'back to 144: "the size typed agrees"', txt(fsh.querySelector('.xs-size-note')));
+    } else note('XSRead.reread not on this device yet: the full read path was used');
+    App.closeAllSheets();
+  }
+
+  group('31. Round 4: every read can be stopped at once, and closing the sheet stops it');
+  if (!cb || !T.readerAvailable()) {
+    note('skipped: tmp-pdf/xs-potatoes-preview.webp not here, or the reader is missing');
+  } else {
+    /* spy on the reader: every call must carry an AbortSignal */
+    var XR = w.XSRead, KRd = w.XSKeyRead, seenSig = { read: null, key: null };
+    var rRead = XR.read, kRead = KRd && KRd.read;
+    XR.read = function (s, o, p) { seenSig.read = o && o.signal; return rRead.apply(XR, arguments); };
+    if (kRead) KRd.read = function (s, o, p) { seenSig.key = o && o.signal; return kRead.apply(KRd, arguments); };
+    var cp = make('cancel', {});
+    open(cp);
+    T.openReadSheet(cp.id, { blob: cb, name: 'preview.webp' });
+    await sleep(60);
+    var csh2 = topSheet(), cbtn = csh2 && csh2.querySelector('.xs-read-stop');
+    assertTrue(!!seenSig.read && typeof seenSig.read.aborted === 'boolean', 'XSRead.read is given an AbortSignal');
+    assertTrue(!!cbtn && !cbtn.hidden && /Cancel/.test(txt(cbtn)), 'a visible Cancel while it reads');
+    var tC = Date.now();
+    if (cbtn) cbtn.click();
+    await until(function () { return /Stopped/.test(txt(csh2.querySelector('.xs-read-status'))); }, 3000);
+    var cMs = Date.now() - tC;
+    assertTrue(seenSig.read.aborted && /^Stopped\. Nothing was read and nothing was changed\.$/.test(txt(csh2.querySelector('.xs-read-status'))),
+      'Cancel stops it at once and says nothing changed (' + cMs + ' ms)', txt(csh2.querySelector('.xs-read-status')));
+    assertTrue(cMs < 1000, 'within a second');
+    assertTrue(cbtn.hidden, 'and the Cancel goes away');
+    App.closeAllSheets();
+    T.openReadSheet(cp.id, { blob: cb, name: 'preview.webp' });
+    await sleep(60);
+    var sig2 = seenSig.read;
+    App.closeAllSheets();
+    await sleep(30);
+    assertTrue(sig2 && sig2.aborted, 'closing the sheet aborts the read');
+    if (kRead && T.keyReadAvailable()) {
+      T.openKeyReadSheet(cp.id, { blob: kb, name: 'key.png', wholePage: true });
+      await sleep(40);
+      var ksh = topSheet();
+      assertTrue(!!seenSig.key && typeof seenSig.key.aborted === 'boolean', 'XSKeyRead.read is given an AbortSignal');
+      assertTrue(ksh && !ksh.querySelector('.xs-read-crop').open, 'a whole page key is not cropped by hand first (the reader finds the key)');
+      var kc = ksh && ksh.querySelector('.xs-read-stop');
+      if (kc && !kc.hidden) kc.click();
+      App.closeAllSheets();
+      await sleep(30);
+      assertTrue(seenSig.key.aborted, 'Cancel or closing aborts the key read');
+    }
+    XR.read = rRead;
+    if (kRead) KRd.read = kRead;
+  }
+
+  group('32. Round 4: xs-core’s pieces on screen (symbol readers’ ornaments, What was read, the renderer test)');
+  var orn = T.ornamentsOf({ ok: true, back: [{ x1: 0, y1: 0, x2: 1, y2: 0, i: 2 }], knots: [{ x: 3, y: 4, i: 1, t: 'bead' }], part: [{ x: 1, y: 1, a: 0, b: -1, d: 2 }] }, []);
+  assertTrue(orn && orn.back[0].p === 2 && orn.knots[0].p === 1 && orn.knots[0].t === 'bead' && orn.part.length === 1,
+    'a symbol read’s backstitch, beads and fractionals go onto the chart layers (key row → palette index)', J(orn));
+  if (typeof X.projectSummary === 'function') {
+    T.openSummarySheet(mp.id);
+    await sleep(80);
+    var ssh = topSheet();
+    assertTrue(ssh && /What was read/.test(txt(ssh)) && ssh.querySelectorAll('.xs-summary dt').length >= 2, 'What was read lists where the chart and colours came from', txt(ssh).slice(0, 160));
+    App.closeAllSheets();
+    assertTrue(T.def.menuItems(Store.project(mp.id)).some(function (it) { return it.label === 'What was read'; }), 'and it is in ⋯ → The pattern');
+  }
+  if (w.XSRender && typeof w.XSRender.benchmark === 'function') {
+    var sb2 = d.createElement('div');
+    T.def.settingsFields(sb2, App.ctx);
+    var bb2 = sb2.querySelector('.xs-bench-btn');
+    assertTrue(!!bb2 && /Test the stitched view/.test(txt(bb2)), 'Settings → Cross-stitch has "Test the stitched view on this device"');
+    assertTrue(/Automatic/.test(txt(sb2)) && /Always simple/.test(txt(sb2)), 'and the automatic / simple / stitched choice');
+  }
+
+  group('33. Round 6: the stitcher’s blockers (skeins, symbols, strands, leaving a review)');
+  var sk = make('skeins', rawChart(X, 120, 100, 3));
+  var skd = data(sk), skst = T.statsOf(skd);
+  var sl6 = T.shoppingListText(Store.project(sk.id)).text;
+  var bad6 = [];
+  skd.palette.forEach(function (e, i) {
+    var plan = X.skeinPlan({ stitchCount: skst.byColor[i].total, count: skd.fabric.count, over: skd.fabric.over, strands: e.strands || skd.strandsDefault });
+    var lineRe = new RegExp('DMC ' + e.code + '\\b.*— ≈ (\\d+) skein');
+    var m6 = lineRe.exec(sl6);
+    if (!m6 || +m6[1] !== Math.max(plan.mid, 1) || (plan.high > plan.mid && +m6[1] === plan.high)) bad6.push([e.code, m6 && m6[1], plan.mid, plan.high]);
+  });
+  assertEqual(bad6, [], 'the shopping list says ≈ the Floss list’s "buy" figure for every colour, never the top of the range');
+  assertTrue(/≈, estimated from the chart: \d+-count/.test(sl6) && /strands/.test(sl6), 'and says what it assumes (fabric count, strands)', sl6.split('\n')[0]);
+  var lp = T.letterPalette([{ code: 'Blanc', symbol: 'Z' }, { code: '317', symbol: 'J' }, { code: '349', symbol: 'Q' }, { code: '999', symbol: '' }]);
+  assertEqual(lp.slice(0, 3).map(function (e) { return e.symbol; }), ['Z', 'J', 'Q'], 'the pattern’s own symbols are kept on import (robin: Z J Q …)');
+  assertTrue(!!lp[3].symbol && ['Z', 'J', 'Q'].indexOf(lp[3].symbol) < 0, 'a row with none gets an app symbol that is not one of the pattern’s');
+  assertEqual(T.strandsOf({ kind: 'back', strands: 2, bsStrands: 1 }, { strandsDefault: 2 }), 1, 'backstitch shows its own strands (1), not the cross default (2)');
+  if (cb && T.readerAvailable()) {
+    var lv = make('leave me', X.normalize({}, null));
+    open(lv);
+    T.openImportSheet(lv.id);
+    await sleep(120);
+    var lsh = topSheet(), lzi = lsh.querySelector('input[type="file"]');
+    var ldt = new w.DataTransfer();
+    ldt.items.add(new w.File([cb], 'preview.webp', { type: 'image/webp' }));
+    lzi.files = ldt.files;
+    lzi.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await until(function () { var pv = lsh.querySelector('.xs-preview'); return pv && !pv.hidden; }, 5000);
+    App.closeAllSheets();          // a reader sheet may have opened on top
+    await sleep(80);
+    if (!Store.project(lv.id)) note('(the read sheet closed the review)');
+    T.openImportSheet(lv.id);
+    await sleep(120);
+    lsh = topSheet();
+    lzi = lsh.querySelector('input[type="file"]');
+    ldt = new w.DataTransfer();
+    ldt.items.add(new w.File([kb], 'key.png', { type: 'image/png' }));
+    lzi.files = ldt.files;
+    lzi.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await until(function () { var pv = lsh.querySelector('.xs-preview'); return pv && !pv.hidden; }, 5000);
+    var lx = lsh.querySelector('.sheet-close');
+    if (lx) lx.click();
+    await sleep(120);
+    var cfs = topSheet();
+    assertTrue(cfs && cfs !== lsh && /Leave without adding the chart\?/.test(txt(cfs)), '✕ on a review that read something asks once', cfs && txt(cfs).slice(0, 80));
+    var leaveB = cfs && Array.prototype.slice.call(cfs.querySelectorAll('button')).filter(function (b) { return txt(b) === 'Leave'; })[0];
+    if (leaveB) leaveB.click();
+    await sleep(200);
+    assertTrue(!Store.project(lv.id), 'Leave removes the empty project: none is left behind');
+    App.closeAllSheets();
+  }
+
+  group('24. Wave L: the potatoes pair, chart first (skips without tmp-pdf)');
+  if (!kb || !cb || !T.keyReadAvailable() || !T.readerAvailable()) {
+    note('skipped: tmp-pdf/xs-potatoes-* not here, or a reader is missing');
+  } else {
+    var pc = make('potatoes chart first', {});
+    open(pc);
+    T.openReadSheet(pc.id, { blob: cb, name: 'preview.webp' });
+    var READ_RE = /Read \d+ × \d+/;
+    await until(function () { return READ_RE.test(txt(topSheet())); }, 30000);
+    var ko =topSheet() && topSheet().querySelector('.xs-read-keyother');
+    assertTrue(!!ko, 'a chart picture with no key: "Add the colour key from another picture" is offered right there');
+    var oldPick = T.setPickImage(function (cbk) { cbk(new w.File([kb], 'key.png', { type: 'image/png' })); });
+    if (ko) ko.click();
+    await until(function () { return /Use 6 colours/.test(txt(topSheet())); }, 20000);
+    assertTrue(/Read a colour key/.test(txt(topSheet() && topSheet().querySelector('.sheet-title'))) && /Use 6 colours/.test(txt(topSheet())), 'it goes straight to the key read (6 rows)');
+    var use6 = sheetBtn(/^Use 6 colours/);
+    if (use6) use6.click();
+    await until(function () { return READ_RE.test(txt(topSheet())) && /Use this chart/.test(txt(topSheet())); }, 30000);
+    var rr = txt(topSheet());
+    assertTrue(READ_RE.test(rr) && !(topSheet() && topSheet().querySelector('.xs-read-keyother')), 'then the chart is read again against that key (no second offer)');
+    assertEqual(data(pc).palette.map(function (e) { return e.code; }), ['4', '310', '745', '842', '3032', '3827'], 'the key is the project’s key now');
+    T.setPickImage(oldPick);
+    App.closeAllSheets();
+    var pk2 = make('potatoes key first', {});
+    open(pk2);
+    T.openKeyReadSheet(pk2.id, { blob: kb, name: 'key.png' });
+    await until(function () { return /Use 6 colours/.test(txt(topSheet())); }, 20000);
+    var u6 = sheetBtn(/^Use 6 colours/);
+    if (u6) u6.click();
+    await sleep(300);
+    var nextT = Array.prototype.slice.call(d.querySelectorAll('.toast')).filter(function (t) { return /Now add your chart/.test(txt(t)); })[0];
+    assertTrue(!!nextT && /Add your chart/.test(txt(nextT.querySelector('button'))), 'key first: the toast says "Now add the chart" with an Add the chart button');
+    App.closeAllSheets();
+  }
 
   Store.counted = realCounted;
   Store.logMarks = realLog;

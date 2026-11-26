@@ -58,7 +58,7 @@ Evidence = {
 
 `{ ok: false, reason: 'looks-like-a-key', message, regions }`: the picture is a colour key (a column
 of three or more swatches standing on the page, each with text to its right) and no chart lattice.
-Message: "This looks like a colour key (N rows of colour swatches with text), not a chart. Add it as
+Message: "This looks like a colour key (colour swatches with text beside them), not a chart. Add it as
 the key, and read the chart from a picture of the chart itself."
 
 ## Key rows with no printed count (matching change)

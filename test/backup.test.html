@@ -982,6 +982,63 @@ step(function () {
   });
 });
 
+/* ---- wave L (data): a backup a friend can rely on ------------------------- */
+step(function () {
+  group('wave L. The manifest says what is in the file, and restore checks it');
+  var Z = window.Zip;
+  if (!Z || !B.available()) { log(true, 'wave L backup checks skipped (no Zip / IndexedDB)'); return null; }
+  fresh();
+  var a = Store.createProject({ name: 'L one' });
+  var b = Store.createProject({ name: 'L two' });
+  Store.tapRow(a.id, a.parts[0].id);
+  Store.flush();
+  var made;
+  return Store.exportThready({ appVersion: 'test-L' }).then(function (res) {
+    made = res;
+    return Store.readBackupFile(res.blob);
+  }).then(function (r) {
+    var m = r.manifest;
+    assertEqual([m.appVersion, m.counts.projects, typeof m.sizes.total, typeof m.check.backupJsonHash], ['test-L', 2, 'number', 'string'],
+      'the manifest carries the app version, counts, sizes and a check');
+    assertEqual(m.check.projects.map(function (x) { return x.name; }).sort(), ['L one', 'L two'], 'and one line per project');
+    assertEqual([r.integrity.ok, r.integrity.checked, r.integrity.problems.length], [true, true, 0], 'a good file checks out');
+    assertEqual(Store.backupFacts().kind, 'thready', 'backupFacts knows the last backup was a .thready');
+    // a file whose backup.json was swapped after it was written
+    return Z.read(new Uint8Array(0)).then(null, function () { return null; }).then(function () {
+      var raw = JSON.parse(r.text);
+      raw.projects[0].name = 'L tampered';
+      return Store.readBackupFile(Z.writeSync([
+        { name: 'backup.json', data: JSON.stringify(raw) },
+        { name: 'manifest.json', data: JSON.stringify(m) }
+      ]));
+    });
+  }).then(function (bad) {
+    assertEqual(bad.integrity.ok, false, 'a file that does not match its manifest is flagged');
+    assertTrue(/do not match what was written/.test(bad.integrity.problems.join(' ')), 'in plain words', bad.integrity.problems.join(' | '));
+    return Store.readBackupFile(Z.writeSync([{ name: 'backup.json', data: FIXTURE_V1 }]));
+  }).then(function (old) {
+    assertEqual([old.integrity.ok, old.integrity.checked, !!old.integrity.note], [true, false, true],
+      'a file from before the check is not failed, only noted');
+    // the preview in words, and restoring one project
+    var raw = JSON.parse(Store.exportProjectJSON(a.id) ? Store.exportJSON() : '{}');
+    Store.tapRow(a.id, a.parts[0].id);   // this phone moves on after the backup
+    var pv = Store.previewImport(JSON.stringify(raw));
+    var ra = pv.projects.filter(function (x) { return x.id === a.id; })[0];
+    var rb = pv.projects.filter(function (x) { return x.id === b.id; })[0];
+    assertEqual([ra.change, rb.change], ['older', 'same'], 'preview rows say older / same');
+    assertTrue(/^This phone's copy is newer/.test(ra.words) && rb.words === 'Same as on this phone', 'in words', ra.words + ' | ' + rb.words);
+    assertTrue(/goes back to today at \d\d:\d\d$/.test(ra.words), 'a copy from earlier today says the time, not just the date', ra.words);
+    Store.deleteProject(b.id);
+    var nb = Store.previewImport(JSON.stringify(raw)).projects.filter(function (x) { return x.id === b.id; })[0];
+    assertEqual([nb.change, nb.words], ['new', 'Not on this phone yet'], 'a project not on the phone is "new"');
+    var rowsBefore = Store.project(a.id).parts[0].row;
+    Store.importJSON(JSON.stringify(raw), { only: b.id });
+    assertTrue(!!Store.project(b.id), 'importJSON({ only }) restores that one project');
+    assertEqual(Store.project(a.id).parts[0].row, rowsBefore, 'and leaves every other project as it is');
+    return B.deletePrefix('p:' + a.id + ':');
+  });
+});
+
 function runSteps() {
   var chain = Promise.resolve();
   steps.forEach(function (fn) {

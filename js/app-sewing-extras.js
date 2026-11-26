@@ -530,7 +530,9 @@
         var sys = systemOf(d);
         var wof = (d.fabricPrefs && d.fabricPrefs.wof) || 40;
         var board = S.cuttingBoard(d, { wof: wof });
-        var t = board.totals || S.cutTotals(d);
+        // Wave L: the rows this make needs (a piece listed two ways is chosen once, sew-ux).
+        var A0 = app();
+        var t = (A0 && typeof A0.cutTotals === 'function' && A0.cutTotals(p)) || board.totals || S.cutTotals(d);
         var line = t.cut + ' of ' + plural(t.total, 'piece') + ' cut';
         if (t.strips) line += ' · ' + t.stripsCut + ' of ' + plural(t.strips, 'strip') + ' cut';
         head(body, d.cutting.length ? line : 'No pieces on the cutting list yet.');
@@ -647,9 +649,14 @@
         var after_ = dataOf(projOf(pid));
         var m = S.milestones(before, after_) || [];
         if (m.indexOf('all-cut') >= 0) {
-          toast('Everything is cut ✂️');
+          // wave L: the shell's one milestone path (shell-ux §11), else the old toast and confetti
           var c = ctx();
-          if (c && c.celebrate) { try { c.celebrate('piece'); } catch (e) { /* ignore */ } }
+          if (c && typeof c.milestone === 'function') {
+            try { c.milestone({ kind: 'all-cut', project: projOf(pid), celebrate: 'piece', text: 'Everything is cut ✂️' }); } catch (e) { toast('Everything is cut ✂️'); }
+          } else {
+            toast('Everything is cut ✂️');
+            if (c && c.celebrate) { try { c.celebrate('piece'); } catch (e) { /* ignore */ } }
+          }
         }
       } catch (e) { /* ignore */ }
     }
@@ -719,7 +726,9 @@
   function rowNode(p, d, r, sys, isSub, rerender) {
     var live = findRow(d, r.id);
     var done = live ? live.cutCount >= live.qty : false;
-    var node = el('div', 'list-item swx-row' + (isSub ? ' is-sub' : '') + (done ? ' is-done' : ''));
+    var A1 = app();
+    var off = !!(A1 && typeof A1.cutSkipped === 'function' && A1.cutSkipped(p)[r.id]);
+    var node = el('div', 'list-item swx-row' + (isSub ? ' is-sub' : '') + (done ? ' is-done' : '') + (off ? ' is-alt-off' : ''));
     var main = el('div', 'swx-row-main');
     main.appendChild(el('span', 'swx-piece', r.piece));
     var sub = [];
@@ -728,6 +737,9 @@
     if (r.mirrored) sub.push('⇋ mirrored pair');
     if (r.onFold) sub.push('on the fold');
     if (r.subcuts && r.subcuts.length) sub.push('a strip: cut the pieces below from it');
+    if (off) sub.push('not for your make (you chose the other one on the cutting list)');
+    // sew-engine §4e / tester #51: a row that reads oddly in the PDF is shown as "not sure"
+    if (live && live.unsure) { node.classList.add('is-unsure'); sub.push('? not sure · ' + live.unsure); }
     if (isSub) sub.push('cut from the strip above');
     // The row's own words ("Curvy size only", "long", "Lining Cuddle"): without them a piece
     // listed twice (one per size or view) reads as one piece cut twice (sew-audit, Shannon robe).
@@ -862,7 +874,8 @@
       if (top.blocks && top.blocks.length) {
         var sec = section(body, 'Blocks on the layout');
         var list = el('div', 'list swx-list');
-        top.blocks.forEach(function (b) {
+        // tester #55: in quilt order (B1, B2a, B2b … B3), not in the order the layout was read
+        top.blocks.slice().sort(function (x, y) { return String(x.label).localeCompare(String(y.label), undefined, { numeric: true, sensitivity: 'base' }); }).forEach(function (b) {
           var u = unitForBlock(d, b);
           var n = el('div', 'list-item swx-row' + (u && u.target && u.done >= u.target ? ' is-done' : ''));
           if (o && o.block && String(o.block).toLowerCase() === String(b.label).toLowerCase()) n.classList.add('is-target');
@@ -895,6 +908,34 @@
           ? 'This layout is a picture, so it fills in as a whole.'
           : prog.done + ' of ' + prog.total + (model.labels === 'rows' ? ' rows' : ' blocks') + ' made' +
             (prog.mapping === 'order' ? '. ≈ They light up in order as you go; the pattern does not say which step makes which.' : '.');
+        // Wave L (sew-engine round 2): each grey block says in plain words what it waits for.
+        var waits = waitWords(model, prog);
+        if (waits.length) {
+          var wl = el('ul', 'swx-waits');
+          wl.setAttribute('aria-label', 'Blocks still to make');
+          waits.forEach(function (t) { wl.appendChild(el('li', null, t)); });
+          noteEl.appendChild(el('span', 'swx-waits-lead', ' Still grey:'));
+          noteEl.appendChild(wl);
+        }
+      }
+      /** ["B1 waits for step 1", "C ×4 wait for step 16", "B2a: Unit 2a, 2 of 4 made"] for the blocks not made yet. */
+      function waitWords(model, prog) {
+        var wf = (prog && prog.waitsFor) || {}, by = {}, order = [];
+        (model.blocks || []).forEach(function (b) {
+          var w = wf[b.id];
+          var made = !!(prog.byBlock && Number(prog.byBlock[b.id]) >= 1);
+          if (!w || made || w.done === true) return;
+          var what = w.kind === 'step' ? 'step' + (w.steps.length > 1 ? 's ' : ' ') + w.steps.join(', ')
+            : (w.name + ', ' + (w.done | 0) + ' of ' + (w.target | 0) + ' made');
+          var k = (b.label || '?') + '|' + what;
+          if (!by[k]) { by[k] = { label: b.label || 'A block', n: 0, what: what, kind: w.kind }; order.push(k); }
+          by[k].n++;
+        });
+        return order.sort(function (a, b) { return String(by[a].label).localeCompare(String(by[b].label), undefined, { numeric: true }); }).map(function (k) {
+          var x = by[k];
+          var who = x.label + (x.n > 1 ? ' ×' + x.n : '');
+          return x.kind === 'step' ? who + (x.n > 1 ? ' wait for ' : ' waits for ') + x.what : who + ': ' + x.what;
+        });
       }
 
       function mountPicture(stageEl, noteEl, pg, dd, f) {
@@ -1337,7 +1378,20 @@
         // results
         var res = section(body, 'What to buy');
         if (!need.lines.length && !need.uncovered.length) res.appendChild(el('p', 'muted', 'The pattern lists no fabric amounts the app could read.'));
-        need.lines.forEach(function (l) { res.appendChild(fabricLine(l, opts)); });
+        // Wave L (sewist tester #23, a blocker): one fabric printed for two bolt widths is ONE thing
+        // to buy, "1.9 m if 150 cm wide, or 2.4 m if 115 cm wide", until the width is known.
+        var alts = widthAlternatives(need, opts);
+        var inAlt = {};
+        alts.forEach(function (g) { g.lines.forEach(function (l) { inAlt[need.lines.indexOf(l)] = g; }); });
+        var shown = {};
+        need.lines.forEach(function (l, i) {
+          var g = inAlt[i];
+          if (!g) { res.appendChild(fabricLine(l, opts)); return; }
+          if (shown[g.key]) return;
+          shown[g.key] = true;
+          res.appendChild(altFabricLine(g, size));
+        });
+        if (alts.length) res.appendChild(el('p', 'field-hint swx-width-ask', 'Buy one of these, not both. Type how wide your fabric is above and the app shows the one you need.'));
         need.uncovered.forEach(function (u) {
           var n = el('div', 'swx-fabline');
           n.appendChild(el('span', 'swx-piece', u.name));
@@ -1358,11 +1412,89 @@
         // shopping list
         var shop = section(body, 'Shopping list', 'swx-shop');
         shop.appendChild(switchRow('All my sewing projects', 'One list for everything you are making', all, function (v) { all = v; keep(body, render); }));
-        var items = all ? acrossProjects(opts) : S.shoppingListV2(d, opts);
+        var items = all ? acrossProjects(opts) : orShopping(S.shoppingListV2(d, opts), alts, size);
         renderShop(shop, p, d, items, all, function () { keep(body, render); });
       }
       render();
     }, { subject: pid });
+  }
+
+  /**
+   * Lines of one fabric printed for several bolt widths, while the sewist's width is unknown:
+   * [{ key, name, lines:[line] }]. Uses sew-engine's own grouping when it gives one
+   * (`line.widthGroup` / `need.alternatives`), else the same name with different printed widths.
+   */
+  function widthAlternatives(need, opts) {
+    if (opts && opts.width) return [];
+    var out = [];
+    // sew-engine §4e: lines carry widthChoice, the result lists widthChoices with the question
+    if (need && Array.isArray(need.widthChoices) && need.widthChoices.length) {
+      need.widthChoices.forEach(function (wc) {
+        var ls = (need.lines || []).filter(function (l) { return l.widthChoice === wc.id && l.amount; });
+        if (ls.length > 1) out.push({ key: 'w:' + wc.id, name: wc.name || ls[0].name, lines: ls, question: wc.question || '' });
+      });
+      if (out.length) return out;
+    }
+    if (need && Array.isArray(need.alternatives) && need.alternatives.length) {
+      need.alternatives.forEach(function (a, i) {
+        var ls = (a.lines || []).filter(function (l) { return need.lines.indexOf(l) >= 0; });
+        if (ls.length > 1) out.push({ key: 'e' + i, name: a.name || ls[0].name, lines: ls });
+      });
+      if (out.length) return out;
+    }
+    var by = {};
+    (need.lines || []).forEach(function (l) {
+      if (!l.printedWidth || !l.amount) return;
+      var k = (l.widthGroup || (String(l.name).toLowerCase() + '|' + (l.view || '')));
+      (by[k] = by[k] || []).push(l);
+    });
+    Object.keys(by).forEach(function (k) {
+      var ls = by[k];
+      var widths = {};
+      ls.forEach(function (l) { widths[l.printedWidth] = 1; });
+      if (ls.length > 1 && Object.keys(widths).length === ls.length) out.push({ key: k, name: ls[0].name, lines: ls });
+    });
+    return out;
+  }
+  function altWords(g) {
+    return g.lines.map(function (l) { return l.amount.text + ' if ' + l.printedWidth + ' wide'; }).join(', or ');
+  }
+  function altFabricLine(g, size) {
+    var n = el('div', 'swx-fabline swx-fab-or');
+    n.appendChild(el('span', 'swx-piece', g.name + (size ? ', size ' + size : '') + ': one of these'));
+    var a = el('div', 'swx-result');
+    g.lines.forEach(function (l, i) {
+      if (i) a.appendChild(el('span', 'swx-or', ' or '));
+      a.appendChild(el('span', 'swx-num', l.amount.text));
+      a.appendChild(el('span', 'swx-sub', ' of ' + l.printedWidth + ' wide'));
+    });
+    n.appendChild(a);
+    n.setAttribute('aria-label', g.name + ': ' + altWords(g) + '. Buy one, not both.');
+    return n;
+  }
+  /** The shopping list says the same "or" (never both widths as two things to buy). */
+  function orShopping(items, alts, size) {
+    if (!alts || !alts.length) return items;
+    var out = [], placed = {};
+    items.forEach(function (it) {
+      if (it.section === 'fabric') {
+        for (var i = 0; i < alts.length; i++) {
+          var g = alts[i];
+          var hit = g.lines.some(function (l) { return l.amount && it.text.indexOf(l.amount.text) >= 0 && it.text.indexOf(g.name) >= 0; });
+          if (hit) {
+            if (!placed[g.key]) {
+              placed[g.key] = true;
+              out.push({ section: 'fabric', text: g.name + (size ? ' (size ' + size + ')' : '') + ': ' +
+                g.lines.map(function (l) { return l.amount.text + ' of ' + l.printedWidth + ' wide'; }).join(' OR ') + ' (buy one)',
+                have: false, id: null, page: null, why: null });
+            }
+            return;
+          }
+        }
+      }
+      out.push(it);
+    });
+    return out;
   }
 
   function fabricLine(l, opts) {
@@ -1421,7 +1553,18 @@
       sec.appendChild(el('h4', 'swx-h4', SECTION_NAMES[k]));
       var list = el('div', 'list swx-list');
       rows.forEach(function (it) {
+        var A2 = app();
+        // Wave L (tester #24): fabric lines can be ticked "bought" too
+        if (!all && !it.id && k === 'fabric' && A2 && typeof A2.fabricBought === 'function') it.have = A2.fabricBought(p, it.text);
         var n = el('div', 'list-item swx-row' + (it.have ? ' is-done' : ''));
+        if (!all && !it.id && k === 'fabric' && A2 && typeof A2.setFabricBought === 'function') {
+          var fc = btn('check', '✓', (it.have ? 'Mark as still to buy: ' : 'Bought: ') + it.text);
+          fc.setAttribute('role', 'checkbox');
+          fc.setAttribute('aria-checked', it.have ? 'true' : 'false');
+          fc.setAttribute('data-focus-key', 'bought-' + it.text.slice(0, 30));
+          on(fc, 'click', function () { A2.setFabricBought(p, it.text, !it.have); rerender(); });
+          n.appendChild(fc);
+        }
         if (!all && it.id) {
           var c = btn('check', '✓', (it.have ? 'Mark as still to buy: ' : 'Already have: ') + it.text);
           c.setAttribute('role', 'checkbox');

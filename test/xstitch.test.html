@@ -1735,6 +1735,10 @@ var gridTests = X.extractGrid(fakeDoc(chartPages()), null, { key: synthKey })
     assertTrue(r.warnings.indexOf('cancelled') >= 0 ||
       r.warnings.indexOf('no chart grid found in this PDF') >= 0,
       'without pretending it read anything');
+    return X.extractGrid(fakeDoc(chartPages()), null, { key: synthKey, signal: { aborted: true } });
+  })
+  .then(function (r) {
+    assertTrue(r.ok === false && r.warnings.indexOf('Stopped.') >= 0, 'wave L: extractGrid also takes an abort signal and says "Stopped."', r.warnings.join(' | '));
     /* One glyph per stitch: the path the spec originally assumed. */
     var pages = [{ ops: [], items: [textItem('Cover', 200, 700)] }];
     var glyphs = ['a', 'b', 'c'];
@@ -3707,6 +3711,352 @@ group('wave K: budgets on a 500 x 500 chart');
   assertTrue(t.bulk < 60 && t.pages < 60 && t.next < 60 && t.rows < 60 && t.totals < 150, 'bulk plan, page progress, next block, a page of rows and totals each stay interactive');
   assertTrue(t.islands < 150 && t.at < 250, 'islands of one colour and the island readout too');
   assertTrue(t.route < 1500, 'a 200-hop route is a one-off sheet computation (under 1.5 s)', t.route.toFixed(0) + ' ms');
+})();
+
+/* =====================================================================
+ * Wave L (xs-core): docs/wave-l/api/xs-core.md. All synthetic; the
+ * shapes are the fixture layouts, the numbers made up.
+ * ===================================================================== */
+group('wave L §1: keys in every brand, read as printed');
+(function () {
+  assertEqual(X.WAVE_L >= 1, true, 'WAVE_L is set');
+  /* a cross-brand table with chart glyphs glued in front of rows */
+  var k = X.parseKey(['Cross stitch in two strands', 'DMC Anchor Madeira',
+    'Z blanc 2 2402 white', 'qq 9{9{ J 317 400 1714 grey', '6666 6666 qqTT q 6 6', '9 99{{ 9{9{{ x 3865 2 2403 natural white',
+    'Backstitch in one strand', '––––– 3799 236 1713 dark grey'].join('\n'));
+  var codes = k.entries.map(function (e) { return e.kind + ':' + e.code; });
+  assertEqual(codes, ['cross:Blanc', 'cross:317', 'cross:3865', 'back:3799'], 'cross-brand rows read from their tail; a run of one digit is not a row');
+  assertEqual(k.entries[1].alt, [{ brand: 'Anchor', code: '400' }, { brand: 'Madeira', code: '1714' }], 'the pattern\'s own Anchor and Madeira codes are kept per row');
+  assertEqual([k.entries[1].altFrom, k.entries[1].hexFrom, k.entries[2].symbol, k.entries[2].name], ['pattern', 'dmc-table', 'x', 'natural white'],
+    'with their source; the colour is from the DMC table; the glued glyphs did not take the symbol or name');
+  /* Anchor-only: a column under "Color No.", leading zeros kept, the materials line completes it */
+  var a = X.parseKey(['Featuring Anchor® Embroidery Floss Spools', 'MATERIALS', 'Anchor® Embroidery Floss Spools: 1 of each color',
+    '0074 0041 0185 0001 1045', 'Stitch count: 30w x 20h', '=== PAGE 2 ===', 'KEY', 'Symbol Backstitch', 'Color No.', '0074', '0041', '0185', '0001'].join('\n'));
+  assertEqual(a.entries.map(function (e) { return e.brand + ' ' + e.code + (e.fromMaterials ? ' (materials)' : ''); }),
+    ['Anchor 0074', 'Anchor 0041', 'Anchor 0185', 'Anchor 0001', 'Anchor 1045 (materials)'],
+    'an Anchor column with no symbols reads, codes exactly as printed; the materials line adds the row the key lost');
+  assertEqual(a.entries.every(function (e) { return e.kind === 'cross' && e.hex === null && e.hexFrom === null; }), true,
+    'the "Symbol Backstitch" caption is not a backstitch section, and no Anchor colour is made up');
+  assertTrue(a.warnings.some(function (w) { return /colour not known/.test(w); }) && a.warnings.some(function (w) { return /materials list/.test(w); }),
+    'and both facts are said in words', a.warnings.join(' | '));
+  /* wide FQS tables */
+  var m = X.parseKey(['Thread', 'Symbols Color DMC Skeins Classic Colorworks Skeins', 'Red 321 1 Ribbon Red 1', 'Aqua 3848 2 Caribbean Waters 2'].join('\n'));
+  assertEqual(m.entries.map(function (e) { return [e.code, e.name, e.skeins, e.alt]; }),
+    [['321', 'Red', 1, [{ brand: 'Classic Colorworks', code: '', name: 'Ribbon Red' }]], ['3848', 'Aqua', 2, [{ brand: 'Classic Colorworks', code: '', name: 'Caribbean Waters' }]]],
+    'DMC + Classic Colorworks table: DMC code, the pattern\'s name, skeins, and the named equivalent');
+  var hh = X.parseKey(['Color Symbols Classic Colorworks Skeins DMC Skeins', 'Dark Orange Tangerine 3 722 2', 'Black * Black Coffee 3 310 2'].join('\n'));
+  assertEqual(hh.entries.map(function (e) { return [e.code, e.skeins, e.alt[0].mixed, e.alt[0].name]; }),
+    [['722', 2, true, 'Dark Orange Tangerine'], ['310', 2, true, 'Black Black Coffee']],
+    'description and Classic Colorworks name run together: kept as printed and flagged, never split by guesswork');
+  var g = X.parseKey(['Symbols Color AuriFloss DMC', 'Barn Red 1103 816', 'Cayenne 2230 3832', 'Large', 'Songbird 5014 3817'].join('\n'));
+  assertEqual(g.entries.map(function (e) { return [e.brand, e.code, e.name, e.alt[0].code, e.hexFrom]; }),
+    [['AuriFloss', '1103', 'Barn Red', '816', 'pattern-dmc'], ['AuriFloss', '2230', 'Cayenne', '3832', 'pattern-dmc'], ['AuriFloss', '5014', 'Songbird', '3817', 'pattern-dmc']],
+    'AuriFloss first: AuriFloss is the thread, its colour is the DMC equivalent the pattern prints (and says so)');
+  var s = X.parseKey(['Thread', 'Color Symbols', 'Paprika', 'Salmon', 'Blush', 'AuriFloss Spools', '2270 1', '2225 1', '2415 2'].join('\n'));
+  assertEqual(s.entries.map(function (e) { return [e.brand, e.code, e.name, e.skeins, e.hex]; }),
+    [['AuriFloss', '2270', 'Paprika', 1, null], ['AuriFloss', '2225', 'Salmon', 1, null], ['AuriFloss', '2415', 'Blush', 2, null]],
+    'a spool column under its brand, names above it zipped when the counts agree, colour not known');
+  var s2 = X.parseKey(['Color Symbols', 'Paprika', 'Salmon', 'Blush', 'AuriFloss Spools', '2270 1', '2225 1'].join('\n'));
+  assertEqual([s2.entries.length, s2.entries[0].name], [2, ''], 'three names for two numbers: not matched');
+  assertTrue(s2.warnings.some(function (w) { return /3 colour names but 2 thread numbers were read from the text: 1 number did not come through/.test(w); }) &&
+    !s2.warnings.some(function (w) { return /the key prints/.test(w); }), 'and said as the app\'s miss, never the pattern\'s', s2.warnings.join(' | '));
+  /* the same key from positioned lines: each row's name, number and count stay together */
+  var lay = [{ page: 1, items: [], keyItems: [
+    { s: 'Color', x: 300, y: 700, w: 30, size: 9, font: 'f' }, { s: 'Symbols', x: 360, y: 700, w: 40, size: 9, font: 'f' },
+    { s: 'AuriFloss', x: 480, y: 700, w: 40, size: 9, font: 'f' }, { s: 'Spools', x: 540, y: 700, w: 30, size: 9, font: 'f' }] }];
+  [['Paprika', '2270'], ['Salmon', '2225'], ['Light Sand', '2000'], ['Blush', '2415']].forEach(function (r, i) {
+    var y = 680 - i * 22;
+    lay[0].keyItems.push({ s: r[0], x: 300, y: y, w: 40, size: 9, font: 'f' }, { s: r[1], x: 500, y: y, w: 20, size: 9, font: 'f' }, { s: '1', x: 560, y: y, w: 4, size: 9, font: 'f' });
+  });
+  var lk = X.parseKey(X.positionedKeyText(lay));
+  assertEqual(lk.entries.map(function (e) { return [e.brand, e.code, e.name, e.skeins]; }),
+    [['AuriFloss', '2270', 'Paprika', 1], ['AuriFloss', '2225', 'Salmon', 1], ['AuriFloss', '2000', 'Light Sand', 1], ['AuriFloss', '2415', 'Blush', 1]],
+    'a key read from its layout keeps every row whole (name, number, spools), so nothing has to be paired');
+  assertEqual(X.betterKey(s2, lk), lk, 'and betterKey prefers it');
+  /* printed sizes with each number marked */
+  assertEqual([X.designSize('Max stitch count 40 (h) x 79 (w)'), X.designSize('Stitch count 79 (w) x 40 (h)'), X.designSize('Stitch count: 72w x 66h')].map(function (d) { return d && [d.w, d.h]; }),
+    [[79, 40], [79, 40], [72, 66]], 'design sizes "40 (h) x 79 (w)", "79 (w) x 40 (h)" and "72w x 66h" keep their order');
+  var b = X.parseKey(['DMC Anchor Madeira', 'Z 3865 2 2403 natural white', 'Mill Hill seed beads', 'O 02011 Victorian gold'].join('\n'));
+  assertEqual(b.entries.map(function (e) { return e.kind + ' ' + e.brand + ' ' + e.code; }), ['cross DMC 3865', 'bead Mill Hill 02011'],
+    'a "Mill Hill seed beads" section gives its rows that brand, code as printed');
+  /* normalize keeps the new fields */
+  var d = X.normalize({ palette: [
+    { brand: 'Anchor', code: '0074', hexFrom: null },
+    { brand: 'AuriFloss', code: '1103', hex: '970b23', hexFrom: 'pattern-dmc', alt: [{ brand: 'DMC', code: '816' }] },
+    { brand: 'DMC', code: '321', alt: [{ brand: 'Classic Colorworks', code: '', name: 'Ribbon Red', mixed: true }], fromMaterials: true },
+    { brand: 'Zweigart Floss', code: '12' }, { code: '310' }] }, null);
+  assertEqual(d.palette.map(function (p) { return [p.brand, p.code, p.hexFrom, p.hex]; }),
+    [['Anchor', '0074', 'none', '808080'], ['AuriFloss', '1103', 'pattern-dmc', '970b23'], ['DMC', '321', undefined, 'c72b3b'], ['', '12', undefined, '808080'], ['', '310', undefined, '000000']],
+    'normalize: brands kept, leading zeros kept, "not known" kept as hexFrom none (grey only as a placeholder); an unknown brand is never coloured from the DMC list');
+  assertEqual([d.palette[1].alt, d.palette[2].alt[0].mixed, d.palette[2].fromMaterials, d.palette[3].brandPrinted, d.palette[4].alt],
+    [[{ brand: 'DMC', code: '816' }], true, true, 'Zweigart Floss', undefined], 'equivalents, the materials flag and an unknown brand as printed survive; nothing is added to old entries');
+  var again = X.normalize(JSON.parse(JSON.stringify(d)), null);
+  assertEqual(JSON.stringify(again.palette), JSON.stringify(d.palette), 'normalize is idempotent on them');
+})();
+
+/* A synthetic magazine page in the shape readSymbolChart extracts: one
+   symbol-font glyph per stitch over a tinted square, a ruled grid, a key
+   with glyph + swatch + codes, backstitch strokes and knot dots. */
+function synthSymbolPage(o) {
+  var P = o.pitch || 5, X0 = o.x0 || 100, Y0 = o.y0 || 500;       // top-left corner of the grid, PDF y up
+  var cols = o.cols, rows = o.rows, items = [], keyItems = [], shapes = [], segs = [];
+  var TINT = o.tints || { A: 'ffd0d0', B: 'd0f0d0' };
+  function cellCentre(c, r) { return { x: X0 + (c + 0.5) * P, y: Y0 - (r + 0.5) * P }; }
+  o.cells.forEach(function (row, r) {
+    for (var c = 0; c < row.length; c++) {
+      var ch = row.charAt(c);
+      if (ch === '.') continue;
+      var cc = cellCentre(c, r);
+      shapes.push({ x0: X0 + c * P, y0: Y0 - (r + 1) * P, x1: X0 + (c + 1) * P, y1: Y0 - r * P, hex: (o.tintOf && o.tintOf(ch, c, r)) || TINT[ch], rect: true, curve: false });
+      var g = { s: ch, x: cc.x - P * 0.4, y: cc.y - P * 0.33, w: P * 0.8, size: P * 0.95, font: 'ABCDEF+New' };
+      items.push(g); keyItems.push(g);
+    }
+  });
+  for (var c = 0; c <= cols; c++) segs.push({ x1: X0 + c * P, y1: Y0, x2: X0 + c * P, y2: Y0 - rows * P, hex: '2c2e35', width: 0.25 });
+  for (var r = 0; r <= rows; r++) segs.push({ x1: X0, y1: Y0 - r * P, x2: X0 + cols * P, y2: Y0 - r * P, hex: '2c2e35', width: 0.25 });
+  (o.back || []).forEach(function (b) {      // in cell units from the grid's top-left
+    segs.push({ x1: X0 + b[0] * P, y1: Y0 - b[1] * P, x2: X0 + b[2] * P, y2: Y0 - b[3] * P, hex: b[4] || '2c2e35', width: 1 });
+  });
+  (o.knots || []).forEach(function (k) {
+    var x = X0 + k[0] * P, y = Y0 - k[1] * P, rr = P * 0.18;
+    shapes.push({ x0: x - rr, y0: y - rr, x1: x + rr, y1: y + rr, hex: k[2] || '2c2e35', rect: false, curve: true, polys: [[x - rr, y, x, y + rr, x + rr, y, x, y - rr]] });
+  });
+  (o.rulerCols || []).forEach(function (rc) {   // [value, gridLine]
+    var t = { s: String(rc[0]), x: X0 + rc[1] * P - 3, y: Y0 + 4, w: 6, size: 5, font: 'ABCDEF+Myriad' };
+    keyItems.push(t);
+  });
+  (o.rulerRows || []).forEach(function (rr2) {
+    var t = { s: String(rr2[0]), x: X0 - 12, y: Y0 - rr2[1] * P - 1.7, w: 6, size: 5, font: 'ABCDEF+Myriad' };
+    keyItems.push(t);
+  });
+  (o.key || []).forEach(function (row, i) {        // [glyph|'', swatch hex|'', codes..., name]
+    var y = 700 - i * 12, x = 40;
+    if (row[0]) {
+      var kg = { s: row[0], x: x, y: y, w: 8, size: 9, font: 'ABCDEF+Charting-Symbols' };
+      items.push(kg); keyItems.push(kg);
+      if (row[1]) shapes.push({ x0: x - 1, y0: y - 3, x1: x + 9, y1: y + 7, hex: row[1], rect: true, curve: false });
+    } else if (row[1]) {
+      segs.push({ x1: x, y1: y + 3, x2: x + 9, y2: y + 3, hex: row[1], width: 1 });
+    }
+    for (var k = 2; k < row.length; k++) keyItems.push({ s: row[k], x: 60 + (k - 2) * 25, y: y, w: 14, size: 9, font: 'ABCDEF+Myriad' });
+  });
+  return { page: o.page || 1, items: items, keyItems: keyItems, shapes: shapes, segs: segs };
+}
+
+group('wave L round 4: what the pattern printed vs the app\'s usual; what it says it contains; its own units');
+(function () {
+  var a = X.parseKey(['Colour key', 'DMC 310 Black 120 stitches', 'DMC 321 Red 80 stitches', 'Stitched on 14 count aida'].join('\n'));
+  assertEqual([a.strandsDefault, a.from.strands, a.from.bsStrands, a.from.fabricCount, a.from.over], [2, 'app', 'app', 'pattern', 'app'],
+    'no strand count printed: 2 strands is marked as the app\'s usual, the 14 count as printed, over one as the app\'s usual');
+  var b = X.parseKey(['Cross stitch in two strands', 'Backstitch in one strand', 'French knots in one strand', 'Stitched over two on 28 count evenweave',
+    'DMC Anchor Madeira', 'Z 310 403 2400 black', 'Contains fractionals ZZnn99', 'Mill Hill seed beads'].join('\n'));
+  assertEqual([b.from.strands, b.from.bsStrands, b.from.knotStrands, b.from.fabricCount, b.from.over], ['pattern', 'pattern', 'pattern', 'pattern', 'pattern'], 'each printed setting is marked as the pattern\'s');
+  assertEqual(b.mentions.map(function (m) { return m.what + ': ' + m.line; }),
+    ['fractionals: Contains fractionals', 'backstitch: Backstitch in one strand', 'french knots: French knots in one strand', 'beads: Mill Hill seed beads'],
+    'what the pattern says it contains, quoted (chart glyphs left out), before any chart is read');
+  var c = X.parseKey(['Anchor Embroidery Floss Spools: 1 of each color', '0074 0041 0185', 'Color No.', '0074', '0041', '0185'].join('\n'));
+  assertEqual(c.entries.map(function (e) { return [e.code, e.qty, e.qtyUnit]; }), [['0074', 1, 'spool'], ['0041', 1, 'spool'], ['0185', 1, 'spool']],
+    '"Floss Spools: 1 of each color": 1 spool each, in the pattern\'s own unit');
+  var d = X.parseKey(['Color Symbols', 'Paprika', 'Salmon', 'AuriFloss Spools', '2270 1', '2225 2'].join('\n'));
+  assertEqual(d.entries.map(function (e) { return [e.qty, e.qtyUnit]; }), [[1, 'spool'], [2, 'spool']], 'a "Spools" column keeps its unit');
+  var e2 = X.parseKey(['Symbols Color DMC Skeins Classic Colorworks Skeins', 'Red 321 1 Ribbon Red 1'].join('\n'));
+  assertEqual([e2.entries[0].qty, e2.entries[0].qtyUnit], [1, 'skein'], 'a "Skeins" column says skeins');
+  var nd = X.normalize({ palette: [{ code: '2270', brand: 'AuriFloss', qty: 1, qtyUnit: 'spool' }, { code: '310', qtyUnit: 'bale', qty: 3 }] }, null);
+  assertEqual([nd.palette[0].qty, nd.palette[0].qtyUnit, nd.palette[1].qtyUnit], [1, 'spool', undefined], 'normalize keeps the printed quantity and unit (known units only)');
+})();
+
+group('wave L §2–3: symbol-font charts over tinted squares, read by symbol and tint');
+(function () {
+  var key = X.parseKey(['DMC Anchor Madeira', 'A 310 403 2400 black', 'B 321 9046 510 red', 'Backstitch in one strand',
+    '––– 3799 236 1713 dark grey', 'French knots in one strand', 'O 321 9046 510 red'].join('\n'));
+  assertEqual(key.entries.map(function (e) { return e.kind + ' ' + e.code; }), ['cross 310', 'cross 321', 'back 3799', 'knot 321'], 'the synthetic key parses');
+  var pg = synthSymbolPage({ cols: 8, rows: 6, cells: ['AAAA....', 'AABB....', '..BB.A..', '..BBBB..', '........', 'A......B'],
+    back: [[0, 0, 4, 0, '444444'], [4, 0, 4, 2, '444444'], [2, 5, 3, 6, '444444'], [0, 3, 2, 3, '444444']],
+    knots: [[6, 1, 'd21035'], [7, 1, 'd21035']],
+    key: [['A', 'ffd0d0', '310', '403', '2400', 'black'], ['B', 'd0f0d0', '321', '9046', '510', 'red'], ['', '444444', '3799', '236', '1713', 'dark grey'], ['O', '', '321', '9046', '510', 'red']] });
+  var r = X.symbolChartFromPages([pg], { key: key });
+  assertEqual([r.ok, r.w, r.h, r.filled, r.classes, r.matched], [true, 8, 6, 17, 2, 2], 'the chart reads 8 × 6 from its glyphs, 17 squares in 2 symbols');
+  assertEqual(r.how, ['symbol+colour', 'symbol+colour'], 'each symbol is matched by its glyph AND its tint (two witnesses)');
+  assertEqual(r.verify, { cells: 17, agree: 17, disagree: 0, noTint: 0 }, 'every square\'s tint agrees with its key row');
+  assertEqual([r.palette[0].stitchCount, r.palette[1].stitchCount, r.unresolved.length], [8, 9, 0], 'counted per colour, nothing unresolved');
+  assertEqual(r.cells[0 * 8 + 0], 0, 'top-left is DMC 310');
+  assertEqual(r.cells[5 * 8 + 7], 1, 'bottom-right is DMC 321');
+  assertEqual(r.back.length, 4 + 2 + 1 + 2, 'backstitch: the grid-coloured lines on the lattice stay backstitch (they are short), split into unit steps');
+  assertEqual(r.back.every(function (b) { return b.i === 2; }), true, 'all in the backstitch row\'s ink');
+  assertEqual(r.knots.map(function (k) { return [k.x, k.y, k.i, k.t]; }), [[6, 1, 3, 'knot'], [7, 1, 3, 'knot']], 'knots on their vertices, in the knot row');
+  assertEqual(r.ornaments.stats.grid, 9 + 7, 'the ruled grid itself is dropped (its long lines)');
+  var d = X.normalize({ palette: r.palette, chart: { w: r.w, h: r.h, cells: r.cells, back: r.back, knots: r.knots, part: r.part } }, null);
+  var oxs = X.parseOXS(X.toOXS(d));
+  assertEqual([oxs.data.chart.back.length, oxs.data.chart.knots.length, X.progressStats(d).breakdown.back.total], [9, 2, 9],
+    'backstitch and knots round-trip through the model and OXS and count in progress');
+  /* a symbol whose tint says another row: never a confident wrong colour */
+  var pg2 = synthSymbolPage({ cols: 4, rows: 6, cells: ['AAAA', 'AAAA', 'BBBB', 'BBBB', 'BBBB', 'AAAA'],
+    tintOf: function (ch, c, rw) { return ch === 'B' ? 'ffd0d0' : 'ffd0d0'; },
+    key: [['A', 'ffd0d0', '310', '403', '2400', 'black'], ['B', 'd0f0d0', '321', '9046', '510', 'red']] });
+  var r2 = X.symbolChartFromPages([pg2], { key: key });
+  assertEqual(r2.how, ['symbol+colour', null], 'B\'s squares carry A\'s tint: the witnesses disagree');
+  assertEqual([r2.unresolved.length, r2.unresolved[0].why, r2.unresolved[0].candidates], [1, 'disagree', [1, 0]],
+    'so B is a placeholder naming both candidates, never a guess');
+  /* the key read from the page's own lines when none is given */
+  var r3 = X.symbolChartFromPages([pg], { rereadKey: true });
+  assertEqual(r3.key.entries.map(function (e) { return e.code; }).slice(0, 2), ['310', '321'], 'with no key given, the key is read from the page\'s positioned lines');
+})();
+
+group('wave L §5: a chart over two pages joined by its ruler numbers');
+(function () {
+  var key = X.parseKey(['DMC Anchor Madeira', 'A 310 403 2400 black', 'B 321 9046 510 red'].join('\n'));
+  var k = [['A', 'ffd0d0', '310', '403', '2400', 'black'], ['B', 'd0f0d0', '321', '9046', '510', 'red']];
+  /* the whole chart is 14 x 4; page 1 shows cols 0-9, page 2 cols 6-13 (4 overlap). Plain rulers count lines
+     from the left; page 2 prints no row numbers and borrows page 1's rows (its grid starts on the same line). */
+  var whole = ['AAAABBBBAAAABB', 'A............B', 'B............A', 'BBBBAAAABBBBAA'];
+  var p1 = synthSymbolPage({ page: 1, cols: 10, rows: 4, cells: whole.map(function (s) { return s.slice(0, 10); }), key: k,
+    rulerCols: [[2, 2], [6, 6]], rulerRows: [[1, 1], [3, 3]] });
+  var p2 = synthSymbolPage({ page: 2, cols: 8, rows: 4, cells: whole.map(function (s) { return s.slice(6, 14); }), key: [],
+    rulerCols: [[8, 2], [12, 6]] });
+  var r = X.symbolChartFromPages([p1, p2], { key: key });
+  note('join: ' + JSON.stringify(r.join) + ' | ' + r.warnings.join(' | '));
+  assertEqual([r.join.joined, r.w, r.h], [true, 14, 4], 'the two pages join into the whole 14 × 4 chart');
+  assertEqual([r.join.overlap, r.join.conflicts], [8, 0], 'the overlap (8 stitched squares) is printed twice and agrees');
+  var flat = '';
+  for (var y = 0; y < r.h; y++) for (var x = 0; x < r.w; x++) { var v = r.cells[y * r.w + x]; flat += v < 0 ? '.' : v === 0 ? 'A' : 'B'; }
+  assertEqual(flat, whole.join(''), 'every square lands where the whole chart has it');
+  var r1 = X.symbolChartFromPages([p1, (synthSymbolPage({ page: 2, cols: 8, rows: 4, cells: whole.map(function (s) { return s.slice(6, 14); }), key: [] }))], { key: key });
+  assertEqual([r1.join.joined, r1.w], [false, 10], 'a page with no ruler numbers is not guessed into place: the fullest page is read alone');
+  assertTrue(r1.warnings.some(function (w) { return /could not be placed from ruler numbers/.test(w); }), 'and that is said', r1.warnings.join(' | '));
+  var r2 = X.symbolChartFromPages([p1], { key: key });
+  assertEqual([r2.join.joined, r2.warnings.filter(function (w) { return /pages/.test(w); }).length], [false, 0], 'a one-page chart is never a join candidate (no join, no join warning)');
+})();
+
+group('wave L §3b: charts whose symbols are drawn (Anchor / Yarnspirations), read by shape');
+(function () { try {
+  /* page space, y up. Grid: 12 x 8 squares of 6 pt at (100, 400) top-left. */
+  var P = 6, GX = 100, GY = 400, segs = [], shapes = [], items = [];
+  for (var c = 0; c <= 12; c++) segs.push({ x1: GX + c * P, y1: GY, x2: GX + c * P, y2: GY - 8 * P, hex: '000000', width: 0.3 });
+  for (var r = 0; r <= 8; r++) segs.push({ x1: GX, y1: GY - r * P, x2: GX + 12 * P, y2: GY - r * P, hex: '000000', width: 0.3 });
+  /* the symbols, drawn in a box (x0, y0 bottom-left, size s) */
+  function cross(x0, y0, s) { var m = s * 0.2; segs.push({ x1: x0 + m, y1: y0 + m, x2: x0 + s - m, y2: y0 + s - m, hex: '000000', width: s * 0.06 }, { x1: x0 + m, y1: y0 + s - m, x2: x0 + s - m, y2: y0 + m, hex: '000000', width: s * 0.06 }); }
+  function square(x0, y0, s) { var a = x0 + s * 0.25, b = y0 + s * 0.25, e = s * 0.5, w = s * 0.06;
+    segs.push({ x1: a, y1: b, x2: a + e, y2: b, hex: '000000', width: w }, { x1: a + e, y1: b, x2: a + e, y2: b + e, hex: '000000', width: w },
+      { x1: a + e, y1: b + e, x2: a, y2: b + e, hex: '000000', width: w }, { x1: a, y1: b + e, x2: a, y2: b, hex: '000000', width: w }); }
+  function blob(x0, y0, s) { var cx = x0 + s / 2, cy = y0 + s / 2, rr = s * 0.28, pts = [];
+    for (var k = 0; k < 8; k++) pts.push(cx + rr * Math.cos(k * Math.PI / 4), cy + rr * Math.sin(k * Math.PI / 4));
+    shapes.push({ x0: cx - rr, y0: cy - rr, x1: cx + rr, y1: cy + rr, hex: '000000', rect: false, curve: true, polys: [pts] }); }
+  var DRAW = { x: cross, o: square, b: blob };
+  var rows = ['xxxx..oooo..', 'x..x..o..o..', 'xxxx..oooo..', '............', '..bbbbbbbb..', '..b......b..', '..bbbbbbbb..', '.......x....'];
+  rows.forEach(function (row, ry) { for (var cx2 = 0; cx2 < row.length; cx2++) { var ch = row.charAt(cx2); if (DRAW[ch]) DRAW[ch](GX + cx2 * P, GY - (ry + 1) * P, P); } });
+  /* a backstitch line across squares */
+  segs.push({ x1: GX + 2 * P, y1: GY - 4 * P, x2: GX + 10 * P, y2: GY - 4 * P, hex: '000000', width: 1.2 });
+  /* the key: a box beside each number, symbols drawn bigger; the line in the Backstitch column for 0403 */
+  var codes = ['0001', '0403', '0046'], keyDraw = [square, blob, cross];
+  codes.forEach(function (code, i) {
+    var y = 200 - i * 15, bx = 200;
+    segs.push({ x1: bx, y1: y - 3, x2: bx + 14, y2: y - 3, hex: '000000', width: 0.5 }, { x1: bx + 14, y1: y - 3, x2: bx + 14, y2: y + 11, hex: '000000', width: 0.5 },
+      { x1: bx + 14, y1: y + 11, x2: bx, y2: y + 11, hex: '000000', width: 0.5 }, { x1: bx, y1: y + 11, x2: bx, y2: y - 3, hex: '000000', width: 0.5 });
+    keyDraw[i](bx, y - 3, 14);
+    if (code === '0403') segs.push({ x1: bx + 22, y1: y + 4, x2: bx + 48, y2: y + 4, hex: '000000', width: 1.5 });
+    items.push({ s: code, x: 300, y: y, w: 20, size: 11 });
+  });
+  var key = X.parseKey(['Anchor Embroidery Floss', 'Color No.', '0001', '0403', '0046'].join('\n'));
+  var r0;
+  try { r0 = X.drawnChartFromPages([{ page: 1, items: items, shapes: shapes, segs: segs }], key, {}); }
+  catch (e) { assertTrue(false, "drawnChartFromPages threw", String(e && e.stack)); return; }
+  note('drawn: ' + r0.w + 'x' + r0.h + ' ' + JSON.stringify((r0.palette || []).map(function (p) { return p.kind + ' ' + p.code + ' ' + p.stitchCount; })) + ' | ' + r0.warnings.join(' | '));
+  assertEqual([r0.ok, r0.w, r0.h, r0.unresolved.length], [true, 10, 8, 0], 'the drawn symbols read on the ruled grid, the empty margin left out, nothing unresolved');
+  assertEqual(r0.palette.slice(0, 3).map(function (p) { return p.code + ':' + p.stitchCount; }), ['0001:10', '0403:18', '0046:11'],
+    'each square matched to the key row whose box draws the same shape (codes exactly as printed)');
+  assertEqual(r0.how.every(function (h) { return h === 'shape'; }), true, 'matched by shape');
+  assertEqual(r0.palette.slice(0, 3).map(function (p) { return !!(p.glyph && p.glyph.clean && p.glyph.source === 'pdf-path' && p.glyph.bits); }), [true, true, true],
+    'each key row carries the pattern\'s own drawn symbol (palette[i].glyph, 16 x 16), so the app can show it instead of its own');
+  var rt = X.normalize({ palette: r0.palette }, null);
+  assertEqual(rt.palette[0].glyph, r0.palette[0].glyph, 'and the glyph survives normalize');
+  assertEqual([r0.palette[3].kind, r0.palette[3].code, r0.back.length, r0.back.every(function (b) { return b.i === 3; })], ['back', '0403', 8, true],
+    'the line in the key\'s Backstitch column makes 0403 a backstitch thread too, and the chart\'s line is read as 8 steps of it');
+  /* a square drawn with a shape the key does not show stays a placeholder */
+  var segs2 = segs.slice();
+  segs2.push({ x1: GX + 0.2 * P, y1: GY - 7.5 * P, x2: GX + 0.8 * P, y2: GY - 7.5 * P, hex: '000000', width: 0.4 });
+  var r1 = X.drawnChartFromPages([{ page: 1, items: items, shapes: shapes, segs: segs2 }], key, {});
+  assertEqual([r1.unresolved.length, r1.palette[r1.palette.length - 1].name], [1, 'A drawn mark the key does not show'], 'a mark the key does not show is never given a colour');
+  var r2 = X.drawnChartFromPages([{ page: 1, items: items, shapes: shapes, segs: segs }], X.parseKey(''), {});
+  assertEqual(r2.ok, false, 'no key, no read (the key is what the shapes are compared with)');
+} catch (err) { assertTrue(false, 'the drawn-chart group threw', String(err && err.stack)); } })();
+
+group('wave L §5: readSymbolChart stops when cancelled');
+(function () {
+  var asked = [], ctl = { aborted: false };
+  var fakeDoc = { numPages: 5, getPage: function (n) {
+    asked.push(n);
+    if (n === 2) ctl.aborted = true;           // the stitcher taps Cancel while page 2 is read
+    return Promise.resolve({ getOperatorList: function () { return Promise.resolve({ fnArray: [], argsArray: [] }); },
+      getTextContent: function () { return Promise.resolve({ items: [] }); }, commonObjs: { get: function () { return null; } } });
+  } };
+  var progress = [];
+  X.readSymbolChart(fakeDoc, { signal: ctl, onProgress: function (p) { progress.push(p.text); } }).then(function (r) {
+    assertEqual([r.ok, r.reason, r.message, asked], [false, 'cancelled', 'Stopped.', [1, 2]],
+      'a cancelled read stops before the next page and gives a plain result (as XSRead does)');
+    assertEqual(progress, ['Reading page 1 of 5…', 'Reading page 2 of 5…'], 'progress in words');
+  }, function (e) { assertTrue(false, 'a cancelled read resolves, never throws', String(e)); });
+  /* a time budget: a page that takes too long stops the read with words */
+  var slowDoc = { numPages: 4, getPage: function (n) {
+    if (n === 1) { var t = Date.now(); while (Date.now() - t < 1100) { /* a slow page */ } }
+    return Promise.resolve({ getOperatorList: function () { return Promise.resolve({ fnArray: [], argsArray: [] }); },
+      getTextContent: function () { return Promise.resolve({ items: [] }); }, commonObjs: { get: function () { return null; } } });
+  } };
+  X.readDrawnSymbolChart(slowDoc, { key: X.parseKey('DMC\n310 black\n321 red\n666 bright red'), budgetMs: 1000 }).then(function (r) {
+    assertEqual([r.ok, r.reason], [false, 'too-slow'], 'over its time budget the read stops and says why');
+    assertTrue(/longer than 1 seconds and was stopped \(it got to page 2 of 4\)/.test(r.message), 'in words a maker can act on', r.message);
+  }, function (e) { assertTrue(false, 'a slow read resolves, never throws', String(e)); });
+})();
+
+group('wave L §6: parity data (colour progress, summary, milestones, sample, template)');
+(function () {
+  var s = X.sample();
+  assertEqual([s.chart.w, s.chart.h, s.palette.filter(function (p) { return p.kind === 'cross'; }).length], [40, 40, 6], 'the sample is 40 × 40 in six cross colours');
+  assertTrue(s.chart.back.length >= 8 && s.chart.knots.length === 2, 'with a few backstitch lines and two French knots', s.chart.back.length + ' / ' + s.chart.knots.length);
+  var chk = X.checkCounts(s, s.palette);
+  assertEqual(chk.verdict, 'exact', 'its key prints counts and the chart matches them exactly');
+  assertEqual([s.source.kind, s.source.check.verdict], ['sample', 'exact'], 'it says it is the sample');
+  assertEqual(JSON.stringify(X.normalize(JSON.parse(JSON.stringify(s)), null)), JSON.stringify(s), 'and it normalises to itself');
+  /* colour progress: mark every square of colour 1 and half of colour 0 */
+  var n = s.chart.w * s.chart.h, st = X.bitsState('', n), i, c0 = 0;
+  var cells = X.unpackCells(s.chart.cells);
+  for (i = 0; i < n; i++) {
+    if (cells[i] === 1) X.setBit(st, i, 1);
+    if (cells[i] === 0 && (c0++ % 2 === 0)) X.setBit(st, i, 1);
+  }
+  var d = X.normalize(Object.assign({}, s, { progress: { mode: 'cells', done: X.bitsB64(st) } }), null);
+  var cp = X.colourProgress(d, { perHour: 120 });
+  assertEqual([cp[1].complete, cp[1].left, cp[1].time], [true, 0, null], 'a finished colour: complete, nothing left, no time');
+  assertTrue(cp[0].left > 0 && /^≈ /.test(cp[0].time.text) && /at your pace$/.test(cp[0].time.text), 'a colour with stitches left: ≈ time at the stitcher\'s pace', cp[0].time && cp[0].time.text);
+  assertTrue(/^≈ \d/.test(cp[0].skeins.text) && /still to stitch/.test(cp[0].skeinsLeft.text), 'skeins are always ≈, and the rest still to stitch too', cp[0].skeins.text + ' / ' + cp[0].skeinsLeft.text);
+  assertEqual([cp[0].skeins.buy === cp[0].skeins.mid, cp[0].skeins.buy, cp[0].skeins.buy <= cp[0].skeins.high],
+    [true, X.skeinPlan({ stitchCount: cp[0].total, count: 14, over: 1, strands: 2 }).mid, true],
+    'skeins.buy is THE number to show: the middle of the range, the same as skeinPlan\'s "buy N", never the top');
+  assertEqual(X.colourProgress(d)[0].time, null, 'time is opt-in: no pace, no time');
+  assertEqual([cp[6].kind, cp[6].total > 0, cp[6].skeins], ['back', true, null], 'backstitch rows count their steps (skeins not estimated for them)');
+  assertEqual(X.colourProgress(X.normalize({ palette: [{ brand: 'Anchor', code: '0074', hexFrom: null }] }, null))[0].colourKnown, false, 'a colour not known says so');
+  assertEqual([X.timeText(30), X.timeText(45 * 60), X.timeText(200 * 60)], ['≈ under a minute', '≈ 45 min', '≈ 3 h 20 min'], 'time words');
+  /* summary */
+  var sum = X.projectSummary(d);
+  assertTrue(/Read from: the sample chart/.test(sum.text) && /Chart: 40 × 40 squares/.test(sum.text) && /Check against the key: every colour matches/.test(sum.text),
+    'the summary says what was read, from where, and how sure', sum.text);
+  var sum2 = X.projectSummary(X.normalize({ palette: [{ brand: 'Anchor', code: '0074', hexFrom: null }, { brand: 'AuriFloss', code: '1103', hex: '970b23', hexFrom: 'pattern-dmc', alt: [{ brand: 'DMC', code: '816' }] }],
+    source: { kind: 'pdf', fileName: 'x.pdf' } }, null));
+  assertTrue(/1 Anchor, 1 AuriFloss/.test(sum2.text) && /colour not known/.test(sum2.text) && /names as its equivalent/.test(sum2.text) && /other brands printed by the pattern/.test(sum2.text),
+    'brands, where each colour came from and the printed equivalents', sum2.text);
+  /* milestones */
+  var m0 = X.milestoneState(s), m1 = X.milestoneState(d);
+  var ms = X.newMilestones(m0, m1, d).map(function (x) { return x.kind + ':' + x.id; });
+  assertTrue(ms.indexOf('firstColour:colour:1') >= 0, 'finishing the first colour is a milestone', ms.join(', '));
+  assertEqual(X.newMilestones(m1, m1, d), [], 'and only once');
+  var all = X.bitsState('', n); for (i = 0; i < n; i++) if (cells[i] >= 0) X.setBit(all, i, 1);
+  var dAll = X.normalize(Object.assign({}, s, { progress: { mode: 'cells', done: X.bitsB64(all), doneBack: X.packBits(new Uint8Array(s.chart.back.length).fill(1), s.chart.back.length), doneKnots: X.packBits(new Uint8Array(2).fill(1), 2) } }), null);
+  assertEqual(X.newMilestones(m1, X.milestoneState(dAll), dAll).map(function (x) { return x.kind; }), ['finish'], 'the last stitch is the finish (one celebration, not a pile)');
+  var q2 = X.newMilestones({ quarter: 0, colours: [], pages: [] }, { quarter: 2, colours: [], pages: [] }, d).map(function (x) { return x.text; });
+  assertEqual(q2, ['A quarter of the stitches are done.', 'Half of the stitches are done.'], 'quarters');
+  /* template seed */
+  var tpl = X.templateFromProject({ craftData: dAll });
+  assertEqual([tpl.craftData.chart.w, tpl.craftData.palette.length, tpl.craftData.chart.back.length, X.totals(tpl.craftData).done], [40, 8, s.chart.back.length, 0],
+    'Save as template keeps the chart, colours and backstitch, and starts with nothing stitched');
 })();
 
 /* =====================================================================

@@ -96,6 +96,13 @@
     if (node.hidden) return null;
     var r = node.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return null;
+    // wave L: a target that is laid out but not seen (visibility: hidden, an
+    // inert or aria-hidden region, a closed <details>) is skipped too
+    try {
+      if (node.closest && node.closest('[inert], [aria-hidden="true"]')) return null;
+      var cs = window.getComputedStyle(node);
+      if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return null;
+    } catch (e) { /* treat as visible */ }
     return node;
   }
 
@@ -474,6 +481,9 @@
     ui.back.disabled = isFirstStep(run.index);
     ui.next.textContent = isLastStep(run.index) ? 'Done' : 'Next';
     ui.card.classList.toggle('no-target', !node);
+    // wave L round 5 (knitter #38): a card that points at nothing (a question, a sign-off)
+    // holds the screen: a tap behind it must not change the page under it
+    ui.root.classList.toggle('no-target', !node);
   }
 
   /**
@@ -683,7 +693,7 @@
             'tour — bin it now, or keep it around to practise on.';
         }
         return 'You have seen every button on this screen. Everything else lives behind the ⋯ menu, and ' +
-          'this tour is always in Settings if you want it again.';
+          'this tour is always there under ⋯ → Help → Show me around.';
       },
       actions: function (ctx) {
         if (!ctx.sampleId || !window.Store.project(ctx.sampleId)) return [];
@@ -748,7 +758,7 @@
       steps: function () {
         return [
           {
-            target: '#btn-new',
+            target: '#btn-new, .craft-pick-grid',
             before: function () { goHomeScreen(); var c = app('closeAllSheets'); if (c) c(); },
             title: 'Start something new',
             body:
@@ -771,8 +781,8 @@
             target: '#btn-settings',
             title: 'Settings and themes',
             body:
-              'Six themes live behind the gear, along with sounds, haptics, your templates, ' +
-              'backups and these tours.'
+              'Six themes live behind the gear, along with text size, sounds, your templates, ' +
+              'backups, help for every craft and these tours.'
           },
           {
             target: '#home-finished',
@@ -812,8 +822,8 @@
             target: '[data-tour="row-counter"]',
             title: 'Rows and rounds',
             body:
-              'The big number is how many rows (or rounds) you have finished. + completes one, ' +
-              '– takes one back. Give the part a target and a progress bar shows up here too.'
+              'ROUNDS DONE (or ROWS DONE) is how many you have finished. + completes one, – takes one ' +
+              'back, and tapping the number lets you type it. With a target, a progress bar shows here too.'
           },
           {
             target: '#stitch-btn',
@@ -837,18 +847,18 @@
           },
           {
             target: '#stitch-readout',
-            title: 'Groups and targets',
+            title: 'Repeats and targets',
             body:
-              '“Group 2 of 3 · stitch 4 of 10” keeps your place mid-row. 13 / 24 means your pattern ' +
-              'wants 24 stitches; a ≈ in front means we worked that number out from the instructions. ' +
-              'Set group size to 0 and the grouping goes away.'
+              'On a repeat row it reads “Repeat 3 of 6 · stitch 2 of 4”, so you know where you are ' +
+              '(“Before the repeats” and “After the repeats” at the ends). 13 / 24 means your pattern ' +
+              'wants 24 stitches; a ≈ in front means we worked that number out from the instructions.'
           },
           {
             target: '#pattern-line',
             title: 'Your pattern, one line at a time',
             body:
-              'The row you are working shows up right here. Tap it to read the whole pattern, ' +
-              'and tap any row in there to jump the counter straight to it.'
+              'The row you are working shows up right here. More ▾ opens the rest of a long line, ' +
+              'Next ▾ the row after it. Tap the line to read the whole pattern and jump to any row.'
           },
           {
             target: '#btn-undo',
@@ -889,9 +899,9 @@
             target: '#p-menu',
             title: 'Everything else',
             body:
-              'Behind the ⋯ you will find Import pattern, Parts, Checklist, Notes, Yarn colours, ' +
-              'History, Status, Save as template and Download backup. “Show me around” in there ' +
-              'starts this tour again.'
+              'Behind the ⋯ everything is grouped: Working (Parts, Add your pattern, Go to a round), ' +
+              'The pattern, This project (Checklist, Notes, History by day, Status), Save and share, ' +
+              'and Help. “Show me around” in there starts this tour again.'
           }
         ];
         if (!opts || opts.sampleOffer !== false) steps.push(sampleOfferStep());
@@ -986,9 +996,10 @@
             before: function () {
               var cl = app('closeAllSheets');
               if (cl) cl();
+              // wave L: templates live in their own Settings section now
               var open = app('openSettingsSheet');
-              if (open) open();
-              return wait(60);
+              if (open) open('templates');
+              return wait(80);
             },
             title: 'Templates',
             body:
@@ -1161,7 +1172,7 @@
   function list() {
     return ORDER.map(function (id) {
       var t = TOURS[id];
-      return { id: id, title: t.title, blurb: t.blurb, seen: hasSeen(id) };
+      return { id: id, title: t.title, blurb: t.blurb, seen: hasSeen(id), craft: t.craft || null };
     });
   }
 
@@ -1182,9 +1193,208 @@
       blurb: typeof def.blurb === 'string' ? def.blurb : '',
       steps: def.steps
     };
+    // wave L: Help lists tours under their craft's heading
+    if (typeof def.craft === 'string' && def.craft) TOURS[id].craft = def.craft;
     if (ORDER.indexOf(id) === -1) ORDER.push(id);
     return true;
   }
+
+  /* ================================================================== *
+   * Wave L (shell-ux): tours at crochet's depth for every craft.
+   * Crochet has four (home, counter, import, templates); each craft owner
+   * ships its screen tour. The shell adds, per craft, "Starting a … project"
+   * (New project on that craft: the pattern first, then a template) and
+   * "Everything in the ⋯ menu" (the grouped menu on one of its projects),
+   * plus one for the whole app, "Keeping your work safe". Steps whose target
+   * is missing are skipped by the engine, and each tour ends where the maker
+   * can start working.
+   * ================================================================== */
+
+  var CRAFT_WORDS = {
+    knitting: { name: 'knitting', file: 'knitting pattern PDF', thing: 'sweater, sock or hat',
+      tools: 'Knitting tools has the pick-up helper and the long-row switch; The pattern has the glossary, materials, schematic and charts.' },
+    crossstitch: { name: 'cross-stitch', file: 'chart PDF, a picture of a chart or an .oxs file', thing: 'sampler or kit',
+      tools: 'Cross-stitch tools has the fabric and hoop calculator, your floss stash, the stitching timer and Watch it grow.' },
+    sewing: { name: 'sewing', file: 'sewing pattern PDF', thing: 'dress, bag or quilt',
+      tools: 'Sewing tools has the cutting board, quilt calculators, the shopping list, the timer and the glossary.' }
+  };
+
+  function closeSheets() {
+    var cl = app('closeAllSheets');
+    if (cl) cl();
+  }
+
+  /** Open (or make) a project of this craft, for a tour that needs one. */
+  function ensureCraftProject(craft, ctx) {
+    var p = openProject();
+    if (p && (p.craft || 'crochet') === craft) return Promise.resolve(p);
+    var mine = window.Store.projects().filter(function (q) { return (q.craft || 'crochet') === craft && q.status !== 'finished'; });
+    if (mine.length) {
+      window.Store.setActiveProject(mine[0].id);
+      rerender();
+      return wait(120).then(function () { return mine[0]; });
+    }
+    var make = app('makeSample');
+    if (!make) return Promise.resolve(null);
+    return Promise.resolve(make(craft, { open: true })).then(function (id) {
+      if (ctx) ctx.sampleId = id;
+      return wait(200).then(function () { return window.Store.project(id); });
+    });
+  }
+
+  function craftStartTour(craft) {
+    var w = CRAFT_WORDS[craft];
+    return {
+      id: craft + '-start',
+      craft: craft,
+      title: 'Starting a ' + w.name + ' project',
+      blurb: 'New project, your pattern in first, or a template.',
+      steps: function () {
+        return [
+          {
+            target: '.craft-seg',
+            before: function () {
+              closeSheets();
+              var open = app('openProjectEditor');
+              if (open) open(null, { craft: craft });
+              return wait(120);
+            },
+            title: 'Pick the craft',
+            body: 'New project opens on the craft you last started. Each craft has its own screen, so pick it first.'
+          },
+          {
+            target: '.new-craft-pdf .dz, [data-tour="new-pdf"]',
+            optional: true,
+            title: 'Your pattern first',
+            body: 'Drop the ' + w.file + ' here, or tap to choose it. It is read on this phone; you see what was ' +
+              'found before anything is saved, and you can stop it any time.'
+          },
+          {
+            target: '.tpl-grid',
+            title: 'No pattern? A template',
+            body: 'A template starts a ' + w.thing + ' already set up. Your own projects can become templates too: ⋯ → Save as template.'
+          },
+          {
+            target: '.emoji-fold',
+            title: 'A name and an emoji',
+            body: 'Leave the name empty and the pattern names it. The emoji is just for spotting it on the home screen.'
+          },
+          {
+            target: '.sheet-foot .btn.primary',
+            title: 'Save, and you are in',
+            body: 'Save makes the project and opens it, ready to work. Nothing is made until you tap it.'
+          }
+        ];
+      }
+    };
+  }
+
+  function craftMenuTour(craft) {
+    var w = CRAFT_WORDS[craft];
+    return {
+      id: craft + '-menu',
+      craft: craft,
+      title: 'Everything in the ⋯ menu',
+      blurb: 'Where the tools, the pattern and your files live.',
+      steps: function (ctx) {
+        return [
+          {
+            target: '[data-menu-group="work"]',
+            before: function (c) {
+              closeSheets();
+              return ensureCraftProject(craft, c).then(function (p) {
+                var btn = document.querySelector('#screen-craft:not([hidden]) #c-menu, #screen-project:not([hidden]) #p-menu');
+                if (p && btn) btn.click();
+                return wait(150);
+              });
+            },
+            title: 'Working',
+            body: 'Getting your pattern in and the full-screen working mode live at the top, in every craft.'
+          },
+          {
+            target: '[data-menu-group="pattern"]',
+            title: 'The pattern',
+            body: 'What the pattern itself says: its key, materials, glossary and the lines the app could not read.'
+          },
+          {
+            target: '[data-menu-group="tools"]',
+            title: 'Tools',
+            body: w.tools
+          },
+          {
+            target: '[data-menu-group="project"]',
+            title: 'This project',
+            body: 'Checklist, notes, history and status. Status is where you mark it finished or paused.'
+          },
+          {
+            target: '[data-menu-group="share"]',
+            title: 'Save and share',
+            body: 'A picture card to show off, this one project as a file, or a backup of everything.'
+          },
+          {
+            target: '[data-menu="help"]',
+            title: 'Help, any time',
+            body: 'Questions about ' + w.name + ' and these tours are always here, at the bottom of the menu.'
+          },
+          {
+            target: null,
+            before: function () { closeSheets(); rerender(); return wait(60); },
+            title: 'Back to work',
+            body: 'That is the lot. Every craft’s menu is laid out the same way, so you will find things in the same place.'
+          }
+        ];
+      }
+    };
+  }
+
+  var SAFE_TOUR = {
+    id: 'safe',
+    craft: 'app',
+    title: 'Keeping your work safe',
+    blurb: 'Backups, safety copies and moving to another phone.',
+    steps: function () {
+      return [
+        {
+          target: '#btn-settings',
+          before: function () { closeSheets(); goHomeScreen(); return wait(80); },
+          title: 'It all lives on this phone',
+          body: 'Nothing is uploaded. That keeps it private, and it means a backup file is how you keep it safe.'
+        },
+        {
+          target: '[data-backup="now"]',
+          before: function () {
+            var open = app('openSettingsSheet');
+            if (open) open('backup');
+            return wait(200);
+          },
+          title: 'Back up now',
+          body: 'One file with everything in it. Save it to Files or Drive, or email it to yourself.'
+        },
+        {
+          target: '[data-settings="safety"]',
+          title: 'Safety copies',
+          body: 'The app also keeps recent copies on this phone by itself. Tap one to see what would change and bring back one project or all.'
+        },
+        {
+          target: '[data-settings="space"]',
+          title: 'Space',
+          body: 'How much room your projects take, and what can be cleared safely when the phone is full.'
+        },
+        {
+          target: null,
+          before: function () { closeSheets(); rerender(); return wait(60); },
+          title: 'A new phone?',
+          body: 'Back up on the old one, open the app on the new one and tap Restore a backup. You choose what comes back.'
+        }
+      ];
+    }
+  };
+
+  ['knitting', 'crossstitch', 'sewing'].forEach(function (c) {
+    register(craftStartTour(c));
+    register(craftMenuTour(c));
+  });
+  register(SAFE_TOUR);
 
   window.Tour = {
     start: start,

@@ -776,7 +776,56 @@ function videoTest() {
   });
 }
 
-gpuTests().then(fallbackTests).then(videoTest).then(function () { summary(); }, function (e) { log(false, 'GPU tests threw', String(e && e.stack || e)); summary(); });
+/* ================================================== wave L (xs-core) */
+function waveLTests() {
+  group('Wave L: ornaments from a read chart, warm-up, benchmark, the simple-view preference');
+  eq([R.WAVE_L, typeof R.warmUp, typeof R.benchmark, R.preference()], [1, 'function', 'function', 'auto'], 'the wave L entry points exist; the preference starts at auto');
+  /* the sample chart's backstitch and knots reach the model the shaders draw */
+  var m = R.model(X.sample());
+  log(m.back.length >= 8 && m.knots.length === 2, 'a chart read with backstitch and knots carries them into the drawn model', m.back.length + ' backstitch, ' + m.knots.length + ' knots');
+  /* the preference: set, read, cleared; a 'simple' device opens in the simple view and says why */
+  eq(R.setPreference('simple'), 'simple', 'the preference can be set to the simple view');
+  var c = document.createElement('canvas'); c.style.cssText = 'width:200px;height:150px;position:absolute;left:-9999px';
+  document.body.appendChild(c);
+  var st = [];
+  var h = R.mount(c, { model: m, onStatus: function (s) { st.push(s); } });
+  return new Promise(function (res) { setTimeout(res, 40); }).then(function () {
+    log(!h.webgl && st.length && st[0].status === 'fallback' && st[0].chosen === true && /chosen for this device/.test(st[0].message),
+      'with the simple view chosen, the stitched view is not started and the host is told why', st.length ? st[0].message : 'no status');
+    h.destroy(); c.remove();
+    eq(R.setPreference('auto'), 'auto', 'and set back to automatic');
+    return R.warmUp({ delayMs: 0 });
+  }).then(function (w) {
+    log(w && typeof w.ms === 'number', 'warmUp compiles the shaders once at idle and resolves', JSON.stringify(w));
+    log(R.warmUp() === R.warmUp(), 'a second warmUp call costs nothing');
+    /* the automatic slow check (driven directly; a real phone feeds it frame times) */
+    if (!R.isSupported()) { note('no WebGL here: the slow-frame switch is not exercised'); return null; }
+    var c2 = document.createElement('canvas'); c2.style.cssText = 'width:200px;height:150px;position:absolute;left:-9999px';
+    document.body.appendChild(c2);
+    var st2 = [];
+    var h2 = R.mount(c2, { model: m, onStatus: function (s) { st2.push(s); } });
+    h2._checkSlow(20, 30);
+    h2._checkSlow(80, 30);
+    var capped = h2._state.dprCap;
+    h2._checkSlow(80, 900);                      // a throttled window (a hidden tab) does not count
+    h2._checkSlow(80, 30); h2._checkSlow(80, 30);
+    var slow = st2.filter(function (s) { return s.status === 'slow'; });
+    eq([capped, slow.length, R.preference()], [1, 1, 'simple'], 'frames that stay slow first drop to 1x, then remember the simple view for this device and tell the host once');
+    log(slow.length && !/\bI\b/.test(slow[0].message) && /next time/.test(slow[0].message), 'in plain words', slow.length ? slow[0].message : '');
+    h2.destroy({ release: true }); c2.remove();
+    R.setPreference('auto');
+    return R.benchmark({ size: 80, frames: 12 });
+  }).then(function (b) {
+    if (!b) return;
+    note('benchmark: ' + JSON.stringify(b));
+    log(['smooth', 'ok', 'simple'].indexOf(b.verdict) >= 0 && b.title && b.text && (b.webgl ? /ms a frame/.test(b.detail) : true),
+      'the device benchmark gives a verdict a stitcher can read (' + b.title + ': ' + b.text + ')', b.detail);
+    eq([b.remembered, R.preference(), document.querySelectorAll('canvas[data-xsrender-benchmark]').length], [false, 'auto', 0],
+      'it changes nothing unless asked to remember, and leaves no canvas behind');
+  });
+}
+
+gpuTests().then(fallbackTests).then(videoTest).then(waveLTests).then(function () { summary(); }, function (e) { log(false, 'GPU tests threw', String(e && e.stack || e)); summary(); });
 </script>
 </body>
 </html>

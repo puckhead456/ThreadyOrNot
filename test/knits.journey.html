@@ -120,6 +120,8 @@ function importFixture(name, opts) {
       var g = String(opts.group).toLowerCase();
       secs = secs.filter(function (s) { return s.group && String(s.group).toLowerCase().indexOf(g) >= 0; });
     }
+    // (wave L) the New project sheet's own copy of each section: name, counts, text only
+    if (opts.appPath) secs = secs.map(function (s) { var o = { name: s.name, makeCount: s.makeCount, text: s.text, placement: s.placement || '' }; if (s.makeCountInferred) o.makeCountInferred = true; if (s.gaugeLines) o.gaugeLines = s.gaugeLines; if (s.group) o.group = s.group; return o; });
     var p = Store.createProject({ name: name, craft: 'knitting' });
     Store.importPatternSections(p.id, secs, { mode: 'parts', text: x.text, size: typeof opts.size === 'number' ? opts.size : null });
     var res = { project: Store.project(p.id), sections: secs, text: x.text };
@@ -362,10 +364,19 @@ journey('Stranded Boot Stockings (research §2h): the Leg chart is 84 counted ro
     eq([rounds, lastChart], [84, 84], 'Leg: 84 numbered rounds, chart row = round');
     eq(Store.targetFor(fresh(r.project, leg), 1), 84, 'round 1 is worked on the cuff\'s 84 sts');
     eq(Store.targetFor(fresh(r.project, leg), 84), 60, 'round 84 ends on 60 sts');
-    // the p34 Leg chart has unread cells (research / HANDOFF): those rounds get no count, never a guess
-    var unk = 0;
-    for (n = 2; n <= 83; n++) if (Store.targetFor(fresh(r.project, leg), n) === null) unk++;
-    ok(unk > 0, 'rounds from the first unread chart cell on have no count (' + unk + ' of 82), not an invented one');
+    // the p34 Leg chart has one unread cell on row 2 (research / HANDOFF). Wave L: the
+    // rows each side of it pin its count (it takes what row 1 made and makes what row 3
+    // takes), so rounds 2-83 have counts again; the line says which row was pinned
+    var unk = 0, rising = 0;
+    for (n = 2; n <= 83; n++) {
+      var tn = Store.targetFor(fresh(r.project, leg), n), tp = Store.targetFor(fresh(r.project, leg), n - 1);
+      if (tn === null) unk++;
+      if (tn !== null && tp !== null && tn > tp) rising++;
+    }
+    eq(unk, 0, 'Leg rounds 2-83 all have a count (one unread cell on chart row 2 no longer blanks them)');
+    eq(rising, 0, '... and the leg only narrows (never a count that grows), 84 → 60');
+    var lnL = Store.lineForRow(fresh(r.project, leg), 2);
+    ok(lnL && Array.isArray(lnL.countsInferred) && lnL.countsInferred.indexOf(2) >= 0, 'round 2 is marked as counted from its neighbours (countsInferred)', JSON.stringify(lnL && lnL.countsInferred));
   });
 });
 
@@ -539,6 +550,261 @@ journey('Patons boyfriend, size L (research §10): three panels of 22, 4 and 6 r
     eq(panelChip(r.project, front, 21), 'Cable Panel C 1/6 · Cable Panel B 1/4 · Cable Panel A 1/22', 'the set-up row (row 21 after 20 rows of rib) places C (6 rows), B (4), A (22)');
     eq(panelChip(r.project, front, 152), 'Cable Panel C 6/6 · Cable Panel B 4/4 · Cable Panel A 22/22', '132 rows on (LCM(22, 4, 6)) every panel is on its last row');
     eq(panelChip(r.project, front, 153), 'Cable Panel C 1/6 · Cable Panel B 1/4 · Cable Panel A 1/22', '... and the next row brings all three back to row 1 together');
+  });
+});
+
+// ---------------------------------------------------------------- wave L
+journey('Boyfriend L Shape Neck: AT SAME TIME numbered (E19) and the join row lead note', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2 }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var sn = partNamed(r.project, /^Shape Neck$/);
+    eq([2, 3, 4, 5].map(function (n) { return Store.targetFor(sn, n); }), [9, 7, 6, 4], 'Shape Neck rows 2-5: 9, 7, 6, 4');
+    var join = null, jr = 0;
+    for (var n = 1; n < 30 && !join; n++) { var l = Store.lineForRow(sn, n); if (l && /Join yarn/.test(l.text || '')) { join = l; jr = n; } }
+    ok(join && /slip center/i.test(join.leadNote || ''), 'the join row carries the holder sentence as leadNote');
+    // wave L: the second side starts on the first side's count (10 at L), so its shaping is numbered too
+    eq(jr && [Store.targetFor(sn, jr), Store.targetFor(sn, jr + 1), Store.targetFor(sn, jr + 4)], [10, 9, 4], 'the second side: join row 10 sts, then 9 ... 4 (Knits.partJoins carries the count through the join)');
+  });
+});
+journey('Cascade colour yoke 42": picture charts found, and the border rows name their chart (walk, knit-ux)', function () {
+  return importFixture('knit-cascade-color-yoke.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('knit-cascade-color-yoke.pdf is not in tmp-pdf'); return; }
+    var lb = partNamed(r.project, /^Lower Body Border$/);
+    ok(lb, 'a Lower Body Border part');
+    var names = [];
+    for (var n = 1; lb && n <= 20; n++) { var l = Store.lineForRow(at(r.project, lb, n), n); if (l && l.chart && l.chart.name) names.push(l.chart.name); }
+    ok(names.every(function (nm) { return !/\b(?:until|even|of|is)\b/i.test(nm); }), 'no chart is named by a sentence fragment ("even until 16 rnds of", "Chart is")', JSON.stringify(names));
+    var ci = lb ? Store.chartInfo(at(r.project, lb, 1)) : null;
+    eq(ci && [ci.name, ci.row], ['Lower Body', 1], 'Lower Body Border row 1 is Lower Body chart row 1 ("beg at right of Lower Body chart ... rnd 1")');
+    var c5 = lb ? Store.chartInfo(at(r.project, lb, 5)) : null;
+    eq(c5 && [c5.name, c5.row], ['Lower Body', 5], '... "until 16 rnds of chart are complete" is chart rows 2-16 of that chart (round 5 = chart row 5)');
+  });
+});
+journey('Red Heart toe-up socks, size 1: every part reachable, rounds say no side (walk, knit-ux)', function () {
+  return importFixture('knit-redheart-lacy-toeup-socks.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-redheart-lacy-toeup-socks.pdf is not in tmp-pdf'); return; }
+    var toe = partNamed(r.project, /^Toe Increases$/);
+    ok(toe && toe.targetRows !== 48, 'Toe Increases: "until there are 48 sts" is never 48 rounds', toe && toe.targetRows);
+    var th = partNamed(r.project, /^Turn Heel$/);
+    ok(th && Store.lineForRow(th, 10) && !Store.lineForRow(th, 11), 'Turn Heel, size 1: rows 1-10 (the rows for the 2nd and 3rd sizes are not this size\'s; was a second row 9 and 12 rows)');
+    eq(Store.sideInfo(at(r.project, partNamed(r.project, /^Foot$/), 2), r.project).inRound, true, 'the Foot ("Knit even every round") is worked in rounds (no "RS?")');
+    ok(!/^of\b/i.test(String(Knits.title(r.text || '') || '')), 'the project is never named "of socks"');
+    var intro = partNamed(r.project, /^Lacy Toe-Up Socks$/);
+    ok(!intro || !intro.knitRole, 'the pattern\'s title section is no toe (no role)');
+  });
+});
+journey('Saddle cardigan 36": prose pieces offered, never a wrong total (wave L)', function () {
+  return importFixture('knit-cascade-saddle-cardigan.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-cascade-saddle-cardigan.pdf is not in tmp-pdf'); return; }
+    var names = r.project.parts.map(function (q) { return q.name + (q.unread ? '*' : ''); });
+    ok(['Back*', 'Left Front*', 'Right Front*', 'Sleeves*'].every(function (n) { return names.indexOf(n) >= 0; }), 'Back, Left Front, Right Front, Sleeves are offered as prose pieces', JSON.stringify(names));
+    eq(partNamed(r.project, /^Right Front$/).mirrorOf, 'Left Front', 'Right Front says it is the Left Front reversed (mirrorOf)');
+    eq(r.project.sizes, ['36"', '40"', '44"'], 'sizes from "Finished Measurements: 36" (40", 44") chest"');
+    var all = [];
+    r.project.parts.forEach(function (q) { Store.lineForRow(q, 1); (Store.stretchList(q) || []).forEach(function (s) { if (s.line && s.line.stretch) all.push(s.line.stretch.count); }); });
+    ok(all.indexOf(57) < 0, 'no stretch says "57 sts" (the centre panel) on a 67-st row', JSON.stringify(all));
+  });
+});
+journey('Pieces and roles for the whole-piece view (wave L)', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2 }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var pc = Store.knitPieces(r.project).map(function (x) { return x.piece + ':' + x.role + ':' + x.partIds.length; });
+    eq(pc, ['Back:back:3', 'Front:front:3', 'Sleeves:sleeve:2'], 'Back (3 parts), Front with its Shape Neck (3), Sleeves (2)');
+    eq(Store.sideInfo(at(r.project, partNamed(r.project, /^Front$/), 1), r.project).side, 'rs', 'the Front\'s rib (repeating the Back\'s 1st and 2nd rows) starts on the RS');
+  });
+});
+
+// ------------------------------------------- wave L round 2: the knitter tester (docs/wave-l/testers/knitter.md)
+function lineAt(proj, prt, n) { var p = at(proj, prt, n); var li = Store.lineInfo(p, n); return li ? String(li.shown && li.shown.text || li.line && li.line.text || '') : ''; }
+journey('Tester W1/W11: Flying Trapeze 8": "all other sizes: Work Rnds 5-24 once" is worked before the heel flap; the flap is on 34 sts', function () {
+  return importFixture('knit-interweave-8-socks.pdf', { size: 3, group: 'flying' }).then(function (r) {
+    if (!r) { skip('knit-interweave-8-socks.pdf is not in tmp-pdf'); return; }
+    var leg = partNamed(r.project, /^Flying Trapeze Socks$/);
+    ok(leg, 'a Flying Trapeze Socks part');
+    if (!leg) return;
+    ok(/Rnds 1-44 of chart/.test(lineAt(r.project, leg, 44)), 'round 44 is the last of chart rounds 1-44');
+    ok(/all other sizes: Work Rnds 5-24/.test(lineAt(r.project, leg, 45)) && /all other sizes/.test(lineAt(r.project, leg, 64)), 'rounds 45-64 are chart rounds 5-24 (all other sizes, 8")');
+    var c50 = Store.chartInfo(at(r.project, leg, 50));
+    eq(c50 && c50.row, 10, '... round 50 is chart round 10');
+    ok(/^Row 1: \(RS\) Sl 1/.test(lineAt(r.project, leg, 65)), 'round 65 starts the heel flap (it was round 45)');
+    eq(Store.targetFor(at(r.project, leg, 65), 65), 34, 'the heel flap is worked over 34 sts (it said 68)');  });
+});
+journey('Tester W1 (other branch): Flying Trapeze 5" (toddler) goes from chart round 44 straight to the heel flap', function () {
+  return importFixture('knit-interweave-8-socks.pdf', { size: 0, group: 'flying' }).then(function (r) {
+    if (!r) { skip('knit-interweave-8-socks.pdf is not in tmp-pdf'); return; }
+    var leg = partNamed(r.project, /^Flying Trapeze Socks$/);
+    if (!leg) { ok(false, 'a Flying Trapeze Socks part'); return; }
+    ok(/^Row 1: \(RS\) Sl 1/.test(lineAt(r.project, leg, 45)), 'toddler: round 45 is the heel flap\'s row 1');
+    eq(Store.targetFor(at(r.project, leg, 45), 45), 30, 'toddler: the flap is on 30 sts');
+  });
+});
+journey('Tester W3: Patons Northern hat: "Work Chart III to end of chart" is the chart\'s rounds, counted and linked', function () {
+  return importFixture('knit-patons-northern-fairisle-hat-mittens.pdf', { size: 0, charts: [5] }).then(function (r) {
+    if (!r) { skip('knit-patons-northern-fairisle-hat-mittens.pdf is not in tmp-pdf'); return; }
+    var hc = partNamed(r.project, /^Hat \(continued\)$/);
+    if (!hc) { ok(false, 'a Hat (continued) part'); return; }
+    var c3 = Store.chartInfo(at(r.project, hc, 3)), cl = Store.chartInfo(at(r.project, hc, 44));
+    eq(c3 && [c3.name, c3.row, c3.of], ['Chart III', 1, 42], 'round 3 is Chart III row 1 of 42 (it said "All 2 rounds done")');
+    eq(cl && cl.row, 42, 'round 44 is Chart III row 42');
+  });
+});
+journey('Tester W3 (chart not read): the chart sentence is an open stretch naming the chart, never "done"', function () {
+  return importFixture('knit-patons-northern-fairisle-hat-mittens.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-patons-northern-fairisle-hat-mittens.pdf is not in tmp-pdf'); return; }
+    var hc = partNamed(r.project, /^Hat \(continued\)$/);
+    var si = hc ? Store.stretchInfo(at(r.project, hc, 3)) : null;
+    ok(si && si.state === 'open' && /Chart III/.test(si.line.text), 'round 3 is an open stretch "Work Chart III to end of chart"');
+  });
+});
+journey('Tester W2: Red Heart Right Front (written in sentences) is offered as its text in order, never "row 1 = the shoulder bind-off"', function () {
+  return importFixture('knit-redheart-season-cardigan.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('knit-redheart-season-cardigan.pdf is not in tmp-pdf'); return; }
+    var rf = partNamed(r.project, /^Right Front$/);
+    ok(rf && rf.unread && rf.proseWhy, 'Right Front is a text part (unread, proseWhy)', rf && JSON.stringify([rf.unread, rf.proseWhy]));
+    ok(rf && /Cast on 35[\s\S]*Rib pattern[\s\S]*Shape Neck[\s\S]*Shape Shoulder/.test(rf.patternText), '... its text runs cast-on, rib, neck, shoulder in the pattern\'s order');
+  });
+});
+journey('Tester W4/W5/W6/W15/#12: Boyfriend L starting counts, end counts, "from beg" lengths, needle changes, other sizes', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2 }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var P = r.project, front = partNamed(P, /^Front$/), back = partNamed(P, /^Back$/), bc = partNamed(P, /^Back \(continued\)$/);
+    ok(front && /Start with 73 \(77, 85, 93, 105, 117\) sts\./.test(front.patternText), 'W4: the Front starts on the Back\'s cast-on (85 at L), copied from "Work from ** to ** as given for Back"');
+    eq(front && Store.targetFor(at(P, front, 1), 1), 85, 'W4: the Front\'s rib rows are on 85 sts (it said 93)');
+    var bs = back && Store.stretchInfo(at(P, back, 3));
+    eq(bs && [bs.count, bs.endCount], [85, 88], 'W5: the Back rib stretch is on 85 and ends on 88 (inc 3 on its last row)');
+    ok(bs && /Change to larger needles/.test(bs.line.thenNote || ''), 'W15: "Change to larger needles" comes after the rib (the stretch\'s thenNote), not under row 2');
+    ok(back && !(Store.lineForRow(back, 2).notes || []).some(function (n) { return /Change to larger/.test(n); }), '... and is no longer a note on row 2');
+    var est = bc && Store.stretchInfo(at(P, bc, 5));
+    ok(est && est.estimate && est.estimate.rows >= 50 && est.estimate.rows <= 65, 'W6: "until work from beg measures 16½"" counts the Back\'s rib part: ≈ 58 rows to go (it said 80)', est && est.estimate && est.estimate.rows);
+    var r5 = Store.lineForRow(at(P, bc, 5 + 5), 10);
+    var sh = null;
+    for (var n = 6; n < 200 && !sh; n++) { var l = Store.lineForRow(bc, n); if (l && /Shape raglans/.test(l.text)) sh = l; }
+    ok(!sh || !(sh.notes || []).some(function (x) { return /P3\. Pat to last 3 sts/.test(x); }), '#12: the 4/5XL-only "Next row: (WS). P3. ..." is not a note of the L raglan row (otherSizeNotes)');
+  });
+});
+journey('Tester #8: Boyfriend L Front (continued): the cable panels keep running through the raglan rows', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2 }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var P = r.project, fr = partNamed(P, /^Front$/), fc = partNamed(P, /^Front \(continued\)$/);
+    if (!fr || !fc) { ok(false, 'Front and Front (continued)'); return; }
+    var ch = function (p, n) { var c = Store.chartInfo(at(P, p, n)); return c ? (c.panels || [c]).map(function (x) { return x.row + '/' + x.of; }).join(' ') : null; };
+    eq(ch(fc, 1), null, 'before the Front\'s length is known, no panel row is guessed');
+    at(P, fr, 21); Store.endStretch(P.id, fr.id); at(P, fr, 101); Store.endStretch(P.id, fr.id);
+    eq(ch(fr, 102), '4/6 2/4 16/22', 'Front row 102: C 4, B 2, A 16');
+    eq(ch(fc, 1), '5/6 3/4 17/22', 'Front (continued) row 1 goes on from it: C 5, B 3, A 17 (the chips were gone)');
+    eq(ch(fc, 3), '1/6 1/4 19/22', '... row 3: C 1, B 1, A 19');
+  });
+});
+journey('Tester W10: Patons Northern mitten casts on 48 (never the 16 on each needle)', function () {
+  return importFixture('knit-patons-northern-fairisle-hat-mittens.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-patons-northern-fairisle-hat-mittens.pdf is not in tmp-pdf'); return; }
+    var m = partNamed(r.project, /^Right Mitten$/);
+    eq(m && Store.targetFor(at(r.project, m, 1), 1), 48, 'Right Mitten round 1 is on 48 sts (it said 16)');
+  });
+});
+journey('Tester W12: Flying Trapeze heel flap - one part, the knitter picks linen or traditional', function () {
+  return importFixture('knit-interweave-8-socks.pdf', { size: 3, group: 'flying' }).then(function (r) {
+    if (!r) { skip('knit-interweave-8-socks.pdf is not in tmp-pdf'); return; }
+    var withAlt = r.project.parts.filter(function (p) { return p.alternatives; });
+    eq(withAlt.length, 1, 'one part carries the choice');
+    var leg = withAlt[0];
+    if (!leg) return;
+    eq(leg.alternatives.options.map(function (o) { return o.label; }), ['Linen stitch heel', 'Traditional heel stitch'], '... between the two flaps the pattern offers');
+    ok(!r.project.parts.some(function (p) { return /^Proceed To/i.test(p.name); }), 'no second flap part ("Proceed To Turn")');
+    ok(/sl 1 with yarn in front/.test(lineAt(r.project, leg, 65)), 'round 65: linen stitch row 1 (the first option)');
+    var a = Store.chooseAlternative(r.project.id, leg.id, 1);
+    eq(a && a.chosen, 1, 'choosing the traditional flap');
+    Store.undo();
+    eq(Store.part(Store.project(r.project.id), leg.id).alternatives.chosen, 0, 'one Undo takes the choice back');
+    Store.chooseAlternative(r.project.id, leg.id, 1);
+    leg = Store.part(Store.project(r.project.id), leg.id);
+    ok(/\*Sl 1, k1; rep from \* across/.test(lineAt(r.project, leg, 65)), '... round 65 is now its row 1');
+    eq(Store.targetFor(at(r.project, leg, 65), 65), 34, '... on 34 sts');
+    ok(!Store.chartInfo(at(r.project, leg, 67)), 'the flap rows run no leg chart (it showed "Chart · row ?")');
+  });
+});
+journey('Tester #23: Boyfriend L Back (continued): "Cont in Box St Pat" shows box st row k of 4 in the stretch', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2 }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var bc = partNamed(r.project, /^Back \(continued\)$/);
+    var li = function (n) { var x = Store.lineInfo(at(r.project, bc, n), n); return x ? [x.k, x.n, /^(\d)\w\w row/.exec(x.shown.text || '') ? RegExp.$1 : null] : null; };
+    eq([li(5), li(6), li(8), li(9)], [[1, 4, '1'], [2, 4, '2'], [4, 4, '4'], [1, 4, '1']], 'stretch rows 5, 6, 8, 9 = box st rows 1, 2, 4, 1');
+  });
+});
+// ---- round 4: through the app's own import path (sections as the New project sheet hands them over)
+journey('App path, every size: Red Heart Right Front never opens on the shoulder bind-off', function () {
+  var chain = Promise.resolve(), any = false;
+  [0, 1, 2, 3, 4].forEach(function (sz) {
+    chain = chain.then(function () { return importFixture('knit-redheart-season-cardigan.pdf', { size: sz, appPath: true }); }).then(function (r) {
+      if (!r) return;
+      any = true;
+      var rf = partNamed(r.project, /^Right Front$/);
+      var first = rf ? Store.lineForRow(rf, 1) : null;
+      ok(rf && rf.unread && !first, 'size ' + (sz + 1) + ': Right Front is the pattern\'s text, no row 1 (it was the shoulder bind-off)', rf && JSON.stringify([rf.unread, first && first.text]));
+      var t = rf ? rf.patternText : '';
+      ok(t.indexOf('Cast on') >= 0 && t.indexOf('Cast on') < t.indexOf('Rib pattern') && t.indexOf('Shape Neck') < t.indexOf('Shape Shoulder') && /remaining 10 \(11, 12, 12, 13\) sts on next WS row/.test(t),
+        'size ' + (sz + 1) + ': its steps run cast-on → rib → neck → shoulder, the last bind-off kept');
+    });
+  });
+  return chain.then(function () { if (!any) skip('knit-redheart-season-cardigan.pdf is not in tmp-pdf'); });
+});
+journey('App path: Flying Trapeze 8" - one heel-flap part with the linen / traditional choice; rounds say rnd', function () {
+  return importFixture('knit-interweave-8-socks.pdf', { size: 3, group: 'flying', appPath: true }).then(function (r) {
+    if (!r) { skip('knit-interweave-8-socks.pdf is not in tmp-pdf'); return; }
+    var alt = r.project.parts.filter(function (p) { return p.alternatives; });
+    eq(alt.length, 1, 'one part carries Part.alternatives');
+    eq(r.project.parts.map(function (p) { return p.name; }), ['Flying Trapeze Socks', 'Turn Heel', 'Gusset', 'Toe'], 'parts: leg + flap, Turn Heel, Gusset, Toe (no "Part 2", "Next", "Proceed To Turn")');
+    var leg = alt[0];
+    if (!leg) return;
+    eq([Store.rowWordAt(leg, 30), Store.rowWordAt(leg, 66)], ['rnd', 'row'], 'Store.rowWordAt: the leg is rounds, the flap rows');
+    var li = Store.lineInfo(at(r.project, leg, 70), 70);
+    eq(li && [li.k, li.n], [2, 4], '"Rep Rows 1-4 five more times": flap row 70 is row 2 of 4');
+  });
+});
+journey('App path: Boyfriend L Front rib rows have their side; Back rib likewise', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2, appPath: true }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var f = partNamed(r.project, /^Front$/), b = partNamed(r.project, /^Back$/);
+    eq([1, 2, 3, 4].map(function (n) { return Store.sideInfo(at(r.project, f, n)).side; }), ['rs', 'ws', 'rs', 'ws'], 'Front rib rows 1-4: RS, WS, RS, WS (it said RS?)');
+    eq([3, 4].map(function (n) { return Store.sideInfo(at(r.project, b, n)).side; }), ['rs', 'ws'], 'Back rib rows 3-4: RS, WS');
+    eq(Store.targetFor(at(r.project, f, 1), 1), 85, 'Front rib on 85');
+  });
+});
+journey('Northern hat Chart III: one length (42) everywhere, and its colours on each round', function () {
+  return importFixture('knit-patons-northern-fairisle-hat-mittens.pdf', { size: 0, charts: [5], appPath: true }).then(function (r) {
+    if (!r) { skip('knit-patons-northern-fairisle-hat-mittens.pdf is not in tmp-pdf'); return; }
+    var hc = partNamed(r.project, /^Hat \(continued\)$/);
+    var c = Store.chartInfo(at(r.project, hc, 3));
+    eq(c && [c.row, c.of], [1, 42], 'round 3: Chart III row 1 of 42 (it said "of 45")');
+    eq(Store.targetFor(at(r.project, hc, 20), 20), 120, 'chart rounds counted on 120 sts');
+    var ch = Store.chartPages(r.project.id).filter(function (x) { return /III/.test(x.name); })[0];
+    var cells = ch && KnitChart.rowCells(ch.chart, 1);
+    ok(cells && cells.length && cells.every(function (x) { return x.color; }), 'Chart III row 1: every cell names its colour (the key\'s "= Contrast A / B")', JSON.stringify(cells && cells[0]));
+  });
+});
+journey('Tester W16/W17/W8: lace border marker bar withheld; Bernat Neckband round 1 printed; purl rows each their count', function () {
+  return importFixture('knit-cascade-japanese-lace-shawl.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-cascade-japanese-lace-shawl.pdf is not in tmp-pdf'); return; }
+    var b = partNamed(r.project, /^Border$/);
+    var mi = b ? Store.markerInfo(at(r.project, b, 1)) : null;
+    ok(mi && mi.incomplete && !mi.segments, 'W16: Border row 1 places two markers but one was read: no bar (it said 1 | 113)', JSON.stringify(mi && [mi.segments, mi.incomplete]));
+    return importFixture('knit-bernat-topdown-pullover.pdf', { size: 1 });
+  }).then(function (r) {
+    if (!r) { skip('knit-bernat-topdown-pullover.pdf is not in tmp-pdf'); return; }
+    var nb = partNamed(r.project, /^Neckband$/), p1 = partNamed(r.project, /^Part 1$/);
+    var n1 = nb ? Store.lineForRow(nb, 1) : null;
+    eq(n1 && [n1.count, n1.countSource, n1.printedOn], [72, 'explicit', 'setup'], 'W17: Neckband round 1: 72, printed (on the pick-up line), never "No count printed"');
+    var alt = p1 ? Store.linesFor(p1).filter(function (l) { return l && l.rowList; })[0] : null;
+    eq(alt && [2, 4, 6].map(function (n) { return Store.targetFor(p1, n); }), [38, 46, 54], 'W8: "2nd and alt rows: Purl." is 38, 46, 54 row by row (line.counts)');
+  });
+});
+journey('Tester W15: Bernat M body rib: "Change to smaller circular needle" is the rib round\'s lead note', function () {
+  return importFixture('knit-bernat-topdown-pullover.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('knit-bernat-topdown-pullover.pdf is not in tmp-pdf'); return; }
+    var body = partNamed(r.project, /^Body$/);
+    var hit = null;
+    body && Store.linesFor(body).forEach(function (l) { if (l && /Change to smaller circular/.test(l.leadNote || '')) hit = l; });
+    ok(hit && /K1tbl/.test(hit.text), 'the needle change leads the first rib round');
   });
 });
 

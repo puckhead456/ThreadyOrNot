@@ -2389,8 +2389,401 @@ mark.size-mark {
 .turn-change .turn-icon { font-size: 18px; line-height: 1; }
 @media (max-height: 760px) {
   .yarn-line { padding: 2px 8px; font-size: 15px; }
-  .yarn-line:not([hidden]) + .pattern-line .pattern-line-text { -webkit-line-clamp: 1; }
+  /* wave L: never one line ("5. Sc in…" at 320 x 568): two, and "More ▾" */
+  .yarn-line:not([hidden]) + .pattern-line .pattern-line-text { -webkit-line-clamp: 2; }
 }
+
+/* --------------------------------------------------------------------------
+   17c. Wave L (counter-ux) — the counter screen, friendlier
+   -------------------------------------------------------------------------- */
+
+/* The tag wraps above the instruction when the two do not share a line: a
+   knitting stretch's "STRETCH · ROW 28 · REPEAT 15 · ROW 2 OF 2" used to take
+   the whole width and leave the instruction 0 px wide (Patons boyfriend). */
+.pattern-line { flex-wrap: wrap; row-gap: 2px; }
+.pattern-line-tag { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
+.pattern-line-main { flex: 1 1 9em; }
+@media (min-height: 861px) {
+  .project-body .pattern-line-text { -webkit-line-clamp: 3; }
+}
+/* open: every word of the row and its notes */
+.pattern-line.expanded .pattern-line-text,
+.project-body .pattern-line.expanded .pattern-line-text,
+.yarn-line:not([hidden]) + .pattern-line.expanded .pattern-line-text,
+.pattern-line.expanded .pattern-line-notes,
+.project-body .pattern-line.expanded .pattern-line-notes,
+.yarn-line:not([hidden]) + .pattern-line.expanded .pattern-line-notes {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+/* "More ▾" / "Next ▾" tucked under the line, and the next row when open */
+.pline-more {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin-top: calc(2px - var(--gap, 12px));
+}
+.pline-more[hidden] { display: none; }
+.pline-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: calc(16px * var(--text-scale, 1));
+  line-height: 1.3;
+}
+.pline-next[hidden] { display: none; }
+.pline-next-tag {
+  flex: 0 1 auto;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.pline-next-text { flex: 1 1 11em; min-width: 0; }
+.pline-more-btn {
+  position: relative;
+  align-self: flex-end;
+  min-height: 30px;
+  padding: 2px 12px;
+  border: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 800;
+}
+.pline-more-btn::before {
+  content: "";
+  position: absolute;
+  left: 50%; top: 50%;
+  width: max(100%, 44px); height: 44px;
+  transform: translate(-50%, -50%);
+}
+.pline-more-btn:hover { color: var(--text); }
+
+/* Working mode (counter crafts and the shared engine): text wraps rather than
+   ends in "…" — the Pixel Wyrm font cut the title to "Keyring · B…", the
+   note under the line to "Colour change t…" and the next row to "6. Sc in eac…". */
+.work-hud .work-title {
+  white-space: normal;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.work-hud .work-line { flex-wrap: wrap; row-gap: 2px; }
+.work-hud .work-line-tag { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
+.work-hud .work-line-main { flex: 1 1 9em; }
+.work-hud .work-line-notes { -webkit-line-clamp: 2; }
+.work-hud .work-next { flex-wrap: wrap; row-gap: 0; }
+.work-hud .work-next-text {
+  flex: 1 1 9em;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+/* four corner buttons and two words must fit 320 px, in the wide pixel font too */
+@media (max-width: 420px) {
+  .work-hud .work-btns { gap: 8px; padding-left: 8px; padding-right: 8px; }
+  .work-hud .work-btn { padding: 0 10px; }
+  .work-hud .work-btn-word { font-size: 12px; letter-spacing: 0.5px; }
+  html[data-theme="dragon-pixel"] .work-hud .work-btn-word { font-size: 10px; letter-spacing: 0; }
+  html[data-theme="dragon-pixel"] .work-hud .work-row-plus { min-width: 84px; }
+}
+/* on its side, a readout column taller than its room scrolls (js/workmode.js
+   measure) — every hint the craft gives stays reachable, none sits behind Next */
+.work-hud .work-stack.work-stack-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  scrollbar-width: thin;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), rgba(0, 0, 0, 0.35));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), rgba(0, 0, 0, 0.35));
+}
+
+/* a readout cell's colour chip (`swatch: '#hex'`, js/workmode.js): bordered so
+   it reads on every theme; the cell's caption / sub still name the colour */
+.work-swatch {
+  display: inline-block;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 2px solid var(--text);
+  box-shadow: 0 0 0 2px var(--surface);
+  flex: 0 0 auto;
+}
+/* nothing in the foot: no scrim strip (surfaceUnderHud) and no height */
+.work-hud .work-foot.work-foot-empty { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 0; }
+
+/* Round 4 (the knitter tester): upright, the readout stack has a ceiling, so
+   the next line and the corner buttons always stay on screen (it scrolls,
+   above); an open stretch's "I'm at the length" rides in the foot */
+@media (orientation: portrait) {
+  .work-hud .work-stack { max-height: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 250px); min-height: 0; }
+}
+@media (orientation: portrait) and (max-height: 640px) {
+  .work-hud .work-stack { max-height: calc(100vh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 220px); }
+}
+/* round 5 (the knitter, #27): the line wraps to its end, the stack scrolls
+   rather than cutting it ("…" after two lines at 320 px) */
+.work-hud .work-line-text,
+.work-hud .work-line-notes,
+#screen-project.work-mode .work-hud .work-line-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+.work-hud .work-next-text { -webkit-line-clamp: 3; }
+.work-hud .work-stretch-go { width: 100%; min-height: 48px; pointer-events: auto; }
+.work-hud .work-stretch-go[hidden] { display: none; }
+.work-hint.work-stretch-moved .knit-stretch-go { display: none; }
+
+/* "✋ Buttons on the left" (Options): the corner buttons swap sides */
+.work-hud.work-left .work-btns { flex-direction: row-reverse; }
+.work-actions .btn.work-hand.on { background: var(--accent); color: var(--accent-text); }
+@media (max-width: 360px) {
+  /* 320 px: "−" keeps its name for a screen reader; + keeps its word */
+  .work-hud .work-row-minus .work-btn-word { display: none; }
+  .work-hud .work-btn { min-width: 56px; }
+}
+/* a short phone: "More ▾" only when the row is cut short (the next row is
+   in the working mode and the pattern sheet); the toggle hugs the line */
+@media (max-height: 700px) {
+  .pline-more.only-next { display: none; }
+  .pline-more { margin-top: -10px; }
+  .pline-more-btn { min-height: 24px; padding: 0 10px; font-size: 13px; }
+}
+
+/* Round 2 — short screens (height, not width). The big stitch button must be
+   on screen without scrolling at 320 x 568, 375 x 640 with knitting's cards
+   showing, and a phone on its side (812 x 375). In this order: the knitting
+   chips and cards step BELOW the button (still there, a scroll away); the
+   row card says only "ROUNDS DONE" (the size tab and part chip already say
+   whose); the row card and tabs shed padding. The instruction and the button
+   keep their size. */
+@media (max-height: 700px) {
+  .project-body > .stitch-section { order: 1; }
+  .project-body > .knit-extra { order: 2; }
+  .project-body .counter-label .row-group-tag { display: none; }
+  .project-body .counter-card .big-number { font-size: min(var(--counter-size), 56px); }
+  .project-body .tabs { padding-top: 0; }
+  .project-body .tab { min-height: 40px; }
+  .project-body .stitch-btn { min-height: 96px; }
+  .project-body.has-sizes .stitch-btn,
+  .project-body:has(.knit-markers:not([hidden])) .stitch-btn { min-height: 84px; }
+}
+@media (max-height: 600px) {
+  .project-body .counter-card .round-btn { width: 46px; height: 46px; font-size: 24px; }
+  .project-body .counter-card .big-number { font-size: min(var(--counter-size), 48px); }
+  .project-body .size-tabs .size-tab { min-height: 40px; }
+}
+/* A phone on its side: two columns — the row card, the instruction and the
+   chips on the left, the stitch button on the right from the top down, so
+   it is always on screen. Topbar and bottom bar slim down (the bar keeps its
+   icons; each button still has its name). */
+@media (orientation: landscape) and (max-height: 500px) {
+  #screen-project:not(.work-mode) .project-body {
+    max-width: none;
+    gap: 8px;
+    padding-top: 6px;
+    padding-right: calc(50% + 6px);
+  }
+  /* the stitch section is pinned in the right half, between the bars */
+  #screen-project:not(.work-mode) .project-body > .stitch-section {
+    position: fixed;
+    z-index: 1;
+    top: calc(var(--topbar-h) + env(safe-area-inset-top) + 8px);
+    bottom: calc(var(--bottombar-h) + env(safe-area-inset-bottom) + 4px);
+    right: max(12px, env(safe-area-inset-right));
+    width: calc(50% - 18px);
+    gap: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  /* the button keeps most of the half; markers and actions scroll under it */
+  #screen-project:not(.work-mode) .project-body .stitch-btn { min-height: min(150px, 55vh); flex: 1 0 auto; }
+  /* round 3: the part chips ride at the top of the right half, over the
+     button (always in reach); the size tabs, switched rarely, are a scroll
+     below the instruction on the left */
+  #screen-project:not(.work-mode) .project-body > .size-tabs { order: 3; }
+  #screen-project:not(.work-mode) .project-body > .tabs {
+    position: fixed;
+    z-index: 2;
+    top: calc(var(--topbar-h) + env(safe-area-inset-top) + 4px);
+    right: max(12px, env(safe-area-inset-right));
+    width: calc(50% - 18px);
+    margin: 0;
+    padding: 0;
+  }
+  #screen-project:not(.work-mode) .project-body > .size-tabs:not([hidden]) + .tabs { margin-top: 0; }
+  #screen-project:not(.work-mode) .project-body > .tabs .tab { min-height: 40px; }
+  #screen-project:not(.work-mode) .project-body > .stitch-section { top: calc(var(--topbar-h) + env(safe-area-inset-top) + 54px); }
+  #screen-project:not(.work-mode) .project-body .counter-label .row-group-tag { display: none; }
+  #screen-project:not(.work-mode) > .bottombar { min-height: 0; }
+  #screen-project:not(.work-mode) > .bottombar .bar-btn { min-height: 44px; flex-direction: row; gap: 6px; }
+  #screen-project:not(.work-mode) .project-body .pline-more { margin-top: -6px; }
+}
+
+/* a note left on the round being worked: under the pattern line */
+.row-note-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--accent-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  font-size: calc(16px * var(--text-scale, 1));
+  font-weight: 700;
+  line-height: 1.3;
+}
+.row-note-strip[hidden] { display: none; }
+.row-note-icon { flex: 0 0 auto; }
+.row-note-says { min-width: 0; overflow-wrap: anywhere; }
+.project-body .row-note-says { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.row-notes { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.row-note-head { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.row-note-head .row-note-row { width: 7ch; min-height: 44px; text-align: center; }
+.row-note-item { align-items: center; gap: 8px; }
+
+/* The stretch's "I'm at the length" copy (js/app.js syncStretchProxy): only
+   where the stretch card has stepped below the stitch button */
+.stretch-proxy { display: none; width: 100%; min-height: 44px; }
+@media (max-height: 860px) {
+  /* an open stretch's card is tall: below 861 px it goes under the button too */
+  .project-body:has(> .knit-extra .knit-stretch-go) > .stitch-section { order: 1; }
+  .project-body:has(> .knit-extra .knit-stretch-go) > .knit-extra { order: 2; }
+  .project-body > .stretch-proxy:not([hidden]) { display: block; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .project-body > .stretch-proxy:not([hidden]) { display: block; }
+}
+
+/* "? why" in a readout that wraps at 320 px: the line is as tall as the badge,
+   and the actions under it sit above the badge's 44 px hit area (it used to
+   swallow the top of "+ marker") */
+.stitch-section .readout { line-height: 28px; }
+.stitch-section .readout .count-why { margin-top: 1px; margin-bottom: 1px; }
+.stitch-section .stitch-actions { position: relative; z-index: 1; }
+
+@media (orientation: landscape) and (max-height: 500px) {
+  /* sideways: "I'm at the length" right under the row card, before the line */
+  #screen-project:not(.work-mode) .project-body > .setup-line,
+  #screen-project:not(.work-mode) .project-body > .yarn-line,
+  #screen-project:not(.work-mode) .project-body > .pattern-line,
+  #screen-project:not(.work-mode) .project-body > .pline-more,
+  #screen-project:not(.work-mode) .project-body > .row-note-strip { order: 1; }
+}
+
+/* Round 4 (Pixel Wyrm, "0 of 6 · piece 2 of 2"): a long bar label goes under
+   the bar instead of squeezing it to a sliver */
+.project-body .counter-card .progress { flex-wrap: wrap; row-gap: 2px; }
+.project-body .counter-card .progress .bar { min-width: 55%; }
+.project-body .counter-card .progress .bar-label { max-width: 100%; }
+
+/* Round 4 — ONE inside for the stitch button with the 3D piece, in every
+   state and size: the caption and the number in the left 46 % (centred, the
+   number never moves), the piece in the right half, the "tap" hint under the
+   number in the same column (never through it), gone once counting starts. */
+#screen-project:not(.work-mode) .stitch-btn.has-diagram.diagram-side .stitch-head {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 46%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 4px 8px 18px;
+}
+#screen-project:not(.work-mode) .stitch-btn.has-diagram.diagram-side .stitch-number {
+  font-size: min(calc(var(--counter-size) * 0.68), 72px);
+  line-height: 1;
+}
+#screen-project:not(.work-mode) .stitch-btn.has-diagram.diagram-side .stitch-hint {
+  left: 0;
+  right: auto;
+  width: 46%;
+  bottom: 4px;
+}
+/* the tester: "when the round changes and the line gets shorter, the stitch
+   button jumps up about 50 px, so my thumb's spot moves": the instruction
+   keeps two lines' room, so the button stays put from round to round */
+@media (min-height: 701px) {
+  .project-body .pattern-line:not(.expanded) .pattern-line-text { min-height: 2.6em; }
+}
+
+/* no piece: the old centred stack, the hint under the number with room */
+#screen-project:not(.work-mode) .stitch-btn:not(.has-diagram) .stitch-hint { margin-top: 2px; }
+#screen-project:not(.work-mode) .stitch-btn.counted .stitch-hint { visibility: hidden; }
+
+/* "4 of 10 · from the pattern": the source is quieter than the numbers */
+.counter-card .bar-label .target-src { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.counter-card .bar-label .target-src::before { content: " · "; }
+@media (max-height: 860px) {
+  /* beside the bar: the source sits under the numbers, so the bar keeps its length */
+  .counter-card .bar-label .target-src { display: block; text-align: right; line-height: 1.1; }
+  .counter-card .bar-label .target-src::before { content: none; }
+  /* the extra line is paid for by the big button, so −1 / reset stay on screen */
+}
+@media (min-height: 701px) and (max-height: 860px) {
+  .project-body:not(.has-sizes):has(.target-src) .stitch-btn { min-height: max(calc(20vh - 16px), 124px); }
+  .project-body.has-sizes:has(.target-src) .stitch-btn { min-height: max(calc(20vh - 80px), 84px); }
+}
+.counter-card .bar-label .target-src-short { display: none; }
+/* (no enlarged hit area: it would reach the + button above it) */
+.counter-card .bar-label.target-tap { cursor: pointer; }
+.counter-card .bar-label.target-tap:focus-visible { outline: 3px solid var(--accent-2); outline-offset: 2px; }
+@media (max-height: 700px) {
+  .counter-card .bar-label .target-src { display: none; }
+  .counter-card .bar-label .target-src-short { display: inline; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .counter-card .bar-label .target-src-short::before { content: " · "; }
+}
+
+/* each part chip's progress: a thin bar along its foot (the words are in its name) */
+.tab.has-progress {
+  background-image: linear-gradient(var(--accent-2), var(--accent-2));
+  background-repeat: no-repeat;
+  /* inside the pill, clear of its round ends */
+  background-position: left 14px bottom 4px;
+  background-size: calc((100% - 28px) * var(--part-frac, 0)) 3px;
+}
+.tab.active.has-progress { background-image: linear-gradient(var(--primary-text), var(--primary-text)); }
+
+/* History as a diary: a heading per day, a line per stretch of work */
+.hist-day + .hist-day { margin-top: 14px; }
+.hist-day-head { margin: 0 0 6px; font-size: 13px; font-weight: 800; letter-spacing: 0.5px; color: var(--text-muted); }
+.hist-what { min-width: 0; overflow-wrap: anywhere; }
+.hist-item .hist-when { flex: 0 0 auto; }
+
+/* a side the app worked out ("≈ WS"): dashed, as a guess reads everywhere */
+.knit-side-chip.inferred { border-style: dashed; }
+
+/* reference chips folded behind "+N more" (api/counter-ux.md §2) */
+.knit-extra > .chip-folded { display: none; }
+.knit-extra > .chip-fold { order: 7; font-weight: 800; }
+
+/* "ROUNDS DONE": the word keeps its caps look */
+.counter-label .row-word { white-space: nowrap; }
+/* the row bar's "4 of 10" reads at arm's length */
+.counter-card .bar-label { font-size: 15px; font-weight: 700; color: var(--text); }
 
 /* --------------------------------------------------------------------------
    18. Touch targets and focus rings
@@ -3245,3 +3638,276 @@ mark.size-mark {
 .knit-tap-unit[hidden] { display: none; }
 #screen-project.work-mode .knit-tap-unit { display: none; }
 .imp-both { margin-top: 6px; }
+
+/* ==========================================================================
+   Wave L — the shell's shared building blocks (shell-ux;
+   docs/wave-l/api/shell-ux.md). Theme variables only. Reading text scales
+   with --text-scale (Settings → Text size); counters and canvases never do.
+   ========================================================================== */
+
+:root { --text-scale: 1; }
+
+/* Section heading, list row, list */
+.ui-heading {
+  margin: 6px 0 0;
+  font-family: var(--font-body);
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.ui-heading-wrap { display: flex; flex-direction: column; gap: 2px; }
+.ui-sub { margin: 0; font-size: calc(14px * var(--text-scale)); color: var(--text-muted); line-height: 1.4; }
+.ui-list { display: flex; flex-direction: column; gap: 8px; }
+.ui-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  text-align: left;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+}
+button.ui-row:active { transform: translateY(1px); }
+.ui-row.danger .ui-row-label { color: var(--danger); }
+.ui-row-icon { flex: 0 0 auto; font-size: 20px; width: 26px; text-align: center; }
+.ui-row-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ui-row-label { font-weight: 700; font-size: calc(16px * var(--text-scale)); line-height: 1.3; overflow-wrap: anywhere; }
+.ui-row-sub { font-size: calc(13.5px * var(--text-scale)); color: var(--text-muted); line-height: 1.35; overflow-wrap: anywhere; }
+.ui-row-trail { flex: 0 0 auto; font-size: calc(14px * var(--text-scale)); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ui-row-chev { flex: 0 0 auto; font-size: 22px; color: var(--text-muted); line-height: 1; }
+.ui-row[aria-pressed="true"] { border: var(--tap-border); }
+
+/* Chip with a real 44 px hit area */
+.ui-chip { min-height: 44px; padding: 6px 14px; font-size: calc(14px * var(--text-scale)); }
+.ui-chip[aria-pressed="true"] { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+
+/* Empty state that teaches */
+.ui-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 22px 16px; text-align: center;
+  border: 1px dashed var(--border); border-radius: var(--radius);
+  background: var(--surface);
+}
+.ui-empty-icon { font-size: 38px; line-height: 1; }
+.ui-empty-title { font-size: calc(18px * var(--text-scale)); }
+.ui-empty-text { margin: 0; color: var(--text-muted); font-size: calc(15px * var(--text-scale)); max-width: 34em; }
+
+/* Progress with words */
+.ui-progress { display: flex; flex-direction: column; gap: 6px; }
+.ui-progress-words { font-size: calc(14px * var(--text-scale)); font-weight: 700; }
+.ui-progress .bar { height: 10px; overflow: hidden; }
+.ui-progress.indeterminate .bar-fill { width: 30% !important; animation: ui-indet 1.2s ease-in-out infinite; }
+.ui-progress.is-failed .ui-progress-words { color: var(--danger); }
+@keyframes ui-indet { from { transform: translateX(-100%); } to { transform: translateX(330%); } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-progress.indeterminate .bar-fill { animation: none; width: 100% !important; opacity: 0.5; }
+}
+
+/* The "?" help button */
+.ui-help {
+  flex: 0 0 auto;
+  min-width: 44px; min-height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 900;
+  font-size: 18px;
+}
+
+/* The grouped ⋯ menu */
+.menu-group { display: flex; flex-direction: column; gap: 6px; }
+.menu-group + .menu-group { margin-top: 4px; }
+.menu-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.menu-label { font-size: calc(16px * var(--text-scale)); line-height: 1.3; overflow-wrap: anywhere; }
+.menu-sub { font-size: calc(13px * var(--text-scale)); font-weight: 400; color: var(--text-muted); line-height: 1.3; }
+.sheet-menu .list { gap: 6px; }
+
+/* Toasts: the action is a real 44 px button */
+.toast-action {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  text-decoration: none;
+}
+.toast { font-size: calc(15px * var(--text-scale)); }
+
+/* Sheet close: 44 px, like every other control */
+.sheet-close { min-width: 44px; min-height: 44px; }
+
+/* Reading text that follows Text size (only when it is not Standard) */
+html[data-text] .sheet-body { font-size: calc(16px * var(--text-scale)); }
+html[data-text] .field-hint { font-size: calc(12.5px * var(--text-scale)); }
+html[data-text] .faq summary, html[data-text] .faq p { font-size: calc(15px * var(--text-scale)); }
+html[data-text] .help-name { font-size: calc(15px * var(--text-scale)); }
+html[data-text] .help-blurb { font-size: calc(13px * var(--text-scale)); }
+html[data-text] .pc-name { font-size: calc(18px * var(--text-scale)); white-space: normal; }
+html[data-text] .pc-summary { font-size: calc(14px * var(--text-scale)); }
+html[data-text] .pc-meta { font-size: calc(12.5px * var(--text-scale)); }
+html[data-text] .tpl-name { font-size: calc(15px * var(--text-scale)); }
+html[data-text] .tpl-parts { font-size: calc(12.5px * var(--text-scale)); }
+html[data-text] .nag-text, html[data-text] .banner-text { font-size: calc(14px * var(--text-scale)); }
+html[data-text] .pattern-line-text { font-size: calc(18px * var(--text-scale)); }
+html[data-text] .field > label, html[data-text] .field-label { font-size: calc(13px * var(--text-scale)); }
+html[data-text] .menu-item { font-size: calc(16px * var(--text-scale)); }
+html[data-text] .btn { font-size: calc(15px * var(--text-scale)); }
+html[data-text] .empty-state p { font-size: calc(16px * var(--text-scale)); }
+html[data-text] .sheet-title { overflow-wrap: anywhere; }
+
+/* Settings */
+.settings-inline { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.settings-inline-label { font-size: calc(16px * var(--text-scale)); }
+.text-size-seg { width: 100%; }
+.text-size-seg { flex-wrap: wrap; }
+.text-size-seg button { flex: 1 1 88px; min-width: 0; white-space: normal; }
+.settings-foot { text-align: center; margin-top: 8px; }
+.backup-last { font-weight: 800; font-size: calc(16px * var(--text-scale)); margin: 0; }
+.backup-section { gap: 10px; }
+
+/* Theme live preview */
+.theme-preview { flex: 0 0 auto; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--bg); background-image: var(--bg-image); }
+.theme-preview-top { padding: 8px 12px; background: var(--header-bg); color: var(--header-text); font-family: var(--font-display); font-weight: 700; }
+.theme-preview-body { padding: 10px 12px 12px; display: flex; flex-direction: column; align-items: center; gap: 6px; background: var(--surface); margin: 8px; border-radius: var(--radius-sm); border: 1px solid var(--border); }
+.theme-preview-cap { font-size: 12px; font-weight: 800; letter-spacing: 0.4px; color: var(--text-muted); }
+.theme-preview-num { font-family: var(--font-display); font-size: 44px; line-height: 1; color: var(--text); font-variant-numeric: tabular-nums; }
+.theme-preview-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; align-items: center; }
+.theme-preview-row .btn { pointer-events: none; }
+.theme-now { margin: 0; font-weight: 700; color: var(--text); }
+
+/* Help sheet */
+.help-topics { display: flex; flex-wrap: wrap; gap: 8px; }
+.help-content { display: flex; flex-direction: column; gap: 10px; }
+
+/* First run: "What do you make?" */
+.empty-state.welcome { text-align: center; display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.empty-state.welcome .empty-mascot { width: 72px; height: 72px; margin: 0 auto; }
+.welcome-title-main { font-size: 24px; margin: 0; }
+.welcome-lead { margin: 0; font-size: calc(16px * var(--text-scale)); }
+.welcome-q { margin: 6px 0 0; font-family: var(--font-display); font-weight: 700; font-size: calc(18px * var(--text-scale)); }
+.craft-pick-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.craft-pick {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  min-height: 84px; padding: 10px 6px;
+  border-radius: var(--radius-sm); border: 2px solid var(--border);
+  background: var(--surface-2); color: var(--text);
+}
+.craft-pick-emoji { font-size: 30px; line-height: 1; }
+.craft-pick-name { font-weight: 800; font-size: calc(15px * var(--text-scale)); overflow-wrap: anywhere; }
+.craft-pick[aria-pressed="true"] { border: var(--tap-border); background: var(--surface); box-shadow: 0 0 0 3px var(--primary-glow); }
+.craft-pick[aria-pressed="true"] .craft-pick-name::before { content: "✓ "; }
+.welcome-actions-main { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.welcome-sample-hint, .welcome-pick-hint { margin: 0; font-size: calc(14px * var(--text-scale)); }
+.welcome-tour, .welcome-restore { margin: 0; font-size: calc(14px * var(--text-scale)); }
+.welcome-tour .linkish, .welcome-restore .linkish { padding: 0 4px; }
+
+/* Home */
+.home-craft-head { margin-top: 10px; }
+.home-samples { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 2px; }
+.home-samples p { margin: 0; }
+.pc-progress { grid-area: bar; height: 6px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; margin-top: 4px; }
+.pc-progress > span { display: block; height: 100%; background: var(--primary); }
+.project-card.has-bar { grid-template-areas: "emoji name pill" "emoji summary summary" "emoji bar bar" "emoji meta meta"; }
+.pc-summary { overflow-wrap: anywhere; }
+
+/* New project */
+.new-pattern-head { margin-top: 4px; }
+.emoji-fold { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.emoji-fold > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 12px; cursor: pointer; list-style: none; }
+.emoji-fold > summary::-webkit-details-marker { display: none; }
+.emoji-fold-label { font-size: 13px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; color: var(--text-muted); }
+.emoji-fold-now { font-size: 26px; }
+.emoji-fold-hint { margin-left: auto; color: var(--text-muted); text-decoration: underline; font-size: 14px; }
+.emoji-fold .emoji-grid { padding: 0 10px 10px; }
+
+/* Install, what's new */
+.install-steps { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); padding: 0 12px; }
+.install-steps > summary { min-height: 48px; display: flex; align-items: center; font-weight: 800; cursor: pointer; }
+.install-steps ol { margin: 0 0 12px; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.whats-new-title { font-weight: 800; font-size: calc(17px * var(--text-scale)); margin: 0; }
+.whats-new-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.banner-update { background: var(--surface); color: var(--text); }
+
+/* Small phones and big text: nothing clips */
+@media (max-width: 360px) {
+  .craft-pick { min-height: 76px; }
+  .craft-pick-emoji { font-size: 26px; }
+}
+html[data-text="xl"] .craft-pick-grid { grid-template-columns: minmax(0, 1fr); }
+
+/* Wave L: questions are reading text (16 px body), and each one is a 44 px target */
+.faq > summary { font-size: calc(15px * var(--text-scale)); min-height: 44px; display: flex; align-items: center; gap: 6px; }
+.faq > summary::before { content: '›'; flex: 0 0 auto; width: 14px; }
+.faq[open] > summary::before { content: '⌄'; }
+.faq > p { font-size: calc(15.5px * var(--text-scale)); color: var(--text); }
+
+/* Wave L: "This reads like a sewing pattern" in New project */
+.craft-guess { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: var(--radius-sm);
+  border: 2px solid var(--accent-2); background: var(--surface-2); }
+.craft-guess-text { margin: 0; font-weight: 700; font-size: calc(15px * var(--text-scale)); }
+.craft-guess-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.craft-guess-actions .btn { flex: 1 1 140px; }
+.space-warn { margin: 0; font-weight: 800; color: var(--danger); }
+.persist-line { margin: 0; }
+.safety-section, .space-section { gap: 8px; }
+
+/* Wave L: home with many projects — find by name, filter by craft (stays in reach while scrolling) */
+.home-filter { position: sticky; top: calc(-1 * var(--pad)); z-index: 5; display: flex; flex-direction: column; gap: 8px;
+  margin: calc(-1 * var(--pad)) calc(-1 * var(--pad)) var(--gap); padding: var(--pad) var(--pad) 8px;
+  background: var(--bg); border-bottom: 1px solid var(--border); }
+.home-search { width: 100%; min-height: 44px; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 16px; }
+.home-chips { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.home-chips::-webkit-scrollbar { display: none; }
+.home-chips .ui-chip { flex: 0 0 auto; white-space: nowrap; }
+.home-none { text-align: center; margin: 12px 0; }
+
+/* Wave L (measured, WCAG 1.4.11): where the outline is the only thing that says "this is a
+   control" (a text box, an off switch, an empty tick box, the segmented control's frame), it
+   reaches 3:1 against the surface in every theme: the muted text colour (≥ 4.5:1) draws it. */
+:root { --control-border: var(--text-muted); }
+input[type="text"], input[type="number"], input[type="search"], textarea, select,
+.seg, .switch, .check:not([aria-checked="true"]), .home-search { border-color: var(--control-border); }
+.switch::after { border-color: var(--control-border); }
+.toggle-sub { font-size: calc(13px * var(--text-scale)); line-height: 1.35; }
+.dz-preview { margin: 6px 2px 0; font-size: calc(14px * var(--text-scale)); font-weight: 700; color: var(--text-muted); font-style: italic; }
+.hist-today { margin: 0; font-weight: 800; font-size: calc(16px * var(--text-scale)); }
+.hist-journal > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 700; }
+.imp-integrity.warn { color: var(--danger); font-weight: 700; margin: 0; }
+
+/* Wave L round 4 (crocheter tester #19): on a project screen toasts never sit over the
+   counter's actions row (−1, Work in 3D, reset) or the bottom bar: they drop in under the
+   header instead. Tap the message to put it away. */
+body[data-screen="project"] .toasts,
+body[data-screen="craft"] .toasts {
+  top: calc(var(--banner-h, 0px) + var(--topbar-h) + env(safe-area-inset-top) + 8px);
+  bottom: auto;
+  flex-direction: column;
+}
+body[data-screen="project"] #screen-project.work-mode ~ .toasts,
+body[data-screen="craft"] #screen-craft.work-mode ~ .toasts { top: calc(env(safe-area-inset-top) + 76px); }
+.toast-text { cursor: default; }
+.theme-tone { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--control-border, var(--border));
+  font-size: 11px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; color: var(--text-muted); }
+.imp-size-q { margin: 4px 0 0; font-weight: 700; }
+.imp-size-all { padding-left: 0; }
+
+/* Wave L round 5 (knitter #30): "Your size" asks calmly; red read like an error */
+.size-field.needs-pick > label { color: var(--text); }
+.size-field.needs-pick > label::after { content: " · pick one"; color: var(--text-muted); font-weight: 700; text-transform: none; letter-spacing: 0; }
+
+/* Wave L round 5: a tour card that points at nothing holds the whole screen (one scrim that
+   takes taps), so a tap behind a question never changes the page under it. */
+.tour-overlay.no-target { pointer-events: auto; background: var(--overlay); }
+.tour-overlay.no-target .tour-dim { display: none; }
+.craft-pick-sub { font-size: calc(12.5px * var(--text-scale)); color: var(--text-muted); font-weight: 700; line-height: 1.25; }
+.menu-icon { width: 26px; text-align: center; }   /* wave L round 6: labels line up whatever the glyph */

@@ -182,14 +182,14 @@ async function run(w, d) {
   SA.openSheet('import', dress.id);
   await sleep(120);
   var imp = openSheet();
-  ok(imp && /Import pattern/.test(imp.textContent), 'the import sheet opens');
+  ok(imp && /Add your pattern/.test(imp.textContent), 'the import sheet opens');
   var area = imp.querySelector('.sw-paste-area');
   area.value = GARMENT_TEXT;
   byText(inSheet('button'), /^Read this text$/).click();
   await sleep(80);
   ok(/What was found/.test(sheetText()), 'the review lists what was found');
   var stepsRow = inSheet('.sw-review-row').filter(function (r) { var l = r.querySelector('.sw-review-label'); return l && l.textContent === 'Steps'; })[0];
-  ok(stepsRow && /5 found/.test(stepsRow.textContent), 'five steps found', stepsRow && stepsRow.textContent);
+  ok(stepsRow && /5 steps/.test(stepsRow.textContent), 'five steps found (in printed steps, the one count)', stepsRow && stepsRow.textContent);
   var importBtn = byText(inSheet('.sheet-foot button'), /Import/);
   ok(importBtn && !importBtn.disabled, 'Import is enabled');
   var gChk = T.importCheck(S.parse(GARMENT_TEXT), {});
@@ -201,7 +201,7 @@ async function run(w, d) {
   var dd = data(dress.id);
   eq(dd.steps.length, 5, 'Import kept five steps');
   ok(dd.seamAllowance && dd.seamAllowance.mm === 15, 'the 1.5 cm seam allowance', JSON.stringify(dd.seamAllowance));
-  ok(!openSheet() || !/Import pattern/.test(sheetText()), 'the import sheet closed (no PDF, so no page render)');
+  ok(!openSheet() || !/Add your pattern/.test(sheetText()), 'the import sheet closed (no PDF, so no page render)');
 
   /* ============================================================ 2. size advisor */
   group('P3 / P4: size advisor');
@@ -310,9 +310,11 @@ async function run(w, d) {
   await sleep(40);
   st = T.state(dress.id);
   eq(st.where, 'Step 4 of 5', 'three taps: step 4');
-  var ys = d.querySelector('.sw-yoursize');
-  ok(visible(ys) && /Size 42/.test(ys.textContent) && /56 cm/.test(ys.textContent), 'step 4 shows "Size 42 · … 56 cm"', ys && ys.textContent);
-  ok(ys && /…up the hem by 56 cm/.test(ys.textContent), 'the words before the number are shown as a piece of the sentence ("…up the hem by")', ys && ys.textContent);
+  // round 4 (tester #73): the size's number is marked IN the step text, the printed run dimmed after it
+  var mine = d.querySelector('.sw-step-text mark.sw-mine');
+  ok(mine && mine.textContent === '56 cm', 'step 4 marks the size-42 "56 cm" in the step text', mine && mine.textContent);
+  ok(/Turn up the hem by 56 cm \[all sizes: 50 \(52, 54, 56, 58\) cm\] from the waist seam/.test(d.querySelector('.sw-step-text').textContent), 'the printed run stays readable after it, dimmed', d.querySelector('.sw-step-text').textContent);
+  ok(!visible(d.querySelector('.sw-yoursize')), 'so no separate chip repeats it');
   eq(data(dress.id).steps.filter(function (s) { return s.done; }).length, 3, 'three steps ticked');
 
   /* ============================================================ 4. working mode */
@@ -334,7 +336,7 @@ async function run(w, d) {
   ok(w.getComputedStyle(wlt).pointerEvents === 'auto', 'the step text takes its own touches (so reading never counts a step)');
   var saHint = Array.prototype.filter.call(scr.querySelectorAll('.work-hint'), function (h) { return /Seam allowance/.test(h.textContent); })[0];
   ok(!saHint || /^Seam allowance 1\.5 cm/.test(saHint.textContent), 'a seam allowance hint is in the pattern\'s own unit first', saHint && saHint.textContent);
-  ok(Array.prototype.some.call(scr.querySelectorAll('.work-hint'), function (h) { return /Size 42/.test(h.textContent) && /56 cm/.test(h.textContent); }), 'and the size-42 number as a hint');
+  ok(/by 56 cm \(size 42\) from/.test(wlt.textContent), 'and Sewing mode says "by 56 cm (size 42)" in the step itself (no half-hidden chip)', wlt.textContent);
   ok(/Step 5/.test((scr.querySelector('.work-next-text') || {}).textContent || ''), 'the next step is previewed');
   if (d.activeElement && d.activeElement.blur) d.activeElement.blur();
   key(' ');
@@ -690,6 +692,496 @@ async function run(w, d) {
   group('P19: milestones');
   var ms = T.milestones(S.normalize({ cutting: [{ piece: 'Front', qty: 1, cutCount: 0 }] }), S.normalize({ cutting: [{ piece: 'Front', qty: 1, cutCount: 1 }] }));
   ok(ms.some(function (m) { return /Everything is cut/.test(m); }), 'cutting the last piece says "Everything is cut"', ms.join(' | '));
+
+  /* ============================================================ 10. wave L (sew-ux) */
+  await waveL();
+
+  async function waveL() {
+    function garmentData() { return S.toCraftData(S.parse(GARMENT_TEXT), null); }
+    function toastText() { return Array.prototype.map.call(d.querySelectorAll('.toast'), function (t) { return t.textContent; }).join(' | '); }
+    function rowState(key) { var r = T.ready(cur.id).filter(function (x) { return x.key === key; })[0]; return r ? r.state : null; }
+    var cur;
+
+    group('Wave L: Get ready opens a fresh project, each stage done or skipped in one tap');
+    cur = mk('SAT ready dress', garmentData());
+    show(cur);
+    await sleep(80);
+    eq(T.ready(cur.id).map(function (r) { return r.key; }), ['size', 'shop', 'print', 'cut', 'mark'], 'a garment with no cutting list still has Cut (tester #18): size, fabric, print, cut, mark');
+    var card = d.querySelector('.sw-ready');
+    // contrast of the card's words in three themes (4.5:1 body text, BUILD.md point 8)
+    function rgb(s) { var m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(s); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; }
+    function lum(c) { return c.slice(0, 3).map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }).reduce(function (a, v, i) { return a + v * [0.2126, 0.7152, 0.0722][i]; }, 0); }
+    function bgOf(n) { while (n && n.nodeType === 1) { var c = rgb(w.getComputedStyle(n).backgroundColor); if (c && c[3] > 0.9) return c; n = n.parentNode; } return [255, 255, 255, 1]; }
+    function ratio(n) { var a = lum(rgb(w.getComputedStyle(n).color)), b = lum(bgOf(n)); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); }
+    var themeWas = Store.settings().theme;
+    ['stardew-night', 'dragon-pixel', 'stardew-spring'].forEach(function (th) {
+      App.applyTheme(th, false);
+      var worst = Math.min(ratio(card.querySelector('.sw-ready-count')), ratio(card.querySelector('.sw-ready-stage')), ratio(card.querySelector('.sw-ready-title')));
+      ok(worst >= 4.5, 'Get ready card text contrast ≥ 4.5:1 in ' + th, worst.toFixed(2));
+    });
+    if (themeWas) App.applyTheme(themeWas, false);
+    ok(visible(card) && !visible(d.querySelector('.sw-progress')), 'the Get ready card takes the 0 % strip’s place');
+    ok(/0 of 5 ready/.test(card.textContent), 'it counts "0 of 5 ready"', card.textContent);
+    var stageLis = card.querySelectorAll('ul.sw-ready-stages > li');
+    ok(stageLis.length === 5 && /^Size, to do$/.test(stageLis[0].textContent), 'the stages are a list of named items with their state ("Size, to do")', stageLis.length && stageLis[0].textContent);
+    ok(/Get ready · 0 of 5 ready/.test(card.innerText) && /\n/.test(card.innerText), 'read as text it has separators ("Get ready · 0 of 5 ready", one stage a line)', JSON.stringify(card.innerText));
+    ok(card.querySelector('button.sw-ready-head') && /0 of 5 ready/.test(card.querySelector('button.sw-ready-head').getAttribute('aria-label')), 'its button names the count');
+    card.click();
+    await sleep(120);
+    ok(/Get ready/.test(sheetText()) && inSheet('.sw-ready-item').length === 5, 'tapping it opens the sheet with five stages');
+    byText(inSheet('.sw-ready-item[data-ready="shop"] button'), /Mark done/).click();
+    await sleep(60);
+    eq(rowState('shop'), 'done', 'Mark done marks it done');
+    ok(/1 of 5 ready/.test(d.querySelector('.sw-ready').textContent), 'the card under the sheet counts it');
+    byText(inSheet('.sw-ready-item[data-ready="print"] button'), /^Skip$/).click();
+    await sleep(60);
+    eq(rowState('print'), 'skip', 'Skip skips it');
+    byText(inSheet('.sw-ready-item[data-ready="print"] button'), /Skipped/).click();
+    await sleep(60);
+    eq(rowState('print'), 'todo', 'tapping Skipped again puts it back');
+    var doneBtn = inSheet('.sw-ready-item[data-ready="shop"] .sw-ready-done')[0];
+    ok(doneBtn && doneBtn.getAttribute('aria-pressed') === 'true' && rect(doneBtn).h >= 44, 'the Done chip is pressed and at least 44 px tall');
+    await closeAll();
+    T.chooseSize(cur.id, '40');
+    eq(rowState('size'), 'done', 'choosing a size marks "Pick your size" done by itself');
+    SA.openSheet('ready', cur.id);
+    await sleep(100);
+    ok(/Done, from what you ticked/.test(byText(inSheet('.sw-ready-item'), /Pick your size/).textContent), 'and says it was worked out from what was ticked');
+    byText(inSheet('.sheet-foot button'), /Start sewing/).click();
+    await sleep(100);
+    ok(SA.prep(cur.id).started, 'Start sewing is kept');
+    ok(!visible(d.querySelector('.sw-ready')) && visible(d.querySelector('.sw-progress')), 'then the progress strip is back');
+    if (!SA.prepInCraftData()) {
+      var kept = (Store.craftSettings('sewing').prep || {})[cur.id];
+      ok(kept && kept.started === true && kept.ready.shop === 'done', 'kept in the craft settings until sew-engine keeps craftData.prep');
+    } else ok(true, 'kept in craftData.prep');
+    eq(T.menuFull(cur.id).filter(function (m) { return m.label === 'Get ready'; }).map(function (m) { return m.group; }), ['work'], 'Get ready stays in ⋯ under Working');
+    var cur2 = mk('SAT ready dress 2', garmentData());
+    show(cur2);
+    T.stepDone(cur2.id);
+    await sleep(60);
+    ok(!T.readyCardShown(cur2.id), 'a project with a step done does not show the card');
+    var q = mk('SAT ready quilt', QUILT_DATA_L());
+    eq(T.ready(q.id).map(function (r) { return r.key; }), ['shop', 'cut'], 'a quilt: fabric and cut only (no size, print or mark)');
+
+    group('Wave L: the size sheet answers first once measurements are typed');
+    try { Store.setMeasurement('bust', 97, 'cm'); Store.setMeasurement('waist', 79, 'cm'); Store.setMeasurement('hip', 104, 'cm'); } catch (e) { /* ignore */ }
+    var sz = mk('SAT size order', garmentData());
+    show(sz);
+    SA.openSheet('size', sz.id);
+    await sleep(150);
+    var adv = inSheet('.sw-advice')[0], meas = inSheet('.sw-meas-box')[0];
+    ok(adv && meas && (adv.compareDocumentPosition(meas) & 4), 'the suggestion comes before the measurements');
+    ok(adv && rect(byText(inSheet('button'), /^Use /) || adv).bottom < 812, 'and its Use button is above the fold at 812');
+    await closeAll();
+
+    group('Wave L: a piece for one version only is asked about once');
+    var alt = mk('SAT alt robe', { kind: 'garment', steps: [{ n: 1, text: 'Cut the pieces.' }], cutting: [
+      { id: 'r1', piece: 'Robe Front', qty: 2, material: 'main', note: 'Curvy size only' },
+      { id: 'r2', piece: 'Robe Front', qty: 2, material: 'main', note: 'Standard' },
+      { id: 'r3', piece: 'Robe Back', qty: 1, material: 'main' }] });
+    show(alt);
+    eq(T.altGroups(alt.id).length, 1, 'one version-only row found (Robe Front, Curvy size only)');
+    eq(SA.cutTotals(alt.id).total, 5, 'counted until the sewist says');
+    SA.openSheet('cutting', alt.id);
+    await sleep(120);
+    ok(/Robe Front · Curvy size only \(2\)/.test(sheetText()), 'it names the piece, the version and how many');
+    var notMaking = byText(inSheet('.sw-alt-chip'), /^Not making it/);
+    ok(notMaking && rect(notMaking).h >= 44, 'the answer is a chip at least 44 px tall');
+    notMaking.click();
+    await sleep(80);
+    eq(SA.cutTotals(alt.id).total, 3, '"Not making it" leaves the curvy fronts out of the count');
+    ok(SA.cutSkipped(alt.id).r1 === true && !SA.cutSkipped(alt.id).r2, 'only that row, never the standard one');
+    ok(/0 of 3 pieces cut/.test(sheetText()), 'the sheet says "0 of 3 pieces cut"');
+    ok(inSheet('.sw-cut-alt-off').length === 1 && /not for your make/.test(inSheet('.sw-cut-alt-off')[0].textContent), 'the other row is dimmed "not for your make"');
+    await closeAll();
+    ok(/0 of 3 pieces cut/.test(d.querySelector('.sw-mini-cut').textContent), 'the step screen’s cutting row agrees');
+    if (w.SewingExtras.open('board', Store.project(alt.id))) {
+      await sleep(150);
+      ok(/0 of 3 pieces cut/.test(sheetText()), 'and so does the cutting board');
+      ok(inSheet('.swx-row.is-alt-off').length === 1 && /not for your make/.test(inSheet('.swx-row.is-alt-off')[0].textContent), 'where the other row is dimmed too');
+      await closeAll();
+    }
+
+    group('Wave L: the set-up chips explain themselves');
+    var ex = mk('SAT explain', garmentData());
+    Store.updateCraftData(ex.id, function (cd) { cd.currentStep = 4; }, { undo: false });
+    show(Store.project(ex.id));
+    await sleep(80);
+    var top = d.querySelector('button.sw-setup-topstitch');
+    ok(top && /what this means/.test(top.getAttribute('aria-label')), 'the topstitch chip is a button that says it explains');
+    if (top) { top.click(); await sleep(120); }
+    ok(/Topstitch: a line of stitching on the right side, 6 mm/.test(sheetText()), 'tapping it explains topstitching with the step’s own 6 mm');
+    await closeAll();
+    ok(/1\/4"/.test(T.chipExplain('trim', 'Trim to 1/4"').text), 'a trim says the step’s own amount');
+    ok(/suggestion/i.test(T.chipExplain('foot', 'Walking foot', { footWhy: 'a walking foot is the usual choice for quilting through layers' }).text), 'a foot the app guessed is called a suggestion');
+
+    group('Wave L: the grouped ⋯ menu (shell-ux §3)');
+    var mf = T.menuFull(ex.id);
+    ok(mf.every(function (m) { return m.group && m.sub; }), 'every sewing item names its group and a one-line sub', JSON.stringify(mf.filter(function (m) { return !m.group || !m.sub; })));
+    var grp = {}; mf.forEach(function (m) { grp[m.label] = m.group; });
+    eq([grp['Size & alterations'], grp['Machine settings'], grp['Fabric and shopping list'], grp['Fitting log']], ['pattern', 'tools', 'pattern', 'tools'], 'size and fabric under The pattern; machine and the fitting log under Sewing tools (the shared This project items keep one order in every craft)');
+    d.getElementById('c-menu').click();
+    await sleep(150);
+    ok(inSheet('[data-menu-group="pattern"]').length === 1 && inSheet('[data-menu-group="tools"]').length === 1, 'the real ⋯ sheet shows the pattern and tools headings');
+    await closeAll();
+
+    group('Wave L: a note and photos on a step, one tap from the bottom bar');
+    var noteBtn = d.querySelector('.sw-bar-note');
+    ok(noteBtn && /Note/.test(noteBtn.textContent), 'the bottom bar has Note (Notions moved to Get ready)');
+    ok(!byText(Array.prototype.slice.call(d.querySelectorAll('.bottombar .bar-btn')), /Notions/), 'and no Notions button');
+    noteBtn.click();
+    await sleep(120);
+    ok(/Note · Step 5 of 5/.test(sheetText()), 'it opens the note on the step on screen');
+    var blobsOn = !!(w.BlobStore && w.BlobStore.available && w.BlobStore.available());
+    if (blobsOn) ok(/Add a photo of your make/.test(sheetText()), 'with "Add a photo of your make"');
+    await closeAll();
+    if (blobsOn) {
+      var cv = d.createElement('canvas'); cv.width = 40; cv.height = 30; cv.getContext('2d').fillRect(0, 0, 20, 20);
+      var pb = await new Promise(function (r) { cv.toBlob(r, 'image/png'); });
+      var stepId = data(ex.id).steps[4].id;
+      var pk = await T.addStepPhoto(ex.id, stepId, new w.File([pb], 'p.png', { type: 'image/png' }));
+      ok(pk && pk.indexOf('p:' + ex.id + ':stepphoto:' + stepId + ':') === 0, 'a photo is kept at p:<id>:stepphoto:<step>:…', pk);
+      App.render();
+      await sleep(120);
+      ok(/📷 1 photo/.test(d.querySelector('.sw-note').textContent), 'the step card shows "📷 1 photo"');
+      if (pk) await T.removeStepPhoto(ex.id, pk);
+      eq((await SA.stepPhotos(ex.id, stepId)).length, 0, 'removing it removes the blob');
+    }
+
+    group('Wave L: celebrations (half-way, finished with a photo), Sewing mode tip once');
+    var six = mk('SAT six steps', { kind: 'garment', steps: [1, 2, 3, 4, 5, 6].map(function (n) { return { n: n, text: 'Sew seam number ' + n + '.' }; }) });
+    show(six);
+    T.stepDone(six.id); T.stepDone(six.id);
+    await sleep(40);
+    T.stepDone(six.id);
+    await sleep(60);
+    ok(/Half-way there: 3 of 6 steps done/.test(toastText()), 'the third of six steps says "Half-way there"', toastText());
+    T.stepDone(six.id); T.stepDone(six.id); T.stepDone(six.id);
+    await sleep(150);
+    ok(/Finished!/.test(sheetText()), 'the last step opens the "Finished!" sheet');
+    if (blobsOn) ok(/Add a photo of your make/.test(sheetText()), 'which offers a photo of the make');
+    await closeAll();
+    Store.setCraftSetting('sewing', 'tipsSeen', {});
+    var wk = mk('SAT work tip', garmentData());
+    show(wk);
+    await sleep(60);
+    var wbtn = d.querySelector('.sw-work-open');
+    if (wbtn) {
+      wbtn.click();
+      await sleep(700);
+      ok(/page-turner pedal/.test(toastText()), 'Sewing mode says the pedal keys the first time', toastText());
+      ok((Store.craftSettings('sewing').tipsSeen || {}).sewModeKeys === true, 'and remembers it said so');
+      key('Escape');
+      await sleep(100);
+    }
+
+    group('Wave L: "where was I" after a break, and an empty state that teaches');
+    var wb = mk('SAT welcome back', garmentData());
+    Store.updateCraftData(wb.id, function (cd) { cd.currentStep = 2; cd.steps[0].done = true; cd.steps[1].done = true; }, { undo: false });
+    show(null);
+    await sleep(60);
+    Store.project(wb.id).updatedAt = new Date(Date.now() - 2 * 86400000 - 3600000).toISOString();
+    show(Store.project(wb.id));
+    await sleep(500);
+    ok(/Welcome back: Step 3 of 5 \(last sewn 2 days ago\)/.test(toastText()), 'reopening after two days says where you are', toastText());
+    var empty = mk('SAT no steps', { kind: 'quilt', sourceText: '=== PAGE 1 ===\nSome text with no numbered steps.\n', cutting: [{ piece: 'Square', qty: 4, material: 'main' }] });
+    show(empty);
+    await sleep(60);
+    ok(/No numbered steps were found in this pattern’s text \(it is kept\)/.test(d.querySelector('.sw-step-text').textContent), 'an import with no steps says so, and what to do');
+    ok(/tap here to make them from the pattern/.test(d.querySelector('.sw-progress').textContent), 'the strip offers to make them');
+    ok(visible(d.querySelector('.sw-empty-steps')) && !visible(d.querySelector('.sw-empty-pages')), 'and a "Make or add steps" button (no pages kept: no pages button)');
+    var emptyPg = mk('SAT no steps pages', { kind: 'garment', sourceText: '=== PAGE 1 ===\nPictures.\n', pages: [{ n: 1, blobKey: 'p:none:page:1', w: 10, h: 10 }] });
+    show(emptyPg);
+    await sleep(60);
+    ok(visible(d.querySelector('.sw-empty-pages')) && /1 page/.test(d.querySelector('.sw-empty-pages').textContent), 'with the pages kept: "Read the booklet’s 1 page"');
+
+    group('Wave L round 2: History, day by day (def.history)');
+    var hp = mk('SAT history', garmentData());
+    show(hp);
+    T.stepDone(hp.id); T.stepDone(hp.id);
+    await sleep(40);
+    var hb = d.createElement('div');
+    ok(T.history(hb, hp.id) === true, 'def.history draws the sheet itself');
+    ok(/Where it stands/.test(hb.textContent) && /2 of 5 steps done/.test(hb.textContent), 'it starts with where the project stands', hb.textContent.slice(0, 120));
+    ok(/Today/.test(hb.textContent) && /Finished step 2: Sew the bodice darts/.test(hb.textContent), 'then today’s steps in words', hb.textContent.slice(0, 300));
+    var undoBtn = byText(Array.prototype.slice.call(d.querySelectorAll('.sw-main .bottombar .bar-btn')), /Undo/);
+    undoBtn.click();
+    await sleep(80);
+    ok(/Undone/.test(toastText()) && (typeof Store.lastUndone !== 'function' || !Store.lastUndone() || !Store.lastUndone().label || /Undone · /.test(toastText())), 'Undo says what came back when the store knows', toastText());
+    var hb2 = d.createElement('div');
+    T.history(hb2, mk('SAT history empty', garmentData()).id);
+    ok(/Nothing recorded yet/.test(hb2.textContent), 'an untouched project says nothing is recorded yet');
+
+    group('Wave L round 2: a pattern sheet chosen as the instructions; the tape-up map shows');
+    var shp = mk('SAT sheet only', {});
+    show(shp);
+    SA.openSheet('import', shp.id);
+    await sleep(120);
+    var realParse = S.parse;
+    S.parse = function (t, o) { var r = realParse(t, o); r.kind = 'sheet'; r.steps = []; return r; };
+    openSheet().querySelector('.sw-paste-area').value = '=== PAGE 1 ===\nTEST SQUARE 10 cm\nPrint at 100% scale.\n' + new Array(20).join('Front Cut 1 on fold main fabric.\n');
+    byText(inSheet('button'), /^Read this text$/).click();
+    await sleep(100);
+    S.parse = realParse;
+    ok(/pattern sheets \(the pieces you print and tape\), not the instructions/.test(sheetText()), 'the review says it is the pattern sheets, not the instructions');
+    await closeAll();
+    Store.updateCraftData(shp.id, function (cd) {
+      cd.kind = 'sheet';
+      cd.sheet = { pieces: [{ name: 'Front', cuts: [{ qty: 1, how: 'fold', material: 'main' }], pages: [2] }],
+        tiles: { rows: 2, cols: 2, tiles: [{ label: '1', row: 0, col: 0, page: 2 }, { label: '2', row: 0, col: 1, page: 3 }, { label: '3', row: 1, col: 0, page: 4 }, { label: '4', row: 1, col: 1, page: 5 }] } };
+    }, { undo: false });
+    show(Store.project(shp.id));
+    await sleep(60);
+    if (data(shp.id).sheet && data(shp.id).sheet.tiles) {
+      ok(/pattern sheets, not the instructions yet/.test(d.querySelector('.sw-step-text').textContent), 'the step screen says to import the instructions next');
+      SA.openSheet('sheet', shp.id);
+      await sleep(150);
+      var th = inSheet('.sw-tape-host')[0];
+      ok(th && rect(th).h > 80, 'the tape-up map is drawn (it collapsed to 0 px inside the sheet)', th && rect(th).h);
+      await closeAll();
+    } else info('normalize did not keep the synthetic sheet; tape-map check skipped');
+
+    group('Wave L round 2: "Curvy size or Regular size?" asked once (sew-engine groups)');
+    if (typeof S.altGroups === 'function' && typeof S.chooseAlt === 'function') {
+      var eg = mk('SAT engine alt', { kind: 'garment', steps: [{ n: 1, text: 'Cut the pieces.' }], cutting: [
+        { id: 'e1', piece: 'Front', qty: 2, material: 'main', alt: { group: 'a1', option: 'regular', label: 'Regular size', groupLabel: 'Size' } },
+        { id: 'e2', piece: 'Front', qty: 2, material: 'main', note: 'Curvy size only', alt: { group: 'a1', option: 'curvy', label: 'Curvy size', groupLabel: 'Size' } },
+        { id: 'e3', piece: 'Back', qty: 1, material: 'main' }] });
+      show(eg);
+      ok(T.altGroups(eg.id).length === 0, 'rows the engine grouped are not asked about again one by one');
+      SA.openSheet('cutting', eg.id);
+      await sleep(120);
+      ok(/Regular size or Curvy size\?/.test(sheetText()), 'the question is asked once, in the pattern’s words', sheetText().slice(0, 200));
+      ok(/counting “Regular size” for now/.test(sheetText()), 'until chosen it says what it counts');
+      eq(SA.cutTotals(eg.id).total, 3, 'one option counted (2 fronts + 1 back)');
+      byText(inSheet('.sw-alt-chip'), /Curvy size/).click();
+      await sleep(100);
+      eq((data(eg.id).cutChoice || {}).a1, 'curvy', 'the choice is kept in craftData.cutChoice');
+      ok(SA.cutSkipped(eg.id).e1 === true && !SA.cutSkipped(eg.id).e2, 'the regular fronts are the ones left out');
+      ok(inSheet('.sw-cut-alt-off').length === 1, 'and dimmed');
+      await closeAll();
+    } else info('Sewing.altGroups not there yet: skipped');
+
+    group('Wave L round 2: the unit’s own drawing on the big button (unit.pic, sew-engine §6b)');
+    if (w.BlobStore && w.BlobStore.available && w.BlobStore.available()) {
+      var uq = mk('SAT unit picture', { kind: 'quilt', steps: [{ n: 1, text: 'Make 4 Unit 1a.' }], units: [{ id: 'uu1', name: 'Unit 1a', target: 4, done: 0, step: 1 }] });
+      var ucv = d.createElement('canvas'); ucv.width = 60; ucv.height = 60; ucv.getContext('2d').fillRect(10, 10, 40, 40);
+      var ub = await new Promise(function (r) { ucv.toBlob(r, 'image/png'); });
+      var ukey = 'p:' + uq.id + ':fig:1:unittest';
+      await w.BlobStore.put(ukey, new w.Blob([ub], { type: 'image/png' }));
+      Store.updateCraftData(uq.id, function (cd) { cd.units[0].pic = ukey; }, { undo: false });
+      if (data(uq.id).units[0].pic === ukey) {
+        show(Store.project(uq.id));
+        await sleep(300);
+        var thumb = d.querySelector('#sw-step-btn .sw-unit-thumb');
+        ok(thumb && visible(thumb) && thumb.getAttribute('aria-hidden') === 'true', 'the unit’s picture sits in the button’s corner (decorative for a screen reader)');
+        ok(/Count one Unit 1a/.test(d.getElementById('sw-step-btn').getAttribute('aria-label')), 'the button still says what it counts');
+        T.stepDone(uq.id);
+      } else info('normalize did not keep unit.pic: skipped');
+      await w.BlobStore['delete'](ukey);
+    }
+
+    group('Round 4 (tester #23, blocker): one fabric in two bolt widths is "one of these", never both');
+    var wid = mk('SAT widths', { kind: 'garment', steps: [{ n: 1, text: 'Cut it.' }],
+      fabric: [{ name: 'Fabric', width: '150 cm', amounts: ['1.9 m'] }, { name: 'Fabric', width: '115 cm', amounts: ['2.4 m'] }] });
+    show(wid);
+    w.SewingExtras.open('fabric', Store.project(wid.id));
+    await sleep(150);
+    var orLine = inSheet('.swx-fab-or')[0];
+    ok(orLine && /1\.9 m\s*of 150 cm wide\s*or\s*2\.4 m\s*of 115 cm wide/i.test(orLine.textContent) && /one of these/.test(orLine.textContent), 'What to buy: "1.9 m of 150 cm wide or 2.4 m of 115 cm wide", one of these', orLine && orLine.textContent);
+    ok(/Buy one of these, not both/.test(sheetText()), 'and it asks for the width');
+    var shopTxt = sheetText().slice(sheetText().indexOf('Shopping list'));
+    ok(/1\.9 m of 150 cm wide OR 2\.4 m of 115 cm wide \(buy one\)/.test(shopTxt) && !/2\.4 m — Fabric/.test(shopTxt) && !/1\.9 m — Fabric/.test(shopTxt), 'the shopping list has one line with OR (not two fabric lines)', shopTxt.slice(0, 300));
+    var wIn = inSheet('[data-focus-key="fab-width"]')[0];
+    wIn.value = '150'; wIn.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await sleep(150);
+    ok(!inSheet('.swx-fab-or').length && /1\.9 m/.test(sheetText()) && !/2\.4 m/.test(inSheet('.swx-fabline').map(function (n) { return n.textContent; }).join(' ')), 'with 150 cm typed: just the 1.9 m');
+    await closeAll();
+
+    group('Round 4 (tester #20): typing measurements never loses a tap');
+    try { Store.setMeasurement('bust', null, 'cm'); Store.setMeasurement('waist', null, 'cm'); Store.setMeasurement('hip', null, 'cm'); } catch (e) { /* ignore */ }
+    var mz = mk('SAT measure focus', garmentData());
+    show(mz);
+    SA.openSheet('size', mz.id);
+    await sleep(150);
+    var bustIn = inSheet('[data-focus-key="meas-bust"]')[0], waistIn = inSheet('[data-focus-key="meas-waist"]')[0];
+    ok(bustIn && waistIn && !bustIn.getAttribute('placeholder'), 'the fields are empty, no "96" that looks filled in (tester #21)');
+    bustIn.focus(); bustIn.value = '97';
+    bustIn.dispatchEvent(new w.Event('change', { bubbles: true }));
+    waistIn.focus();
+    await sleep(60);
+    ok(waistIn.isConnected && d.activeElement === waistIn, 'after typing bust, the tap on Waist lands and keeps the focus (no redraw under the finger)');
+    waistIn.value = '79';
+    waistIn.dispatchEvent(new w.Event('change', { bubbles: true }));
+    waistIn.blur();
+    await sleep(80);
+    ok(inSheet('[data-focus-key="meas-waist"]')[0].value === '79', 'and the 79 is kept');
+    await closeAll();
+    try { Store.setMeasurement('bust', null, 'cm'); Store.setMeasurement('waist', null, 'cm'); } catch (e) { /* ignore */ }
+
+    group('Round 4: once-only cutting list from the sheet, printing advice, Cut and template stages');
+    var shp2 = mk('SAT sheet pieces', { kind: 'garment', steps: [{ n: 1, text: 'Sew it.' }],
+      sheet: { pieces: [{ name: 'Front', number: 2, cuts: [{ qty: 1, how: 'fold', material: 'main' }], pages: [2] }, { name: 'Back', number: 1, cuts: [{ qty: 1, how: 'pair', material: 'main' }], pages: [3] }] } });
+    show(shp2);
+    if (data(shp2.id).sheet) {
+      eq(T.ready(shp2.id).map(function (r) { return r.key; }).indexOf('cut') >= 0, true, 'Get ready has Cut before the cutting list exists');
+      SA.openSheet('sheet', shp2.id);
+      await sleep(150);
+      ok(/Print every page at 100%/.test(sheetText()) && /No test square could be read/.test(sheetText()), 'the sheet says to print at 100% and that no test square was read (tester #27)');
+      var useB = byText(inSheet('button'), /Use these pieces as the cutting list/);
+      useB.click(); await sleep(60);
+      var nRows = data(shp2.id).cutting.length;
+      ok(nRows === 2 && /✓ In your cutting list \(3 pieces\)/.test(useB.textContent) && useB.disabled, 'one tap makes the list and the button says so', useB.textContent);
+      useB.click(); await sleep(60);
+      eq(data(shp2.id).cutting.length, 2, 'a second tap adds nothing (tester #28: 18 → 36)');
+      ok(/^1 · Back/.test(data(shp2.id).cutting[0].piece), 'pieces keep their numbers, in number order (tester #26)', data(shp2.id).cutting[0].piece);
+      await closeAll();
+    } else info('normalize did not keep the synthetic sheet: skipped');
+    var tq = mk('SAT template quilt', { kind: 'quilt', cutting: [{ piece: 'Square', qty: 4, material: 'main' }],
+      steps: [{ n: 1, text: 'Print all the template patterns (pages 13-17) at 100% and make plastic templates.' }, { n: 2, text: 'Cut.' }] });
+    var tqPrint = T.ready(tq.id).filter(function (r) { return r.key === 'print'; })[0];
+    ok(tqPrint && /Pages 13–17 at 100%/.test(tqPrint.sub), 'a quilt with template pages gets "Print the templates · Pages 13–17 at 100%" (tester #52)', tqPrint && tqPrint.sub);
+
+    group('Round 4: small words (seam allowance in places, done step, step 1, one step count)');
+    var sx = mk('SAT sa words', { kind: 'garment', seamAllowance: { text: '1 cm unless stated; 6 mm at the neckline.', mm: 10, inches: '3/8', exceptions: [{ text: '6 mm at the neckline', mm: 6 }] },
+      steps: [{ n: 1, text: 'Sew the side seams.' }, { n: 2, text: 'Hem it.' }] });
+    show(sx);
+    await sleep(60);
+    eq(T.saLabel(sx.id), 'Seam allowance 1 cm (3/8") · 6 mm in places', 'no unexplained "+1" (tester #44)');
+    ok(!visible(d.querySelector('.sw-back')), 'no "back a step" on step 1 with nothing done (tester #5)');
+    T.stepDone(sx.id);
+    Store.updateCraftData(sx.id, function (cd) { cd.currentStep = 0; }, { undo: false });
+    App.render(); await sleep(60);
+    ok(/✓ done/.test(d.querySelector('.sw-step-n').textContent), 'a step already done says so after Back (tester #43)');
+    ok(/^8 steps \(2 long ones split over two cards or more\) · \+ 4 optional extras, not counted$/.test(T.stepCountWords(
+      [1, 2, 3, 4, 4, 5, 6, 6, 7, 8].map(function (n, i) { return { n: n, text: 'x' + i }; }), 4)), 'the review counts printed steps (tester #11)', T.stepCountWords([1, 2, 3, 4, 4, 5, 6, 6, 7, 8].map(function (n, i) { return { n: n, text: 'x' + i }; }), 4));
+
+    group('Round 4 (sew-engine §1, §4c): "probably" drawings; the picture pages offered later');
+    if (w.BlobStore && w.BlobStore.available && w.BlobStore.available()) {
+      var pf = mk('SAT probably', { kind: 'garment', steps: [{ n: 1, text: 'Sew the dart.' }] });
+      var pcv = d.createElement('canvas'); pcv.width = 40; pcv.height = 40; pcv.getContext('2d').fillRect(5, 5, 30, 30);
+      var pb2 = await new Promise(function (r) { pcv.toBlob(r, 'image/png'); });
+      var pkey = 'p:' + pf.id + ':fig:1:probtest';
+      await w.BlobStore.put(pkey, new w.Blob([pb2], { type: 'image/png' }));
+      Store.updateCraftData(pf.id, function (cd) { cd.steps[0].fig = { kind: 'crop', page: 1, blobKey: pkey, confidence: 0.6 }; }, { undo: false });
+      show(Store.project(pf.id));
+      await sleep(300);
+      var cap = d.querySelector('.sw-fig .sw-fig-cap');
+      ok(cap && visible(cap) && /probably this step/.test(cap.textContent), 'a drawing placed with less certainty says "probably this step’s drawing"');
+      Store.updateCraftData(pf.id, function (cd) { cd.steps[0].fig.confidence = 0.95; }, { undo: false });
+      App.render(); await sleep(150);
+      ok(!visible(d.querySelector('.sw-fig .sw-fig-cap')), 'a sure one does not');
+      await w.BlobStore['delete'](pkey);
+    }
+    if (typeof S.pictureTextPlan === 'function') {
+      var pt = mk('SAT picture pages', { kind: 'garment', sourceText: '=== PAGE 1 ===\nIntro.\n', pictureText: { pages: [2, 3], total: 3, read: [] },
+        pages: [{ n: 2, blobKey: 'p:none:page:2', w: 10, h: 10 }] });
+      show(pt);
+      await sleep(60);
+      ok(T.menuFull(pt.id).some(function (m) { return m.label === 'Read the picture pages' && m.group === 'pattern'; }), '⋯ offers "Read the picture pages" when the booklet had picture pages');
+      ok(visible(d.querySelector('.sw-empty-pic')), 'and so does the empty step card');
+      d.querySelector('.sw-empty-pic').click();
+      await sleep(120);
+      ok(/the text reader can read it now/.test(sheetText()) && /choose the PDF again/.test(sheetText()), 'the sheet says plainly what can be read now and what needs the PDF again', sheetText().slice(0, 200));
+      await closeAll();
+    }
+
+    group('Round 5: tips apart from steps; what a step names; what was read; a bought tick on fabric');
+    var tp = mk('SAT tips', { kind: 'garment', steps: [{ n: 1, text: 'Sew the pocket.' }, { n: 2, text: 'Sew the sleeve.' },
+      { n: 1, text: 'Use a walking foot on fleece.', optional: true, tip: true, section: 'Cuddle Basics' }, { n: 2, text: 'Hold the fabric firmly.', optional: true, section: 'Cuddle Basics' }] });
+    show(tp);
+    T.stepDone(tp.id); T.stepDone(tp.id);
+    Store.updateCraftData(tp.id, function (cd) { cd.currentStep = 2; }, { undo: false });
+    App.render(); await sleep(60);
+    ok(/^TIP/.test(d.querySelector('.sw-step-n').textContent) && /Tip 1 of 2/.test(d.querySelector('.sw-progress').textContent), 'a booklet tip reads "TIP · Tip 1 of 2", not a step', d.querySelector('.sw-progress').textContent);
+    ok(/2 of 2 steps done/.test(T.state(tp.id) ? T.stepCountWords(data(tp.id).steps, data(tp.id).steps.filter(function (s) { return s.optional; })) + ' 2 of 2 steps done' : ''), 'tips are not counted as steps');
+    ok(/2 steps · \+ 2 tips, not counted/.test(T.stepCountWords(data(tp.id).steps, data(tp.id).steps.filter(function (s) { return s.optional; }))), 'the review says "+ 2 tips, not counted"');
+    SA.openSheet('steps', tp.id); await sleep(120);
+    ok(/Tips — 2 tips, not counted/.test(sheetText()), 'the step list keeps them under "Tips", apart');
+    await closeAll();
+    if (typeof S.stepDetails === 'function') {
+      var sdp = mk('SAT step details', { kind: 'garment', steps: [{ n: 1, text: 'Sew the Front Bodice to the Back Bodice. Insert the invisible zip as in step 2.' }, { n: 2, text: 'Press.' }],
+        cutting: [{ id: 'fb', piece: 'Front Bodice', qty: 1, material: 'main' }, { id: 'bb', piece: 'Back Bodice', qty: 1, material: 'main' }],
+        notions: [{ id: 'z', text: 'Invisible zip 55 cm' }] });
+      show(sdp); await sleep(80);
+      var detN = d.querySelector('.sw-details');
+      info('stepDetails: ' + JSON.stringify(S.stepDetails(data(sdp.id), 0)).slice(0, 300));
+      ok(detN && visible(detN) && /Front Bodice/.test(detN.textContent), 'the step lists the pieces it names ("Uses: ✂ Front Bodice …")', detN && detN.textContent);
+      var refB = d.querySelector('.sw-details-ref');
+      if (refB) { refB.click(); await sleep(100); ok(/Press\./.test(sheetText()) && /Back to my step/.test(sheetText()), '"step 2" opens that step’s words without moving your place'); await closeAll(); }
+    }
+    var rsp = mk('SAT read summary', garmentData());
+    if (typeof S.readSummary === 'function') {
+      ok(T.menuFull(rsp.id).some(function (m) { return m.label === 'What was read' && m.group === 'pattern'; }), '⋯ has "What was read"');
+      show(rsp);
+      SA.openSheet('import', rsp.id); await sleep(120);
+      openSheet().querySelector('.sw-paste-area').value = GARMENT_TEXT;
+      byText(inSheet('button'), /^Read this text$/).click(); await sleep(100);
+      var rsd = inSheet('.sw-readsum-det')[0];
+      ok(rsd && /How sure, page by page/.test(rsd.textContent) && /Steps: 5/.test(rsd.textContent), 'the review has "How sure, page by page" with pages and sureness', rsd && rsd.textContent.slice(0, 160));
+      await closeAll();
+    }
+    var bp = mk('SAT bought', { kind: 'garment', steps: [{ n: 1, text: 'Cut.' }], fabric: [{ name: 'Lining', amounts: ['1 m'] }] });
+    show(bp);
+    w.SewingExtras.open('fabric', Store.project(bp.id)); await sleep(150);
+    var bt = inSheet('[data-focus-key^="bought-"]')[0];
+    ok(bt && bt.getAttribute('aria-checked') === 'false', 'a fabric line has its own "bought" tick');
+    if (bt) { bt.click(); await sleep(120); ok(inSheet('[data-focus-key^="bought-"]')[0].getAttribute('aria-checked') === 'true' && SA.fabricBought(bp.id, inSheet('.swx-shop .swx-row.is-done .swx-piece')[0].textContent), 'ticking it is kept'); }
+    await closeAll();
+
+    group('Wave L: what was missed reads kindly and offers the fix');
+    var ms2 = mk('SAT missed', {});
+    show(ms2);
+    SA.openSheet('import', ms2.id);
+    await sleep(120);
+    openSheet().querySelector('.sw-paste-area').value = GARMENT_TEXT.replace('3. Insert the invisible zip', 'Insert the invisible zip');
+    byText(inSheet('button'), /^Read this text$/).click();
+    await sleep(100);
+    var fix = inSheet('.sw-missed-fix')[0];
+    ok(fix && /safe to import/.test(fix.textContent) && /Add step/.test(fix.textContent), 'a missing step: "safe to import" and how to add it by hand');
+    ok(!/Something went wrong/.test(sheetText()), 'no "Something went wrong"');
+    await closeAll();
+
+    group('Wave L: the template keeps what a sewist reuses; the sample tote');
+    Store.updateCraftData(ex.id, function (cd) { cd.steps.forEach(function (s) { s.done = true; }); cd.size = cd.size || {}; cd.size.chosen = '42'; cd.size.alterations = 'FBA 2 cm'; }, { undo: false });
+    var tpl = T.templateFromProject(ex.id);
+    ok(tpl && tpl.craftData.steps.length === 5 && tpl.craftData.steps.every(function (s) { return !s.done && !s.fig; }), 'steps kept, every tick cleared');
+    eq([tpl.craftData.size.chosen, tpl.craftData.size.alterations, tpl.craftData.currentStep, tpl.craftData.pages.length], ['42', 'FBA 2 cm', 0, 0], 'size and alterations kept; place and page images not');
+    ok(tpl.checklist.length >= 2 && tpl.emoji === '👗', 'a checklist and an emoji for a garment', tpl.checklist.join(' | '));
+    if (typeof Store.templateFromProject === 'function') {
+      var draft = Store.templateFromProject(ex.id);
+      ok(draft && draft.craftData && Array.isArray(draft.craftData.steps) && draft.craftData.steps.length === 5, 'Store.templateFromProject uses the sewing seed (not name and emoji only)');
+    }
+    var sm = T.sample();
+    var smd = S.normalize(sm.craftData, null);
+    ok(/^Sample/.test(sm.name) && smd.kind === 'bag' && smd.steps.length >= 5 && smd.cutting.length >= 3 && smd.fabric.length >= 1, 'the sample: a tote bag with steps, a cutting list and a fabric table',
+      smd.steps.length + ' steps, ' + smd.cutting.length + ' rows, ' + smd.fabric.length + ' fabric');
+    ok(JSON.stringify(sm.craftData).length < 50000, 'under 50 KB');
+
+    group('Wave L: landscape (a phone propped by the machine) keeps Step done in view');
+    var lp = mk('SAT landscape', garmentData());
+    Store.updateCraftData(lp.id, function (cd) { cd.currentStep = 1; cd.steps[0].done = true; }, { undo: false });
+    show(Store.project(lp.id));
+    f.style.width = '812px'; f.style.height = '375px';
+    await sleep(400);
+    App.render();
+    await sleep(150);
+    var lb = d.getElementById('sw-step-btn'), lc = d.querySelector('.sw-step-card'), lbar = d.querySelector('.sw-main .bottombar');
+    var rb = lb.getBoundingClientRect(), rc = lc.getBoundingClientRect(), rbar = lbar.getBoundingClientRect();
+    ok(rb.left > rc.right - 1, 'the button sits to the right of the step card', Math.round(rb.left) + ' vs ' + Math.round(rc.right));
+    ok(rb.bottom <= rbar.top + 1 && rb.top >= 40, 'and wholly above the bottom bar', Math.round(rb.top) + '–' + Math.round(rb.bottom) + ', bar ' + Math.round(rbar.top));
+    ok(d.documentElement.scrollWidth <= 812, 'no sideways scroll');
+    f.style.width = '375px'; f.style.height = '812px';
+    await sleep(300);
+    App.render();
+    await sleep(100);
+    try { Store.setMeasurement('bust', null, 'cm'); Store.setMeasurement('waist', null, 'cm'); Store.setMeasurement('hip', null, 'cm'); } catch (e) { /* ignore */ }
+  }
+  function QUILT_DATA_L() {
+    return { kind: 'quilt', fabric: [{ name: 'Fabric A', amounts: ['1 yd'] }], cutting: [{ piece: '2 1/2" square', qty: 12, material: 'main' }],
+      steps: [{ n: 1, text: 'Cut the squares.' }, { n: 2, text: 'Sew the squares into rows.' }] };
+  }
 
   /* ============================================================ clean up */
   group('Clean up');

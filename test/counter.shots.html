@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counter screenshots (wave L, counter-ux)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; }
+  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<!--
+  For looking, not testing (wave L, counter-ux): index.html full-window on a private store key,
+  with a crochet or knitting project imported from a real fixture in ../tmp-pdf (read at run
+  time, never copied) or a synthetic one, opened on the counter at a row. Sets
+  window.__shotReady = true when painted and window.__shotInfo to what the counter shows
+  (texts and the boxes of its main parts), so a headless screenshot tool can wait for it.
+
+  ?file=<tmp-pdf name>&craft=crochet|knitting&size=<index>&group=<substring>&part=<regex>&row=N
+   &stitch=N&theme=<id>&open=work|menu|part|history|parts|viewer|jump&hand=left
+  ?demo=big   a synthetic crochet part of 300 rounds (no fixture needed)
+  The key is removed after 120 s and on unload.
+-->
+<iframe id="f" src="../index.html"></iframe>
+<script>
+'use strict';
+var KEY = 'stitchkeeper-wavel-countershots';
+var qs = {};
+location.search.replace(/^\?/, '').split('&').forEach(function (kv) { var p = kv.split('='); if (p[0]) qs[p[0]] = decodeURIComponent(p[1] || ''); });
+var f = document.getElementById('f');
+function clean() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
+window.addEventListener('unload', clean);
+setTimeout(clean, 120000);
+
+function cacheGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+function cacheSet(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { /* quota */ } }
+
+function extract(w, name) {
+  if (/\.txt$/i.test(name)) return fetch('../tmp-pdf/' + name, { cache: 'no-store' }).then(function (r) { return r.text(); });
+  var key = 'pfx.v1:' + name;
+  var hit = cacheGet(key);
+  if (hit) { try { var o = JSON.parse(hit); if (o && o.text) return Promise.resolve(o.text); } catch (e) { /* re-read */ } }
+  return fetch('../tmp-pdf/' + name, { cache: 'no-store' }).then(function (r) { return r.blob(); })
+    .then(function (b) { return w.PdfText.extract(b); })
+    .then(function (r) { cacheSet(key, JSON.stringify({ text: r.text })); return r.text; });
+}
+
+function box(n) {
+  if (!n || n.hidden) return null;
+  var r = n.getBoundingClientRect();
+  if (!r.width && !r.height) return null;
+  return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+    clipped: n.scrollWidth > n.clientWidth + 1 || n.scrollHeight > n.clientHeight + 1 };
+}
+
+function info(w) {
+  var d = w.document, o = { boxes: {}, text: {} };
+  ['row-label', 'row-number', 'row-plus', 'row-minus', 'pattern-line', 'pattern-line-text', 'stitch-btn', 'stitch-readout',
+    'repeat-readout', 'part-tabs', 'btn-undo', 'p-menu', 'p-name'].forEach(function (id) {
+    var n = d.getElementById(id);
+    o.boxes[id] = box(n);
+    if (n && !n.hidden) o.text[id] = (n.innerText || '').replace(/\s+/g, ' ').trim();
+  });
+  o.chips = Array.prototype.map.call(d.querySelectorAll('#screen-project .chip, #screen-project .knit-extra > *'), function (c) {
+    return (c.innerText || '').replace(/\s+/g, ' ').trim();
+  }).filter(Boolean);
+  var sheet = d.querySelector('dialog[open], .sheet.open');
+  if (sheet) o.sheet = (sheet.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 1500);
+  var hud = d.querySelector('.work-hud');
+  if (hud) o.hud = (hud.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 800);
+  o.viewport = { w: w.innerWidth, h: w.innerHeight };
+  o.docOverflowX = d.documentElement.scrollWidth > w.innerWidth;
+  return o;
+}
+
+f.onload = function () {
+  var w = f.contentWindow;
+  (function wait() {
+    if (!(w.App && w.Store && w.document.getElementById('row-label'))) return setTimeout(wait, 100);
+    var S = w.Store, App = w.App;
+    S.__setKeyForTests(KEY);
+    S.load();
+    if (qs.theme) App.applyTheme(qs.theme, false);
+    if (qs.hand && S.setSetting) { try { S.setSetting('handedness', qs.hand); } catch (e) { /* older */ } }
+    var craft = qs.craft || 'crochet';
+    var ready;
+    if (qs.demo === 'big') {
+      var lines = ['Rnd 1: 6 sc in magic ring. (6)'];
+      for (var i = 2; i <= 300; i++) lines.push('Rnd ' + i + ': sc in each st around. (' + (6 + i) + ')');
+      var p0 = S.createProject({ name: 'Big blanket', craft: 'crochet' });
+      S.updatePart(p0.id, p0.parts[0].id, { name: 'Body', patternText: lines.join('\n') });
+      S.setActiveProject(p0.id);
+      ready = Promise.resolve(S.project(p0.id));
+    } else if (qs.file) {
+      ready = extract(w, qs.file).then(function (text) {
+        var secs = S.splitSections(text, craft);
+        if (qs.group) {
+          var g = qs.group.toLowerCase();
+          secs = secs.filter(function (s) { return s.group && String(s.group).toLowerCase().indexOf(g) >= 0; });
+        }
+        var p = S.createProject({ name: qs.name || qs.file.replace(/\.(pdf|txt)$/, ''), craft: craft });
+        S.importPatternSections(p.id, secs, { mode: 'parts', text: text, size: qs.size ? +qs.size : null });
+        S.setActiveProject(p.id);
+        return S.project(p.id);
+      });
+    } else {
+      var p1 = S.createProject({ name: 'Shots', craft: craft });
+      S.setActiveProject(p1.id);
+      ready = Promise.resolve(S.project(p1.id));
+    }
+    ready.then(function (p) {
+      var parts = p.parts;
+      var prt = parts[0];
+      if (qs.part) { var re = new RegExp(qs.part, 'i'); prt = parts.filter(function (q) { return re.test(q.name); })[0] || prt; }
+      S.setActivePart(p.id, prt.id);
+      if (qs.row) S.jumpToRow(p.id, prt.id, +qs.row);
+      if (qs.stitch) for (var k = 0; k < +qs.stitch; k++) S.tapStitch(p.id, prt.id);
+      App.render();
+      var d = w.document;
+      if (qs.open === 'work' && App.workMode) App.workMode.open();
+      else if (qs.open === 'menu') d.getElementById('p-menu').click();
+      else if (qs.open === 'part') d.querySelector('#part-tabs .tab.active').click();
+      else if (qs.open === 'history' && App.__counterQa) App.__counterQa.openHistory();
+      else if (qs.open === 'parts' && App.__counterQa) App.__counterQa.openParts();
+      else if (qs.open === 'jump' && App.__counterQa) App.__counterQa.openJump();
+      else if (qs.open === 'viewer' && App.__viewerQa) {
+        if (qs.whole && App.__viewerQa.setWhole) App.__viewerQa.setWhole(S.project(p.id), true);
+        App.__viewerQa.open();
+      }
+      else if (qs.open === 'undo') { d.getElementById('row-plus').click(); d.getElementById('btn-undo').click(); }
+      else if (qs.open === 'plus') { d.getElementById('row-plus').click(); }
+      else if (qs.open === 'more') { var mb = d.getElementById('pline-more-btn'); if (mb) mb.click(); }
+      else if (qs.open === 'toast') { d.getElementById('row-plus').click(); }
+      else if (qs.open === 'atlength' || qs.open === 'atlength-next') {
+        var go = d.querySelector('#screen-project .knit-stretch-go');
+        if (go) go.click();
+        if (qs.open === 'atlength-next') { App.closeAllSheets(); d.getElementById('row-plus').click(); }
+      }
+      else if (qs.open === 'pattern') { d.getElementById('pattern-line').click(); }
+      else if (qs.open === 'check') { var cw = d.querySelector('#stitch-readout .count-why'); if (cw) cw.click(); }
+      // ?dump=N: what the counter shows on rows 1..N of the part (tag | line | readout | label)
+      if (qs.dump) {
+        var rowsOut = [];
+        for (var dr = 1; dr <= +qs.dump; dr++) {
+          S.jumpToRow(p.id, prt.id, dr);
+          App.render();
+          // &endAt=a,b: "I'm at the length" on those rows (a stretch ends where the maker says)
+          if (qs.endAt && qs.endAt.split(',').indexOf(String(dr)) >= 0) {
+            var eg = d.querySelector('#screen-project .knit-stretch-go');
+            if (eg) { eg.click(); App.closeAllSheets(); App.render(); }
+          }
+          var tx = function (id) { var nn = d.getElementById(id); return nn && !nn.hidden ? (nn.textContent || '').replace(/\s+/g, ' ').trim() : ''; };
+          rowsOut.push(dr + ' | ' + tx('pattern-line-tag') + ' | ' + tx('pattern-line-text').slice(0, 90) + ' | ' + tx('stitch-readout') +
+            ' | ' + tx('row-label') + (d.querySelector('#crochet-extra:not([hidden]) .knit-stretch') ? ' | STRETCH' : ''));
+        }
+        window.__dumpRows = rowsOut;
+      }
+      var perf = null;
+      if (qs.no3d) { S.setSetting('liveDiagram', false); App.render(); }
+      if (qs.measure && App.__knitTapQa) {
+        // tap-to-paint: each tap's synchronous work, then one forced layout (what a frame would pay)
+        var tStitch = [], tRow = [];
+        for (var m = 0; m < 60; m++) {
+          var t0 = w.performance.now();
+          App.__knitTapQa.tap({});
+          void d.body.offsetHeight;
+          tStitch.push(w.performance.now() - t0);
+        }
+        for (var r = 0; r < 20; r++) {
+          var t1 = w.performance.now();
+          d.getElementById('row-plus').click();
+          void d.body.offsetHeight;
+          tRow.push(w.performance.now() - t1);
+        }
+        var med = function (a) { a = a.slice().sort(function (x, y) { return x - y; }); return Math.round(a[a.length >> 1] * 100) / 100; };
+        var p95 = function (a) { a = a.slice().sort(function (x, y) { return x - y; }); return Math.round(a[Math.floor(a.length * 0.95)] * 100) / 100; };
+        perf = { stitchMedian: med(tStitch), stitchP95: p95(tStitch), rowMedian: med(tRow), rowP95: p95(tRow) };
+        // the model build alone (store side), for the row figure's split
+        var tModel = [];
+        for (var q = 0; q < 10; q++) {
+          var cp = S.activePart(S.project(p.id));
+          S.tapRow(p.id, cp.id);
+          var t2 = w.performance.now();
+          S.diagramModel(S.activePart(S.project(p.id)), S.project(p.id));
+          tModel.push(w.performance.now() - t2);
+        }
+        perf.modelMedian = med(tModel);
+        if (App.__counterQa && App.__counterQa.diagramSoon) perf.soon = App.__counterQa.diagramSoon();
+      }
+      var contrast = null;
+      if (qs.contrast) {
+        // the counter's own colours against what is behind them, in every theme
+        var rgb = function (s) { var m = /rgba?\(([^)]+)\)/.exec(s || ''); if (!m) return null; var a = m[1].split(',').map(parseFloat); return a.length > 3 && a[3] === 0 ? null : a; };
+        var lum = function (c) { var f = function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+        var bgOf = function (n) {
+          for (var x = n; x && x.nodeType === 1; x = x.parentElement) { var c = rgb(w.getComputedStyle(x).backgroundColor); if (c) return c; }
+          return rgb(w.getComputedStyle(d.body).getPropertyValue('--bg')) || [0, 0, 0];
+        };
+        var cr = function (n) { if (!n) return null; var a = lum(rgb(w.getComputedStyle(n).color) || [0, 0, 0]), b = lum(bgOf(n)); return Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100; };
+        var probe = { bigNumber: '#row-number', rowLabel: '#row-label', barLabel: '#row-bar-label', tag: '#pattern-line-tag', line: '#pattern-line-text',
+          notes: '#pattern-line-notes', more: '#pline-more-btn', stitchNumber: '#stitch-number', stitchCaption: '.stitch-caption', readout: '#stitch-readout',
+          stitchBar: '#stitch-bar-label', tab: '#part-tabs .tab:not(.active)', tabActive: '#part-tabs .tab.active', plus: '#row-plus', undo: '#btn-undo' };
+        contrast = {};
+        (Array.isArray(w.Themes) ? w.Themes : (w.Themes && w.Themes.list ? w.Themes.list() : [])).forEach(function (t) {
+          App.applyTheme(t.id, false);
+          void d.body.offsetHeight;
+          var o = {};
+          Object.keys(probe).forEach(function (k) { o[k] = cr(d.querySelector(probe[k])); });
+          contrast[t.id] = o;
+        });
+        if (qs.theme) App.applyTheme(qs.theme, false);
+      }
+      // for real-input runs: open sheets, their titles, and who has focus
+      window.__probe = function () {
+        var ds = w.document.querySelectorAll('dialog[open]');
+        var t = Array.prototype.map.call(ds, function (x) { var h = x.querySelector('h2, .sheet-title'); return h ? h.textContent.trim() : '?'; }).join(',');
+        var a = w.document.activeElement;
+        return ds.length + ' open [' + t + '] focus=' + (a ? (a.id || a.className || a.tagName) : '-') + ' row=' + S.activePart(S.project(p.id)).row;
+      };
+      setTimeout(function () {
+        window.__shotInfo = info(w);
+        window.__shotInfo.perf = perf;
+        if (window.__dumpRows) window.__shotInfo.rows = window.__dumpRows;
+        window.__shotInfo.contrast = contrast;
+        window.__shotInfo.parts = S.project(p.id).parts.map(function (q) { return q.name + (q.knitPiece ? ' [' + q.knitPiece + '/' + (q.knitRole || '-') + ']' : ''); });
+        if (App.__viewerQa && App.__viewerQa.assembled && qs.whole) {
+          try { var A = App.__viewerQa.assembled(S.project(p.id)); window.__shotInfo.whole = A ? { kind: A.kind, reason: A.reason, caption: App.__viewerQa.caption(A) } : null; } catch (e) { window.__shotInfo.whole = String(e); }
+        }
+        window.__shotReady = true;
+      }, 900);
+    }, function (err) {
+      window.__shotInfo = { error: String(err && err.message || err) };
+      window.__shotReady = true;
+    });
+  })();
+};
+</script>
+</body>
+</html>

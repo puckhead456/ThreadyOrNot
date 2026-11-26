@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Thready or Not</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="A crochet row, round and stitch counter that works offline.">
+<meta name="description" content="A counter for crochet, knitting, cross-stitch and sewing that reads your pattern and works offline.">
 <meta name="theme-color" content="#1b1e42">
 <meta name="color-scheme" content="light dark">
 
@@ -303,6 +303,11 @@
     if (prompted) return;
     prompted = true;
     var msg = 'A new version is ready';
+    // wave L: a calm banner that waits until the maker is not mid-row (never a reload by itself)
+    if (window.App && typeof window.App.updateReady === 'function') {
+      window.App.updateReady(doReload);
+      return;
+    }
     if (window.App && typeof window.App.toast === 'function') {
       window.App.toast(msg, { actionText: 'Reload', onAction: doReload, ms: 12000 });
       return;

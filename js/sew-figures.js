@@ -585,6 +585,10 @@
       if (a > W * H * 0.8) return;                         // the page itself (a scan, a background)
       if (a < W * H * 0.004 && Math.min(bw(b), bh(b)) < 30) return;   // icons, bullets, logos
       if (Math.min(bw(b), bh(b)) < 12) return;            // rules and bars
+      // page-edge decoration: a strip or a heading bar that runs off the page edge (AGF's
+      // fabric border down the left side) would glue every figure to the page into one cluster
+      var atEdge = b.x0 <= 2 || b.y0 <= 2 || b.x1 >= W - 2 || b.y1 >= H - 2;
+      if (atEdge && Math.min(bw(b), bh(b)) < Math.min(W, H) * 0.08) return;
       // A frame round a column or a tint panel behind text holds lines of text: it is
       // layout, not a figure (and, clustered, it would swallow every drawing inside it).
       var held = 0;
@@ -609,18 +613,69 @@
   }
 
   function pageMargin(pg) { return pg.height * 0.06; }
+  var lastDebug = {};
+  /** 'sure' from 0.85 up, 'probably' from the threshold up (the screen shows the two apart). */
+  function certaintyOf(conf, mode) {
+    if (mode !== 'figure') return null;
+    return conf >= 0.85 ? 'sure' : 'probably';
+  }
+
+  /**
+   * Reading order of a page's lines and graphic regions: the page is cut into bands by
+   * full-width items (a heading, a wide picture), and inside a band the columns are read
+   * left to right, each top to bottom. Regions that stand in no text column are 'beside'.
+   * @returns {{ seq:[{t:'l'|'r', i, b, col, band}], colOf:function }}
+   */
+  function readingOrder(lines, regs, cols, W) {
+    function colsHit(b) {
+      var hit = [];
+      cols.forEach(function (C, ci) { if (overlap1(b.x0, b.x1, C.x0, C.x1) > Math.min(bw(b), C.x1 - C.x0) * 0.5) hit.push(ci); });
+      return hit;
+    }
+    var items = [];
+    lines.forEach(function (l, li) { items.push({ t: 'l', i: li, b: l.box }); });
+    regs.forEach(function (g, gi) { items.push({ t: 'r', i: gi, b: g.box }); });
+    items.forEach(function (it) {
+      var hit = colsHit(it.b);
+      if (hit.length === 1) it.col = hit[0];
+      else if (hit.length > 1 || (it.t === 'l' && bw(it.b) > W * 0.7)) it.col = -1;          // wide: a band of its own
+      else if (it.t === 'r') it.col = -2;                                                     // beside the text
+      else {
+        // a short line outside every column: the nearest column
+        var best = -1, bd = Infinity;
+        cols.forEach(function (C, ci) { var d = Math.max(0, Math.max(C.x0, it.b.x0) - Math.min(C.x1, it.b.x1)); if (d < bd) { bd = d; best = ci; } });
+        it.col = best;
+      }
+    });
+    var wides = items.filter(function (it) { return it.col === -1; }).sort(function (a, b) { return a.b.y0 - b.b.y0; });
+    items.forEach(function (it) {
+      if (it.col === -1) { it.band = wides.indexOf(it) * 2; it.key = [it.band, 0, it.b.y0]; return; }
+      var cy = (it.b.y0 + it.b.y1) / 2, n = 0;
+      wides.forEach(function (w) { if ((w.b.y0 + w.b.y1) / 2 < cy) n++; });
+      it.band = n * 2 + 1;
+      it.key = [it.band, it.col < 0 ? 999 : it.col, it.b.y0];
+    });
+    var seq = items.filter(function (it) { return it.col !== -2; }).sort(function (a, b) {
+      return a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2];
+    });
+    return { seq: seq, beside: items.filter(function (it) { return it.col === -2; }) };
+  }
 
   /**
    * SewFigures.link(steps, pages, opts) -> [FigureLink]
+   * opts = { minConfidence: 0.6, numbers: { [page]: [{ box, value }] } }
+   *   numbers: figure numbers read from inside the pictures (readFigureNumbers), used where
+   *   the page's own text does not say which picture is which.
    */
   function link(steps, pages, opts) {
     opts = opts || {};
     var minConf = num(opts.minConfidence, 0.6);
+    var readNums = opts.numbers || {};
     steps = isArr(steps) ? steps : [];
     pages = pages || {};
     var res = steps.map(function (s, i) {
       return { index: i, stepId: (s && s.id) || null, page: (s && typeof s.page === 'number') ? s.page : null,
-        mode: 'none', rect: null, text: null, confidence: 0, reason: 'no page known for this step', ref: null };
+        mode: 'none', rect: null, text: null, confidence: 0, certainty: null, reason: 'no page known for this step', ref: null };
     });
 
     // Steps by page; a step whose text runs over the page break is a candidate on the next page too.
@@ -630,6 +685,12 @@
       (byPage[s.page] = byPage[s.page] || []).push(i);
     });
     var pageNums = Object.keys(byPage).map(Number).sort(function (a, b) { return a - b; });
+    // Pages that only carry a step on from the page before (no step starts there) are read too.
+    pageNums.slice().forEach(function (pn) {
+      var nx = pn + 1;
+      if (!byPage[nx] && pages[nx] && pages[nx].lines && pageNums.indexOf(nx) < 0) { byPage[nx] = []; pageNums.push(nx); }
+    });
+    pageNums.sort(function (a, b) { return a - b; });
 
     // Captions on every page we have: key -> [{page, box}]
     var capIndex = {};
@@ -654,6 +715,17 @@
           }
         }
       });
+      // Numbers read from inside the pictures (the digit reader): the same as a printed number.
+      (readNums[pn] || []).forEach(function (rn) {
+        if (!rn || typeof rn.value !== 'number' || !rn.box) return;
+        var nb = toBox(rn.box), c2 = centre(nb);
+        for (var r2 = 0; r2 < regs.length; r2++) {
+          if (within(c2, regs[r2].box, 2)) {
+            (capIndex['figure ' + rn.value] = capIndex['figure ' + rn.value] || []).push({ page: +pn, box: nb, how: 'read', reg: r2, figBox: rn.figBox ? toBox(rn.figBox) : null });
+            break;
+          }
+        }
+      });
       // PdfText's own captions (when its layout API is in use) are the best evidence.
       (pg.captions || []).forEach(function (cp) {
         if (!cp || !cp.ref) return;
@@ -670,9 +742,19 @@
     function captionRegion(cap) {
       var pg = pages[cap.page];
       if (!pg) return null;
-      if (cap.target) return { box: cap.target, page: cap.page };
       var regs = pg.__regs || [];
-      if (cap.how === 'number' && regs[cap.reg]) return { box: regs[cap.reg].box, page: cap.page };
+      if (cap.target) {
+        // the caption's target is one piece of a picture drawn in several (an image with
+        // drawings over it): the crop is the whole picture it belongs to
+        var whole = cap.target;
+        regs.forEach(function (g) {
+          var x = inter(g.box, cap.target);
+          if (x && area(x) > 0.5 * area(cap.target) && area(g.box) < pg.width * pg.height * 0.5) whole = union(whole, g.box);
+        });
+        return { box: whole, page: cap.page };
+      }
+      if (cap.how === 'read' && cap.figBox) return { box: cap.figBox, page: cap.page };
+      if ((cap.how === 'number' || cap.how === 'read') && regs[cap.reg]) return { box: regs[cap.reg].box, page: cap.page };
       var best = null, bd = Infinity;
       for (var r = 0; r < regs.length; r++) {
         var b = regs[r].box;
@@ -684,99 +766,54 @@
       return best && bd <= 36 ? { box: best, page: cap.page } : null;
     }
 
+    lastDebug = {};
+    var namedBy = {};        // figure key -> [step index] naming it
+    steps.forEach(function (s, i) { if (s) refsIn(s.text).forEach(function (rf) { (namedBy[rf.key] = namedBy[rf.key] || []).push(i); }); });
+    var ctxOf = {};          // page -> what the per-step pass needs
+    var flowOwned = {};      // step index -> [{page, box, conf, why, order}]
+    var carry = -1;          // owner of the last owned line of the page before (reading order)
+
     pageNums.forEach(function (pn) {
       var pg = pages[pn];
       var idx = byPage[pn];
       if (!pg || !pg.lines || !(pg.width > 0)) {
         idx.forEach(function (i) { res[i].mode = 'none'; res[i].reason = 'the page was not read'; });
+        carry = -1;
         return;
       }
       var W = pg.width, H = pg.height;
       // Candidates on this page: its own steps, plus the step carried over from the page before.
       var cands = idx.slice();
       var prevIdx = -1;
-      for (var q = idx[0] - 1; q >= 0; q--) { if (steps[q] && typeof steps[q].page === 'number') { prevIdx = q; break; } }
-      if (prevIdx >= 0 && steps[prevIdx].page === pn - 1) cands.unshift(prevIdx);
+      var firstHere = idx.length ? idx[0] : steps.length;
+      for (var q = firstHere - 1; q >= 0; q--) { if (steps[q] && typeof steps[q].page === 'number' && steps[q].page < pn) { prevIdx = q; break; } }
+      if (prevIdx >= 0 && steps[prevIdx].page >= pn - 2 && cands.indexOf(prevIdx) < 0) cands.unshift(prevIdx);
       var lines = pg.lines.map(function (l) { return { text: l.text, box: toBox(l.box) }; }).filter(function (l) { return l.box; });
       var owner = assignLines(lines, cands.map(function (i) { return steps[i]; }));
       var cols = columnsOf(lines, W);
       var regs = pg.__regs || graphicRegions(pg);
+      var margin = pageMargin(pg);
 
-      // Each step's text box on this page, per column.
-      var textBox = {}, colRuns = [];
+      // Each step's text box on this page.
+      var textBox = {};
       lines.forEach(function (l, li) {
         if (owner[li] < 0) return;
         var si = cands[owner[li]];
         textBox[si] = union(textBox[si], l.box);
       });
-      // Territories: in each column, a run of one step's lines down to the next other step's line.
-      cols.forEach(function (C) {
-        var inCol = [];
-        lines.forEach(function (l, li) {
-          if (overlap1(l.box.x0, l.box.x1, C.x0, C.x1) > bw(l.box) * 0.5) inCol.push(li);
-        });
-        inCol.sort(function (a, b) { return lines[a].box.y0 - lines[b].box.y0; });
-        var run = null;
-        inCol.forEach(function (li) {
-          if (owner[li] < 0) return;
-          var si = cands[owner[li]];
-          if (run && run.step === si) { run.last = lines[li].box.y1; return; }
-          if (run) { run.y1 = lines[li].box.y0; colRuns.push(run); }
-          run = { step: si, col: C, y0: lines[li].box.y0, last: lines[li].box.y1, y1: null };
-        });
-        if (run) { run.y1 = H - pageMargin(pg); colRuns.push(run); }
-      });
 
-      // Who owns each region?
-      var owned = {};
-      regs.forEach(function (g) {
-        var b = g.box;
-        // a tint panel or image behind text: it holds several lines of one step's text
-        var inside = 0;
-        lines.forEach(function (l, li) { if (owner[li] >= 0 && within(centre(l.box), b)) inside++; });
-        if (inside >= 3) return;
-        if (b.y1 < pageMargin(pg) || b.y0 > H - pageMargin(pg)) return;     // running heads, footers
-        var score = {};
-        colRuns.forEach(function (r) {
-          var xo = overlap1(b.x0, b.x1, r.col.x0, r.col.x1) / bw(b);
-          var yo = overlap1(b.y0, b.y1, r.y0, r.y1) / bh(b);
-          var s = xo * yo;
-          // Below the run's own text (the usual place) counts fully; above its first line it cannot be.
-          if (s > (score[r.step] || 0)) score[r.step] = s;
-        });
-        // Beside: no text column at this height overlaps the drawing.
-        var besideText = false;
-        lines.forEach(function (l) {
-          if (overlap1(b.x0, b.x1, l.box.x0, l.box.x1) > 2 && overlap1(b.y0, b.y1, l.box.y0, l.box.y1) > 1 && !within(centre(l.box), b)) besideText = true;
-        });
-        // a drawing that sits inside a text column is that column's, never "beside" another
-        cols.forEach(function (C) { if (overlap1(b.x0, b.x1, C.x0, C.x1) > bw(b) * 0.5) besideText = true; });
-        if (!besideText) {
-          // level with a step's own lines in a column next to it (not its text on the whole
-          // page: a step that runs over two columns spans the page height)
-          colRuns.forEach(function (r) {
-            var yo = overlap1(b.y0, b.y1, r.y0, r.last) / bh(b);
-            var near = Math.max(0, Math.max(b.x0, r.col.x0) - Math.min(b.x1, r.col.x1)) < W * 0.25;
-            var s2 = near ? yo * 0.9 : 0;
-            if (s2 > (score[r.step] || 0)) score[r.step] = s2;
-          });
-        }
-        var keys = Object.keys(score).sort(function (a, c) { return score[c] - score[a]; });
-        if (!keys.length) return;
-        var best = score[keys[0]], second = keys.length > 1 ? score[keys[1]] : 0;
-        if (best < 0.5 || best - second < 0.3) return;      // two steps could own it: neither does
-        var conf = Math.min(0.95, 0.55 + (best - second) * 0.4);
-        var si = +keys[0];
-        (owned[si] = owned[si] || []).push({ box: b, conf: conf, beside: !besideText, kind: g.kind });
+      // short text printed inside a picture is a label of the drawing ("Stop stitching here"),
+      // even when its words also occur in a step
+      var labelLine = lines.map(function (l) {
+        return str(l.text).length < 40 && regs.some(function (g) { return within(centre(l.box), g.box); });
       });
-
       function holdsOtherText(b, si) {
         for (var li = 0; li < lines.length; li++) {
+          if (labelLine[li]) continue;
           if (owner[li] >= 0 && cands[owner[li]] !== si && within(centre(lines[li].box), b)) return true;
         }
         return false;
       }
-      /** Prose (25+ characters, anyone's) whose centre lies in b. */
       function proseIn(b) {
         var n = 0;
         for (var li = 0; li < lines.length; li++) {
@@ -784,30 +821,10 @@
         }
         return n;
       }
-      /**
-       * Drawings joined top to bottom while joining them takes in no line of prose:
-       * a step with drawings between its paragraphs gives several figures, never one column
-       * chunk of text and drawings (sundress p6, step 1).
-       */
-      function groupParts(boxes) {
-        var bs = boxes.slice().sort(function (a, b) { return a.y0 - b.y0 || a.x0 - b.x0; });
-        var groups = [];
-        bs.forEach(function (b) {
-          var g = groups.length ? groups[groups.length - 1] : null;
-          var joined = g ? union(g, b) : null;
-          if (g && proseIn(joined) <= proseIn(g) + proseIn(b)) groups[groups.length - 1] = joined;   // joining adds no prose
-          else groups.push(b);
-        });
-        return groups;
-      }
 
-      // Numbered figures with their numbers printed inside the pictures (Samford's "(Figure 9)"
-      // is part of the drawing): when the steps on this page name exactly as many figures as the
-      // page has pictures, the k-th picture in reading order is the k-th figure named.
-      // Every figure the page's steps name counts (a count that leaves one out shifts them all,
-      // and a shifted figure is a wrong one); a caption on the page turns this rule off.
-      // A '(Figure 1)' line that is part of a step's own text is a reference, not a caption.
-      // (owned, and set right under or over another line of the same step: in the paragraph)
+      // Numbered figures with their numbers printed inside the pictures (see wave K notes):
+      // when the steps on this page name exactly as many figures as the page has pictures,
+      // the k-th picture in reading order is the k-th figure named.
       var ownedSig = {};
       lines.forEach(function (l, li) {
         if (owner[li] < 0) return;
@@ -819,30 +836,180 @@
         if (inFlow) ownedSig[Math.round(l.box.x0) + ',' + Math.round(l.box.y0)] = 1;
       });
       var ownedCap = function (c) { return !!(c.box && ownedSig[Math.round(c.box.x0) + ',' + Math.round(c.box.y0)]); };
-      var refOrder = [], refSeen = {}, captioned = false;
-      idx.forEach(function (si) {
-        refsIn(steps[si].text).forEach(function (rf) {
-          if (!/^figure \d/.test(rf.key) || refSeen[rf.key]) return;
-          refSeen[rf.key] = 1;
-          refOrder.push(rf.key);
-          if ((capIndex[rf.key] || []).some(function (c) { return (c.page === pn || c.page === pn + 1) && (c.how === 'pdftext' || (c.how === 'caption' && !(c.page === pn && ownedCap(c)))); })) captioned = true;
+      var refOrder = [], captioned = false;
+      function isCaptioned(key) {
+        return (capIndex[key] || []).some(function (c) { return (c.page === pn || c.page === pn + 1) && (c.how === 'pdftext' || c.how === 'read' || (c.how === 'caption' && !(c.page === pn && ownedCap(c)))); });
+      }
+      function figRefs(texts) {
+        var out = [], seen = {};
+        texts.forEach(function (t) {
+          refsIn(t).forEach(function (rf) {
+            if (!/^figure \d/.test(rf.key) || seen[rf.key]) return;
+            seen[rf.key] = 1; out.push(rf.key);
+          });
         });
-      });
-      if (captioned) refOrder = [];
+        return out;
+      }
+      // Two readings of which figures this page's steps name: the references printed on the
+      // page's own lines (a step that runs over the page break names the next page's figures
+      // too, Samford p13), and the references in the text of the steps that start here (a
+      // reference split over two lines is whole there, Samford p12).
+      var lineRefs = figRefs(lines.filter(function (l, li) { return owner[li] >= 0; }).map(function (l) { return l.text; }));
+      var stepRefs = figRefs(idx.map(function (si) { return steps[si].text; }));
+      lineRefs.concat(stepRefs).forEach(function (k) { if (isCaptioned(k)) captioned = true; });
+      if (!captioned) refOrder = lineRefs.length ? lineRefs : stepRefs;
       var byRef = {};
-      var usable = regs.filter(function (g) { return !(g.box.y1 < pageMargin(pg) || g.box.y0 > H - pageMargin(pg)); });
-      if (refOrder.length >= 2 && usable.length === refOrder.length) {
-        var nums = refOrder.map(function (k) { return parseInt(k.replace(/\D+/g, ''), 10); });
-        var ascending = nums.every(function (v, k) { return k === 0 || v === nums[k - 1] + 1; });
-        if (ascending) {
-          var ordered = usable.slice().sort(function (a, b) {
+      var regsUsable = regs.filter(function (g) { return !(g.box.y1 < margin || g.box.y0 > H - margin); });
+      // pictures that overlap a little merge into one region: count the pictures themselves,
+      // when every region on the page is made of those pictures
+      var pics = (pg.images || []).map(function (im) { return { box: toBox(im.box) }; }).filter(function (g) {
+        var b = g.box;
+        return b && bw(b) >= 30 && bh(b) >= 30 && area(b) < W * H * 0.5 && !(b.y1 < margin || b.y0 > H - margin);
+      });
+      var picsOk = regsUsable.length > 0 && regsUsable.every(function (u) {
+        return pics.some(function (p) { var x = inter(u.box, p.box); return x && area(x) > 0.8 * area(p.box); });
+      });
+      function ascendingRun(list) {
+        var nums = list.map(function (k) { return parseInt(k.replace(/\D+/g, ''), 10); });
+        return nums.every(function (v, k) { return k === 0 || v === nums[k - 1] + 1; });
+      }
+      if (!captioned) {
+        var tries = [[lineRefs, regsUsable], [stepRefs, regsUsable], [lineRefs, picsOk ? pics : []], [stepRefs, picsOk ? pics : []]];
+        for (var tr = 0; tr < tries.length; tr++) {
+          var rl = tries[tr][0], us = tries[tr][1];
+          if (rl.length < 2 || us.length !== rl.length || !ascendingRun(rl)) continue;
+          var ordered = us.slice().sort(function (a, b) {
             var ov = overlap1(a.box.y0, a.box.y1, b.box.y0, b.box.y1);
             if (ov > Math.min(bh(a.box), bh(b.box)) * 0.5) return a.box.x0 - b.box.x0;
             return a.box.y0 - b.box.y0;
           });
-          refOrder.forEach(function (k, n) { byRef[k] = ordered[n].box; });
+          rl.forEach(function (k, n) { byRef[k] = ordered[n].box; });
+          refOrder = rl;
+          break;
         }
       }
+      lastDebug[pn] = { lineRefs: lineRefs, stepRefs: stepRefs, regions: regsUsable.length, pictures: pics.length, picsOk: picsOk, placed: Object.keys(byRef).length };
+      var numberedUnplaced = refOrder.length > 0 && !Object.keys(byRef).length;
+
+      // A picture that carries its own label ("Diagram B1", "Fig. 3", a number) belongs to a
+      // step that names that label; by position it is given to no other step.
+      var labelled = [];
+      Object.keys(capIndex).forEach(function (k) {
+        capIndex[k].forEach(function (cap) {
+          if (cap.page !== pn) return;
+          var cr = captionRegion(cap);
+          if (cr) labelled.push({ key: k, box: cr.box });
+        });
+      });
+      /**
+       * Lines of prose that run into a picture's box from one side (text set beside a drawing
+       * on a full-width line, Mabel p2) are cut off the crop: the crop keeps the drawing.
+       */
+      function trimText(b) {
+        var x0 = b.x0, x1 = b.x1, w = bw(b);
+        lines.forEach(function (l) {
+          var lb = l.box;
+          if (str(l.text).length < 12) return;
+          if (overlap1(lb.y0, lb.y1, b.y0, b.y1) < bh(lb) * 0.5) return;
+          if (overlap1(lb.x0, lb.x1, b.x0, b.x1) <= 2) return;
+          if (lb.x0 < b.x0 + w * 0.3 && lb.x1 < b.x1 - 4) x0 = Math.max(x0, lb.x1 + 2);
+          else if (lb.x1 > b.x1 - w * 0.3 && lb.x0 > b.x0 + 4) x1 = Math.min(x1, lb.x0 - 2);
+        });
+        if (x0 === b.x0 && x1 === b.x1) return b;
+        if (x1 - x0 < Math.max(30, w * 0.25)) return null;     // mostly text: not a figure
+        return box(x0, b.y0, x1, b.y1);
+      }
+      function namesLabelOf(b, si) {
+        var keys = labelled.filter(function (L) { var x = inter(L.box, b); return x && area(x) > 0.5 * Math.min(area(L.box), area(b)); })
+          .map(function (L) { return L.key; });
+        if (!keys.length) return true;
+        var mine = refsIn(steps[si].text).map(function (rf) { return rf.key; });
+        if (keys.some(function (k) { return mine.indexOf(k) >= 0; })) return true;
+        // named by another step: that step's, not this one's by position
+        return !keys.some(function (k) { return namedBy[k] && namedBy[k].some(function (o) { return o !== si; }); });
+      }
+
+      // Reading-order ownership of the page's pictures (the flow rule).
+      var ro = readingOrder(lines, regs, cols, W);
+      var seq = ro.seq;
+      var inRegion = lines.map(function (l) { return regs.some(function (g) { return within(centre(l.box), g.box); }); });
+      function ownerAt(k) {
+        var it = seq[k];
+        if (it.t !== 'l' || owner[it.i] < 0 || inRegion[it.i]) return -1;
+        return cands[owner[it.i]];
+      }
+      var lastHere = -1;
+      for (var k0 = 0; k0 < seq.length; k0++) { var o0 = ownerAt(k0); if (o0 >= 0) lastHere = o0; }
+      var carryIn = carry >= 0 && cands.indexOf(carry) >= 0 ? carry : -1;
+      carry = lastHere >= 0 ? lastHere : carryIn;
+
+      if (!numberedUnplaced) {
+        var order = 0;
+        seq.forEach(function (it, k) {
+          if (it.t !== 'r') return;
+          var b = it.b;
+          if (b.y1 < margin || b.y0 > H - margin) return;                       // running heads, footers
+          var inside = 0;
+          lines.forEach(function (l, li) { if (owner[li] >= 0 && within(centre(l.box), b)) inside++; });
+          if (inside >= 3 || proseIn(b) > 2) return;                            // a panel behind text
+          var P = -1, gP = 1e5, N = -1, gN = 1e5, pLine = null;
+          for (var a = k - 1; a >= 0; a--) {
+            var oa = ownerAt(a);
+            if (oa >= 0) { P = oa; pLine = seq[a]; break; }
+          }
+          if (P >= 0 && pLine.col === it.col && pLine.band === it.band) gP = b.y0 - pLine.b.y1;
+          else if (P < 0 && carryIn >= 0) P = carryIn;                          // the step that runs on from the page before
+          for (var c = k + 1; c < seq.length; c++) {
+            var oc = ownerAt(c);
+            if (oc >= 0) { N = oc; if (seq[c].col === it.col && seq[c].band === it.band) gN = seq[c].b.y0 - b.y1; break; }
+          }
+          // The text before it must be in its own column (a picture in a column of its own
+          // after another column's last step is a page decoration, a variation, a logo), unless
+          // the picture sits between two parts of one step (across a column or page break).
+          var sameP = gP < 1e5, sameN = gN < 1e5;
+          var si = -1, conf = 0, why = '';
+          if (P >= 0 && P === N) { si = P; conf = 0.95; why = 'drawing between the step\'s own lines'; }
+          else if (sameP && sameN) {
+            if (gN * 2.5 < gP && gN < 24) { si = N; conf = 0.7; why = 'drawing just above the step\'s text'; }
+            else { si = P; conf = gP <= gN ? 0.88 : 0.72; why = 'drawing after the step\'s text'; }
+          } else if (sameP) { si = P; conf = 0.88; why = 'drawing after the step\'s text'; }
+          // (nothing before it on the page: a key, a logo, a cover picture: given to no step)
+          if (si < 0) return;
+          b = trimText(b);
+          if (!b) return;
+          if (holdsOtherText(b, si)) return;
+          if (!namesLabelOf(b, si)) return;
+          (flowOwned[si] = flowOwned[si] || []).push({ page: pn, box: b, conf: conf, why: why, order: order++, col: it.col });
+        });
+        // Beside: a picture in no text column, level with one step's own lines next to it.
+        ro.beside.forEach(function (it) {
+          var b = it.b;
+          if (b.y1 < margin || b.y0 > H - margin) return;
+          var spans = {};
+          lines.forEach(function (l, li) {
+            if (owner[li] < 0 || inRegion[li]) return;
+            var near = Math.max(0, Math.max(b.x0, l.box.x0) - Math.min(b.x1, l.box.x1)) < W * 0.25;
+            if (!near) return;
+            var yo = overlap1(b.y0, b.y1, l.box.y0 - 6, l.box.y1 + 6);
+            if (yo <= 0) return;
+            var si2 = cands[owner[li]];
+            spans[si2] = (spans[si2] || 0) + yo;
+          });
+          var keys = Object.keys(spans).sort(function (x, y) { return spans[y] - spans[x]; });
+          if (!keys.length) return;
+          var best = spans[keys[0]], second = keys.length > 1 ? spans[keys[1]] : 0;
+          if (best < Math.min(bh(b) * 0.3, 36) || second > best * 0.4) return;  // two steps level with it: neither
+          var si3 = +keys[0];
+          if (holdsOtherText(b, si3) || !namesLabelOf(b, si3)) return;
+          b = trimText(b);
+          if (!b) return;
+          var cf = Math.min(0.92, 0.6 + (1 - second / best) * 0.3);
+          (flowOwned[si3] = flowOwned[si3] || []).push({ page: pn, box: b, conf: Math.round(cf * 100) / 100, why: 'drawing beside the step', order: 500 + b.y0, col: -2 });
+        });
+      }
+
+      ctxOf[pn] = { W: W, H: H, cols: cols, textBox: textBox, holdsOtherText: holdsOtherText, proseIn: proseIn,
+        byRef: byRef, refOrder: refOrder, numberedUnplaced: numberedUnplaced };
 
       idx.forEach(function (si) {
         var r = res[si];
@@ -852,8 +1019,8 @@
         var refs = refsIn(step.text);
         r.ref = refs.length ? refs[0].text.replace(/^\(|\)$/g, '') : null;
 
-        // 1. Captions the step names.
-        var capBoxes = [], capPage = null, capWhy = '';
+        // 1. Captions the step names (printed, or numbers read from the pictures).
+        var capBoxes = [], capPage = null, capWhy = '', capHow = '';
         refs.forEach(function (rf) {
           var caps = capIndex[rf.key] || [];
           for (var c = 0; c < caps.length; c++) {
@@ -864,96 +1031,111 @@
             if (!cr) continue;
             capPage = cap.page;
             capBoxes.push(union(cr.box, cap.how === 'caption' || cap.how === 'pdftext' ? cap.box : null));
-            if (!capWhy) capWhy = (cap.how === 'number' ? 'number ' : 'caption ') + '"' + rf.text.replace(/^\(|\)$/g, '') + '"';
+            if (!capWhy) { capWhy = (cap.how === 'number' ? 'number ' : (cap.how === 'read' ? 'number read in the picture ' : 'caption ')) + '"' + rf.text.replace(/^\(|\)$/g, '') + '"'; capHow = cap.how; }
             break;
           }
         });
+        lastDebug['s' + si] = { refs: refs.map(function (x) { return x.key; }), caps: capBoxes.length, capPage: capPage };
         if (capBoxes.length) {
           var cu = null;
           capBoxes.forEach(function (b) { cu = union(cu, b); });
           var capPg = pages[capPage];
-          if (cu && !(capPage === pn && holdsOtherText(cu, si)) && area(cu) < capPg.width * capPg.height * 0.75) {
+          var cg = capPage === pn ? groupParts(capBoxes, proseIn) : [cu];
+          var clean = cg.every(function (g) { return !(capPage === pn && holdsOtherText(g, si)); });
+          lastDebug['s' + si].clean = clean;
+          lastDebug['s' + si].groups = cg.map(function (g) { return [g.x0, g.y0, g.x1, g.y1].map(Math.round).join(','); });
+          lastDebug['s' + si].other = lines.filter(function (l, li) { return owner[li] >= 0 && cands[owner[li]] !== si && cg.some(function (g) { return within(centre(l.box), g); }); }).map(function (l) { return l.text.slice(0, 30); });
+          if (cu && clean && area(cg[0]) < capPg.width * capPg.height * 0.75) {
             r.mode = 'figure'; r.page = capPage;
-            var cg = capPage === pn ? groupParts(capBoxes) : [cu];
             r.rect = norm(pad(cg[0], 6, capPg.width, capPg.height), capPg.width, capPg.height);
             if (cg.length > 1) r.parts = cg.map(function (g) { return norm(pad(g, 6, capPg.width, capPg.height), capPg.width, capPg.height); });
-            r.confidence = capBoxes.length === refs.length ? 0.92 : 0.8;
+            r.confidence = capBoxes.length === refs.length ? (capHow === 'read' ? 0.88 : 0.92) : 0.8;
             r.reason = capWhy + (capPage !== pn ? ' (figure on the next page)' : '');
             return;
           }
         }
 
-        // 1b. Figures numbered in reading order (see byRef): the step's own figures, joined
-        // while the joined box holds no other step's text.
+        // 1b. Figures numbered in reading order (see byRef).
         var mineRef = refs.filter(function (rf) { return byRef[rf.key]; });
         if (mineRef.length) {
-          var ru = null, used = 0;
-          mineRef.forEach(function (rf) {
-            var next = union(ru, byRef[rf.key]);
-            if (!holdsOtherText(next, si)) { ru = next; used++; }
-          });
-          if (ru) {
+          var ok = mineRef.filter(function (rf) { return !holdsOtherText(byRef[rf.key], si); });
+          if (ok.length) {
             r.mode = 'figure';
-            var rg = groupParts(mineRef.map(function (rf) { return byRef[rf.key]; }));
+            var rg = groupParts(ok.map(function (rf) { return byRef[rf.key]; }), proseIn);
             r.rect = norm(pad(rg[0], 6, W, H), W, H);
             r.confidence = 0.75;
-            r.reason = 'figures ' + mineRef.map(function (rf) { return rf.key.replace('figure ', ''); }).join(', ') + ' by their order on the page' + (used < mineRef.length ? ' (' + used + ' of ' + mineRef.length + ')' : '');
-            r.parts = mineRef.map(function (rf) { return norm(pad(byRef[rf.key], 6, W, H), W, H); });
+            r.reason = 'figures ' + mineRef.map(function (rf) { return rf.key.replace('figure ', ''); }).join(', ') + ' by their order on the page' + (ok.length < mineRef.length ? ' (' + ok.length + ' of ' + mineRef.length + ')' : '');
+            r.parts = ok.map(function (rf) { return norm(pad(byRef[rf.key], 6, W, H), W, H); });
             return;
           }
         }
-
-        // 2. Drawings in the step's own space. Not on a page whose steps name numbered figures
-        // that could be neither found by caption nor counted in order: there the pictures are
-        // laid out by number, not beside their text (Samford p11), and a nearby picture is as
-        // likely the step before's.
-        var mine = owned[si] || [];
-        if (refOrder.length && !Object.keys(byRef).length) {
-          r.mode = 'page';
-          r.confidence = 0;
-          r.rect = tb ? norm(pad(tb, 12, W, H), W, H) : null;
-          r.reason = 'the page\'s figures are numbered, and which is which could not be read';
-          return;
-        }
-        if (mine.length) {
-          var u = null, conf = 1, beside = false;
-          mine.forEach(function (m) { u = union(u, m.box); conf = Math.min(conf, m.conf); if (m.beside) beside = true; });
-          if (holdsOtherText(u, si)) {
-            mine.sort(function (a, b) { return area(b.box) - area(a.box); });
-            u = mine[0].box; conf = mine[0].conf * 0.9; beside = mine[0].beside;
-            if (holdsOtherText(u, si)) u = null;
-          }
-          if (u && conf >= minConf) {
-            // the step's drawings as figures of their own when its paragraphs run between them
-            var inside = mine.filter(function (m) { return inter(m.box, u); }).map(function (m) { return m.box; });
-            var groups = groupParts(inside.length ? inside : [u]);
-            r.mode = 'figure';
-            r.rect = norm(pad(groups[0], 6, W, H), W, H);
-            if (groups.length > 1) r.parts = groups.map(function (g) { return norm(pad(g, 6, W, H), W, H); });
-            r.confidence = Math.round(conf * 100) / 100;
-            r.reason = (beside ? 'drawing beside the step' : 'drawing in the step\'s own space') +
-              (groups.length > 1 ? ' (the first of ' + groups.length + ' figures)' : (mine.length > 1 ? ' (' + mine.length + ' parts)' : ''));
-            return;
-          }
-        }
-
-        // 3. The honest fallback: the page, framed around the step's text.
-        r.mode = 'page';
-        r.confidence = 0;
-        if (tb) {
-          var col = null;
-          cols.forEach(function (C) { if (overlap1(tb.x0, tb.x1, C.x0, C.x1) > 0) col = col ? { x0: Math.min(col.x0, C.x0), x1: Math.max(col.x1, C.x1) } : { x0: C.x0, x1: C.x1 }; });
-          var fr = box(col ? Math.min(col.x0, tb.x0) : tb.x0, tb.y0, col ? Math.max(col.x1, tb.x1) : tb.x1, tb.y1);
-          r.rect = norm(pad(fr, 12, W, H), W, H);
-          r.reason = mine.length ? 'a drawing near this step is not clearly its own' : 'no drawing near this step';
-        } else {
-          r.rect = null;
-          r.reason = 'the step\'s text was not found on its page';
-        }
+        r.__pending = true;
       });
     });
+
+    // 2. The step's own pictures by reading order, on its page or (carried on) the next one.
+    res.forEach(function (r, si) {
+      if (!r.__pending) return;
+      delete r.__pending;
+      var step = steps[si], pn = step.page, cx = ctxOf[pn];
+      var tb = cx && cx.textBox[si];
+      if (cx && cx.numberedUnplaced) {
+        r.mode = 'page';
+        r.confidence = 0;
+        r.rect = tb ? norm(pad(tb, 12, cx.W, cx.H), cx.W, cx.H) : null;
+        r.reason = 'the page\'s figures are numbered, and which is which could not be read';
+        return;
+      }
+      var mine = (flowOwned[si] || []).filter(function (m) { return m.conf >= minConf; });
+      var here = mine.filter(function (m) { return m.page === pn; });
+      var next = mine.filter(function (m) { return m.page === pn + 1; });
+      // A step that runs on over the page break: its pictures on the next page count too,
+      // but only when the step has none on its own page (one page per link).
+      var use = here.length ? here : next;
+      if (use.length) {
+        var upg = pages[use[0].page], ucx = ctxOf[use[0].page];
+        use.sort(function (a, b) { return a.order - b.order; });
+        var groups = groupFlow(use, ucx.proseIn);
+        var conf = 1;
+        use.forEach(function (m) { conf = Math.min(conf, m.conf); });
+        r.mode = 'figure';
+        r.page = use[0].page;
+        r.rect = norm(pad(groups[0], 6, upg.width, upg.height), upg.width, upg.height);
+        if (groups.length > 1) r.parts = groups.map(function (g) { return norm(pad(g, 6, upg.width, upg.height), upg.width, upg.height); });
+        r.confidence = Math.round(conf * 100) / 100;
+        r.reason = use[0].why + (groups.length > 1 ? ' (' + groups.length + ' figures, in reading order)' : '') + (use[0].page !== pn ? ' (on the next page, where the step carries on)' : '');
+        if (use === here && next.length) {
+          // the step carries on over the page break with more pictures: listed after its own
+          var npg = pages[next[0].page], ncx = ctxOf[next[0].page];
+          next.sort(function (a, b) { return a.order - b.order; });
+          var ng = groupFlow(next, ncx.proseIn), nconf = 1;
+          next.forEach(function (m) { nconf = Math.min(nconf, m.conf); });
+          r.more = { page: next[0].page, parts: ng.map(function (g) { return norm(pad(g, 6, npg.width, npg.height), npg.width, npg.height); }),
+            confidence: Math.round(nconf * 100) / 100, certainty: certaintyOf(nconf, 'figure') };
+        }
+        return;
+      }
+      // 3. The honest fallback: the page, framed around the step's text.
+      r.mode = 'page';
+      r.confidence = 0;
+      if (cx && tb) {
+        var col = null;
+        cx.cols.forEach(function (C) { if (overlap1(tb.x0, tb.x1, C.x0, C.x1) > 0) col = col ? { x0: Math.min(col.x0, C.x0), x1: Math.max(col.x1, C.x1) } : { x0: C.x0, x1: C.x1 }; });
+        var fr = box(col ? Math.min(col.x0, tb.x0) : tb.x0, tb.y0, col ? Math.max(col.x1, tb.x1) : tb.x1, tb.y1);
+        r.rect = norm(pad(fr, 12, cx.W, cx.H), cx.W, cx.H);
+        r.reason = (flowOwned[si] || []).length ? 'a drawing near this step is not clearly its own' : 'no drawing near this step';
+      } else if (cx) {
+        r.rect = null;
+        r.reason = 'the step\'s text was not found on its page';
+      } else {
+        r.mode = 'none';
+        r.reason = 'the page was not read';
+      }
+    });
+
     Object.keys(pages).forEach(function (pn) { if (pages[pn]) delete pages[pn].__regs; });
     res.forEach(function (r) {
+      r.certainty = certaintyOf(r.confidence, r.mode);
       var pg = pages[r.page];
       if (r.rect && pg && pg.width > 0) {
         var hh = (r.rect.y1 - r.rect.y0) * pg.height;
@@ -961,6 +1143,37 @@
       }
     });
     return res;
+  }
+
+  /**
+   * Drawings joined top to bottom while joining them takes in no line of prose:
+   * a step with drawings between its paragraphs gives several figures, never one column
+   * chunk of text and drawings (sundress p6, step 1).
+   */
+  function groupParts(boxes, proseIn) {
+    var bs = boxes.slice().sort(function (a, b) { return a.y0 - b.y0 || a.x0 - b.x0; });
+    var groups = [];
+    bs.forEach(function (b) {
+      var g = groups.length ? groups[groups.length - 1] : null;
+      var joined = g ? union(g, b) : null;
+      if (g && proseIn(joined) <= proseIn(g) + proseIn(b)) groups[groups.length - 1] = joined;
+      else groups.push(b);
+    });
+    return groups;
+  }
+  /** groupParts in reading order: neighbours in one column join while that adds no prose. */
+  function groupFlow(items, proseIn) {
+    var groups = [], last = null;
+    items.forEach(function (m) {
+      if (last && last.col === m.col) {
+        var joined = union(groups[groups.length - 1], m.box);
+        if (proseIn(joined) <= proseIn(groups[groups.length - 1]) + proseIn(m.box) &&
+            gap(groups[groups.length - 1], m.box) < 40) { groups[groups.length - 1] = joined; last = m; return; }
+      }
+      groups.push(m.box);
+      last = m;
+    });
+    return groups;
   }
 
   // =====================================================================
@@ -1458,7 +1671,7 @@
     if (text && window.Sewing && typeof window.Sewing.readSheet === 'function') {
       try {
         var sh = window.Sewing.readSheet(text);
-        if (sh && sh.tiles && sh.tiles.tiles && sh.tiles.tiles.length) { sh.tiles.source = 'text'; return sh.tiles; }
+        if (sh && sh.tiles && sh.tiles.tiles && sh.tiles.tiles.length) { var zb = zeroBased(sh.tiles); zb.source = 'text'; return zb; }
       } catch (e) { /* fall through to positions */ }
     }
     var own = pages ? tapeMap(pages) : null;
@@ -1589,8 +1802,25 @@
    * SewFigures.mountTapeMap(el, map, opts) -> { update(done), destroy() }
    * opts = { done: {page: true}, onTap(tile), title }
    */
+  /**
+   * Wave L: Sewing.readSheet (and a stored craftData.sheet) numbers rows and columns from 1;
+   * this file draws from 0. A map whose tiles reach row == rows or col == cols is 1-based:
+   * shifted (a copy), so a 3 x 5 sheet no longer draws with an empty first row and column.
+   */
+  function zeroBased(map) {
+    if (!map || !isArr(map.tiles) || !map.tiles.length) return map;
+    var minR = Infinity, minC = Infinity, over = false;
+    map.tiles.forEach(function (t) { minR = Math.min(minR, t.row); minC = Math.min(minC, t.col); if (t.row >= map.rows || t.col >= map.cols) over = true; });
+    if (!over || minR < 1 || minC < 1) return map;
+    var out = {};
+    Object.keys(map).forEach(function (k) { out[k] = map[k]; });
+    out.tiles = map.tiles.map(function (t) { var c = {}; Object.keys(t).forEach(function (k) { c[k] = t[k]; }); c.row = t.row - 1; c.col = t.col - 1; return c; });
+    return out;
+  }
+
   function mountTapeMap(el, map, opts) {
     opts = opts || {};
+    map = zeroBased(map);
     ensureCss();
     var done = opts.done || {};
     var cell = 60, gapPx = 4, W = map.cols * cell + (map.cols - 1) * gapPx, H = map.rows * cell * 1.3 + (map.rows - 1) * gapPx;
@@ -1700,7 +1930,109 @@
     };
   }
 
+  // =====================================================================
+  // Wave L: the booklet's own picture of each quilt unit (for the big button)
+  // =====================================================================
+
+  /** 'Unit 2a', 'UNIT 7B', 'Unit 10' -> 'unit 2a' (a key that tolerates case). */
+  function unitKeyOf(s) {
+    var m = /\bunits?\s*([0-9]{1,2}[a-z]?|[A-Z]{1,2}\d{0,2})\b/i.exec(str(s));
+    return m ? 'unit ' + m[1].toLowerCase() : null;
+  }
+
+  /**
+   * SewFigures.unitPictures(units, pages) -> { [unitName]: { page, rect, clean, reason } }
+   * A unit's picture is the drawing printed right above its label ("Unit 2a", "Unit 2a Make 4"),
+   * centred over it. Only `clean` pictures are for the button: exactly one label for that unit on
+   * the page, one picture above it, nothing else's label inside, no prose.
+   */
+  function unitPictures(units, pages) {
+    var out = {};
+    var want = {};
+    (isArr(units) ? units : []).forEach(function (u) {
+      var k = unitKeyOf(u && u.name);
+      if (k) want[k] = (want[k] || []).concat([u.name]);
+    });
+    if (!Object.keys(want).length) return out;
+    var found = {};
+    Object.keys(pages || {}).forEach(function (pn) {
+      var pg = pages[pn];
+      if (!pg || !pg.lines || !(pg.width > 0)) return;
+      var W = pg.width, H = pg.height;
+      var pics = [];
+      (pg.images || []).forEach(function (im) { var b = toBox(im.box); if (b && area(b) < W * H * 0.3) pics.push(b); });
+      (pg.drawings || []).forEach(function (d) { var b = toBox(d.box); if (b && d.kind !== 'rule' && area(b) < W * H * 0.3 && Math.min(bw(b), bh(b)) >= 12) pics.push(b); });
+      var labels = [];
+      pg.lines.forEach(function (l) {
+        var t = str(l.text);
+        var lbx = toBox(l.box);
+        if (!lbx || t.replace(/^\s+|\s+$/g, '').length > 60 || !/^\s*units?\b/i.test(t)) return;   // labels, not sentences
+        // 'Unit 2a   Unit 2b   Make 4' is two labels side by side: each at its place on the line
+        var cw = bw(lbx) / Math.max(1, t.length), re = /\bunits?\s*([0-9]{1,2}[a-z]?|[A-Z]{1,2}\d{0,2})\b/gi, m;
+        while ((m = re.exec(t))) {
+          var x0 = lbx.x0 + m.index * cw, x1 = lbx.x0 + (m.index + m[0].length) * cw;
+          labels.push({ key: 'unit ' + m[1].toLowerCase(), box: box(x0, lbx.y0, x1, lbx.y1) });
+        }
+      });
+      labels.forEach(function (lb) {
+        if (!want[lb.key]) return;
+        var c = centre(lb.box);
+        // pictures standing over the label (their bottom within 40 pt above it), or holding it in
+        // their lower part, with the label's centre under them
+        var above = pics.filter(function (b) {
+          if (c.x < b.x0 - 4 || c.x > b.x1 + 4) return false;
+          if (b.y1 <= lb.box.y0 + 4) return lb.box.y0 - b.y1 < 40;
+          return c.y >= b.y0 + bh(b) * 0.6 && c.y <= b.y1 + 2;
+        });
+        // the nearest (smallest) one, and what touches it
+        above.sort(function (a, b) { return Math.max(0, lb.box.y0 - a.y1) - Math.max(0, lb.box.y0 - b.y1) || area(a) - area(b); });
+        var pic = above.length ? above[0] : null;
+        if (pic) above.forEach(function (b) { if (b !== pic && gap(b, pic) <= 2 && area(b) < area(pic) * 3) pic = union(pic, b); });
+        var why = '', clean = !!pic;
+        if (!pic) why = 'no picture right above the label';
+        if (pic) {
+          // other units' labels under (or in the lower part of) the same picture: units drawn
+          // side by side. The crop becomes a column centred on this label, half-way to its
+          // neighbours; a neighbour still inside it means it cannot be cut apart.
+          var under = function (o) {
+            var oc = centre(o.box);
+            return o !== lb && oc.x >= pic.x0 - 4 && oc.x <= pic.x1 + 4 && oc.y >= pic.y0 + bh(pic) * 0.5 && oc.y <= pic.y1 + 40;
+          };
+          var others = labels.filter(function (o) { return under(o) && o.key !== lb.key; });
+          if (others.length) {
+            var half = Infinity;
+            others.forEach(function (o) { var d = Math.abs(centre(o.box).x - c.x); if (d > 4) half = Math.min(half, d / 2); });
+            if (half < Infinity) {
+              var cut = box(Math.max(pic.x0, c.x - half), pic.y0, Math.min(pic.x1, c.x + half), pic.y1);
+              if (labels.some(function (o) { return o !== lb && o.key !== lb.key && within(centre(o.box), cut, -1); })) { clean = false; why = 'drawn together with ' + others[0].key.replace('unit', 'Unit'); }
+              pic = cut;
+              why = why || 'cut from the drawing it shares with ' + others.map(function (o) { return o.key.replace('unit', 'Unit'); }).join(', ');
+            } else { clean = false; why = 'drawn together with ' + others[0].key.replace('unit', 'Unit'); }
+          }
+          var prose = pg.lines.filter(function (l) { return str(l.text).length >= 25 && within(centre(toBox(l.box)), pic); }).length;
+          if (prose) { clean = false; why = 'text inside the picture'; }
+          if (bw(pic) > W * 0.6) { clean = false; why = 'the picture is wider than a unit drawing'; }
+        }
+        (found[lb.key] = found[lb.key] || []).push({ page: +pn, rect: pic ? norm(pad(pic, 3, W, H), W, H) : null, clean: clean,
+          reason: clean ? 'the drawing printed over "' + str(lb.key).replace('unit', 'Unit') + '"' + (why ? ', ' + why : '') : why });
+      });
+    });
+    Object.keys(want).forEach(function (k) {
+      var hits = found[k] || [];
+      var pick = hits.filter(function (h) { return h.clean; });
+      var one = pick.length ? pick[0] : (hits[0] || null);
+      // the unit printed with a label more than once (a step drawing and a block diagram): the
+      // first clean one, said so
+      want[k].forEach(function (name) {
+        out[name] = one ? { page: one.page, rect: one.rect, clean: one.clean && pick.length >= 1, reason: one.reason + (pick.length > 1 ? ' (printed ' + pick.length + ' times; the first)' : '') }
+          : { page: null, rect: null, clean: false, reason: 'its label was not found on the pages read' };
+      });
+    });
+    return out;
+  }
+
   var api = {
+    unitPictures: unitPictures,
     tapeMap: tapeMap,
     sheetTapeMap: sheetTapeMap,
     tileLabel: tileLabel,
@@ -1719,6 +2051,7 @@
     _regionCanvas: regionCanvas,
     readPages: readPages,
     link: link,
+    _lastDebug: function () { return lastDebug; },
     refsIn: refsIn,
     captionKey: captionKey,
     _assignLines: assignLines,

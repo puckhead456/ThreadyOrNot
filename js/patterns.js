@@ -159,6 +159,8 @@
    */
   function createParser(profile) {
   var PROFILE = profileWith(profile);
+  // wave L (crochet-engine): rules for crochet garments only (knitting keeps its own)
+  var IS_CROCHET = PROFILE.id === 'crochet';
   // =====================================================================
   // 1. Helpers
   // =====================================================================
@@ -2032,7 +2034,21 @@
     var tm = /\bx\s*(\d+)\b/i.exec(after);
     if (tm) times = num(tm[1]);
     var more = false;
-    if (times === null) {
+    // wave L (crochet-engine): "Rep last row 1 (1-3-3-5-5) time(s) more." -
+    // this size's number of times (Patons: the times were lost, so the rows
+    // after the repeat could not be numbered)
+    if (times === null && IS_CROCHET && !(RUN && RUN.docKnit)) {
+      var tms = new RegExp(MULTI_SRC + '\\s*(more\\s+)?time(?:s|\\(s\\))?(\\s+more)?\\b', 'i').exec(after);
+      if (tms) {
+        var tv = pickSize(flattenMulti(tms), size);
+        if (tv !== null) {
+          more = !!(tms[4] || tms[5]);
+          times = tv + (more ? 1 : 0);
+        } else times = -1;   // not one number per size: unknown (below)
+      }
+    }
+    if (times === -1) times = null;
+    else if (times === null) {
       // "11 times more" and "11 more times" are the same instruction; both
       // mean the block is worked one more time than the number says.
       var tw = /\b(\d+|two|three|four|five|six|seven|eight|nine|ten|twice)\s*(more\s+)?times?(\s+more)?\b/i.exec(after);
@@ -3119,6 +3135,41 @@
         r0++;
         continue;
       }
+      // wave L (crochet-engine): "Cont even in pat until work" / "measures same
+      // length as Right" / "Sleeve between 1st and 2nd set of" / "markers, ending
+      // on a WS row." and "Rep last row until Cuff" / "measures 8½ (...)"": a
+      // work-to-length sentence is one line, however far the PDF wrapped it
+      // (crochet only; joined up to its full stop, at most five lines)
+      // wave L: "Beg at Right Sleeve edge, ch 42" / "(42-46-46-50-50)." - the
+      // other sizes of a number wrapped onto the next line (so the size
+      // highlight finds the whole list)
+      if (IS_CROCHET && ((/\b\d+\s*$/.test(tl) && !SENTENCE_END_RE.test(tl) &&
+          /^\(\s*\d+(?:\s*[-,]\s*\d+)+\s*\)/.test(nx0)) ||
+          // "...times more. 22 (23-24-" / "25-29-31) X-sts." - a size list cut in two
+          (/^(?:rep|repeat)\b/i.test(tl) && /\(\s*\d+(?:\s*-\s*\d+)*\s*-\s*$/.test(tl) && /^\d+(?:\s*-\s*\d+)*\s*\)/.test(nx0))) &&
+          !detectMarker(tl)) {
+        repaired.push(tl + ' ' + nx0);
+        r0++;
+        continue;
+      }
+      if (IS_CROCHET && (/^(?:then\s+)?(?:cont(?:inue)?|work|rep(?:eat)?)\b[^.;]*\buntil\b[^.;]*$/i.test(tl) ||
+           // "Rep last 2 rows for Right Front" / "until armhole measures 3 (3-5-5-"
+           (/^(?:then\s+)?(?:cont(?:inue)?|work|rep(?:eat)?)\b[^.;]*$/i.test(tl) && /^until\b/i.test(nx0))) &&
+          /^(?:[a-z]|measures?\b|work\b|\d)/i.test(nx0) && !detectMarker(nx0) && !detectNextRow(nx0)) {
+        var uj = tl, uk = r0;
+        while (uk + 1 < raws.length && uk - r0 < 5 && !SENTENCE_END_RE.test(uj)) {
+          var un = trimLine(raws[uk + 1]);
+          if (!un || detectMarker(un) || detectNextRow(un) || detectSetup(un) || PAGE_MARK_RE.test(un)) break;
+          if (uk > r0 && !/^[a-z\d\[(]|^(?:measures?|sleeve|cuff|edging|work|piece|markers?)\b/i.test(un)) break;
+          uj = uj + ' ' + un;
+          uk++;
+        }
+        if (uk > r0 && /\buntil\b[^.;]*\b(?:measures?|same\s+length|long)\b/i.test(uj)) {
+          repaired.push(uj);
+          r0 = uk;
+          continue;
+        }
+      }
       // "Cont even in pat until work from" / "beg measures 13" [33 cm], ending
       // on a WS row." - the length the piece runs to, broken over two printed
       // lines, so neither half read as a repeat (wave F, Caron Shape Sleeve).
@@ -3246,6 +3297,484 @@
       return { header: { name: h.name, makeCount: h.makeCount } };
     }
     return { note: true };
+  }
+
+  // --- wave L (crochet-engine): one-piece garments --------------------------
+  // "Note: Cardigan is worked side to side in 1 piece." (Caron); the sentence
+  // travels with the piece's text so a part read on its own still knows it
+  // (the WHOLE garment: "Body is worked in one piece to armholes" is not it)
+  var ONE_PIECE_RE = /\b(?:is|are)\s+worked\b[^.]{0,80}?\bin\s+(?:1|one)\s+piece\b(?!\s*(?:to|until|up\s+to|as\s+far\s+as)\b)/i;
+  var ONE_PIECE_SENT_RE = /[A-Z][^.:]{0,80}?\b(?:is|are)\s+worked\b[^.]{0,80}?\bin\s+(?:1|one)\s+piece\b(?!\s*(?:to|until|up\s+to|as\s+far\s+as)\b)[^.]{0,40}\./;
+  var SHAPE_HEAD_RE = /^shape\b/i;
+
+  // --- wave L (crochet-engine): garment rows wrapped mid-instruction ---------
+  var GW_TERM_RE = /\bturn\b|\bfasten\s+off\b/i;
+  var GW_DANGLE_RE = /\b(?:in|into|of|at|on|to|from|between|over|and|last|first|next|each|the|sp|with|skip|sk|been|remaining|leaving|until|that|which|your|a|an|rep|repeat|ending)\s*$/i;
+  var GW_START_RE = /^(?:\*|rep(?:eat)?\s+from\b|(?:\d+\s+)?(?:hdc2tog|sc2tog|dc2tog|hdc|sc|dc|tr|sl\s*st|ch|skip|sk)\b)/i;
+  var GW_LEAVE_RE = /^leave\s+(?:rem(?:aining)?|the\s+rem(?:aining)?)\s+(?:\d+\s+)?(?:sts?|stitches|hdc|sc|dc)\s+unworked\.?$/i;
+  var GW_TOTAL_RE = /^\d+\s*(?:\(\s*\d+(?:\s*[-,]\s*\d+)*\s*-?\s*\)?)?\s*(?:sts?|stitches?|sc|hdc|dc|tr|shells?)?\s*(?:rem(?:ain(?:ing)?)?|in\s+total|at\s+end\s+of(?:\s+\d+(?:st|nd|rd|th)\s+row)?)?\s*[.]?$/i;
+  var GW_ROWREF_RE = /^\d+(?:st|nd|rd|th)\s+row\.?$/i;
+
+  /** Is the last `*` of `s` an opening one whose repeat the text has not closed yet? */
+  function openStar(s) {
+    var k = s.lastIndexOf('*');
+    if (k < 0) return false;
+    if (/\b(?:rep(?:eat)?\s+)?from\s*\**\s*$/i.test(s.slice(0, k))) return false;
+    return !/\brep(?:eat)?\b|\btimes\b|\baround\b|\bacross\b|\*/i.test(s.slice(k + 1));
+  }
+
+  /**
+   * Does `ct` carry on a garment row `body` (the row's words after its label)
+   * that the PDF cut mid-instruction? Before the row turns: when the words
+   * stop on a preposition, a starred repeat starts or is still open. After
+   * "Turn.": only "Leave rem sts unworked." and the row's own total line.
+   */
+  function garmentWrap(body, ct) {
+    var b = String(body || '').replace(/\s+$/, '');
+    if (!b || !ct || !INSTR_ROW_RE.test(b)) return false;
+    if (GW_TERM_RE.test(b)) {
+      if (!/\bturn\b/i.test(b)) return false;
+      // (after the turn the row has its count already when one follows it)
+      // (a size list left open is the older "hanging" rule's to join)
+      if (unclosedBracket(b)) return false;
+      if (/\bat\s+end\s+of\s*$/i.test(b)) return GW_ROWREF_RE.test(ct);
+      var afterTurn = b.slice(b.toLowerCase().lastIndexOf('turn') + 4);
+      if (/\d/.test(afterTurn)) return false;
+      return GW_LEAVE_RE.test(ct) || (GW_TOTAL_RE.test(ct) && /[a-z]/i.test(ct));
+    }
+    if (GW_DANGLE_RE.test(b) && !SENTENCE_END_RE.test(b)) return true;
+    // "...blo sc in each st across," / "turn." and "...until the last 10 sts,
+    // blo sc" / "10, turn. | 184 (...)" (the Wheat Stitch cardigan)
+    if (/,\s*$/.test(b) && /^[a-z]/.test(ct)) return true;
+    if (/\b(?:sc|hdc|dc|tr|htr|blo\s+sc|flo\s+sc)\s*$/i.test(b) && /^\d+\s*,\s*turn\b/i.test(ct)) return true;
+    // a row that already ends on its count is finished
+    var fe = findExplicit(b);
+    if (fe && fe.end >= b.length - 1) return false;
+    if (/^\*/.test(ct) || /^rep(?:eat)?\s+from\s*\*/i.test(ct)) return true;
+    if (openStar(b)) return GW_START_RE.test(ct) || /^[a-z\d]/.test(ct);
+    // "...Rep from * to last 2 hdc." / "Hdc2tog over sp between last": the row
+    // still has its last stitches to work
+    if (/\brep(?:eat)?\s+from\s*\*+\s*to\s+last\b[^.]*\.\s*$/i.test(b) && GW_START_RE.test(ct) && !/^\*/.test(ct)) return true;
+    return false;
+  }
+
+  // a group of stitches (or stitches and chains) worked into ONE place, a
+  // chain space, a named shell / cluster, or a mesh of chains over skips
+  var SHELL_ROUND_RE = new RegExp(
+    '\\((?=[^()]*,)[^()]*\\b(?:dc|tr|htr|hdc|dtr|ch\\s*\\d)[^()]*\\)\\s*(?:all\\s+)?(?:in|into)\\s+(?:the\\s+)?(?:same|next|each|corner|first|last|ring|\\d+(?:st|nd|rd|th)|ch-?\\s*\\d)' +
+    '|\\b(?:in|into)\\s+(?:the\\s+)?(?:next\\s+|same\\s+|each\\s+)?ch-?\\s*\\d+\\s*-?\\s*sp\\b' +
+    '|\\b(?:shells?|clusters?|cl|granny|v-?st(?:itch)?)\\b' +
+    '|\\bch\\s*\\d+\\s*,\\s*(?:sk|skip|miss)\\s+(?:next\\s+)?\\d+', 'i');
+  var CROCHET_SHAPES_ROW_RE =/\b(?:sl\s*st\s+across|leave\s+(?:the\s+)?rem|skip\s+first|miss\s+first|to\s+last\s+(?:[2-9]|\d{2,})|\w+2tog|\w+3tog|inc|dec|ch\s+\d+\s*\.\s*\d+\s*\w+\s+in\s+\d+(?:st|nd|rd|th)\s+ch\s+from\s+hook)\b/i;
+  var REPEAT_TOTAL_RE =/^\d+\s*(?:\(\s*\d+(?:\s*[-,]\s*\d+)*\s*\))?\s*(?:sts?|stitches|sc|hdc|dc|htr|tr|shells?)\b/i;
+  var STRETCH_TEXT_RE = /\b(?:cont(?:inue)?|work|rep(?:eat)?)\b[^.]*?\buntil\b[^.]*?\b(?:measures?|same\s+length\s+as|long\s+enough)\b/i;
+  var STRETCH_LEN_RE = /\bmeasures?\s+(?:about\s+|approx(?:imately)?\.?\s+)?(\d+(?:[.,]\d+)?\s*[½¼¾]?|[½¼¾])\s*(?:\(\s*([\d.,½¼¾\s-]+)\s*\))?\s*("|''|in\b|inch(?:es)?\b|cm\b)/i;
+  var STRETCH_SAME_RE = /\bsame\s+length\s+as\s+(?:the\s+)?([A-Za-z][A-Za-z ]{1,30}?)(?=\s+(?:between|to|from|at|before|after)\b|\s*[,.;]|\s*$)/i;
+  var STRETCH_SHAPES_RE = /\b(?:inc(?:rease)?s?|dec(?:rease)?s?|\w+2tog|\w+3tog)\b/i;
+
+  function fracNum(s) {
+    var t = String(s || '').replace(/\s+/g, '').replace(',', '.');
+    var f = /[½¼¾]/.exec(t);
+    var add = f ? ({ '½': 0.5, '¼': 0.25, '¾': 0.75 })[f[0]] : 0;
+    var w = t.replace(/[½¼¾]/g, '');
+    var v = w ? parseFloat(w) : 0;
+    return isFinite(v) ? v + add : null;
+  }
+
+  /** The stitch change one written row makes (null when not known). */
+  function crochetRowDelta(lines, section, r) {
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i];
+      if (l.section !== section || l.kind !== 'row' || !(l.row >= 1) || !inRange(l, r)) continue;
+      var c = countAt(l, r);
+      var p = r === l.row ? l.prevCount : countAt(l, r - 1);
+      if (typeof c === 'number' && typeof p === 'number') return c - p;
+      // a "sp between" row's change is known from its words alone
+      if (typeof l.rowDelta === 'number' && l.row === r && (l.rowEnd === null || l.rowEnd === l.row)) return l.rowDelta;
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * The count after a repeat sentence: the written rows' own change times the
+   * workings ("Rep last row for pat 6 times more" on 40 stays 40), the count
+   * before it when it works even until a length, else null.
+   */
+  function crochetRepeatEnd(lines, cur, L, rp, t) {
+    var prev = typeof cur.prevCount === 'number' ? cur.prevCount : null;
+    if (prev === null) return null;
+    var refs = L.repeatOf;
+    // "Cont even in pat until ..." / "Work a further 14 rows even in pat." keep
+    // the stitches (the row they name is the pattern, not its shaping)
+    if (/\beven\b/i.test(t) && !STRETCH_SHAPES_RE.test(t)) return prev;
+    if (!refs || !refs.length) return null;
+    var sum = 0;
+    for (var k = 0; k < refs.length; k++) {
+      var d = crochetRowDelta(lines, cur.index, refs[k]);
+      if (d === null) return null;
+      sum += d;
+    }
+    if (sum === 0) return prev;
+    if (rp && rp.times >= 1 && !rp.untilLength && !(rp.untilRows > 0)) {
+      var w = rp.times - (rp.more ? 1 : 0);
+      return w >= 0 ? prev + w * sum : null;
+    }
+    return null;
+  }
+
+  /** See crochetPostParse: the one unknown row change of a repeated block, from its printed end. */
+  function crochetSolveFromEnd(lines, l) {
+    var refs = l.repeatOf, n = refs.length, k;
+    for (k = 0; k < n; k++) if (refs[k] !== l.repeatFrom - n + k) return;   // the rows just above
+    var rowLines = [], unknown = -1, known = 0;
+    for (k = 0; k < n; k++) {
+      var rl = null;
+      for (var j = 0; j < lines.length; j++) {
+        var q = lines[j];
+        if (q.section === l.section && q.kind === 'row' && q.row === refs[k] && (q.rowEnd === q.row || q.rowEnd === null)) { rl = q; break; }
+      }
+      if (!rl) return;
+      rowLines.push(rl);
+      var d = crochetRowDelta(lines, l.section, refs[k]);
+      if (d === null) { if (unknown >= 0) return; unknown = k; } else known += d;
+    }
+    if (unknown < 0) return;
+    var start = rowLines[0].prevCount;
+    if (unknown === 0 && typeof start !== 'number') {
+      // the row before the block: its count
+      start = null;
+      for (var b = lines.indexOf(rowLines[0]) - 1; b >= 0; b--) {
+        var pl = lines[b];
+        if (pl.section !== l.section) break;
+        if (pl.kind === 'row' && typeof countAt(pl, pl.rowEnd || pl.row) === 'number') { start = countAt(pl, pl.rowEnd || pl.row); break; }
+        if (pl.kind === 'repeat' && pl.counts && typeof pl.counts[pl.counts.length - 1] === 'number') { start = pl.counts[pl.counts.length - 1]; break; }
+        if (pl.kind === 'row' || pl.kind === 'repeat') break;
+      }
+    }
+    if (typeof start !== 'number' || start <= 0) return;
+    var W = l.repeatTimes;   // the written rows are the first working
+    var num0 = l.printedEnd - start - W * known;
+    if (num0 % W !== 0) return;
+    var dx = num0 / W, run = start;
+    if (start + dx <= 0) return;
+    for (k = 0; k < n; k++) {
+      var dk = k === unknown ? dx : crochetRowDelta(lines, l.section, refs[k]);
+      var prevRun = run;
+      run += dk;
+      var line = rowLines[k];
+      if (line.count === null) {
+        line.computed = run; line.count = run; line.countSource = 'computed';
+        line.countWhy = 'worked out from the printed ' + l.printedEnd + ' at the end of the repeat';
+      }
+      if (typeof line.prevCount !== 'number') line.prevCount = prevRun;
+    }
+    if (typeof l.prevCount !== 'number') l.prevCount = run;
+  }
+
+  /**
+   * After the parse (crochet): work-to-length sentences become stretches
+   * (`stretch`, `until`), a repeat's rows get their own counts from the
+   * written rows' changes, and a "Next N rows" run gets one count per row
+   * (or none until its last row).
+   */
+  function crochetPostParse(lines) {
+    var i, l;
+    crochetSizeBlocks(lines);
+    // "Rows 2-24 (26, 28, 30, 34, 36): Ch 1, turn, sc in each st across." -
+    // the last row is this size's (Lion Brand Front at M runs to row 26, not
+    // 24); only for a section's last numbered line, so nothing after it moves
+    for (i = 0; i < lines.length; i++) {
+      l = lines[i];
+      if (!l || l.kind !== 'row' || !(l.row >= 1) || l.rowList || l.consumed) continue;
+      var rm = /^\s*(?:rows?|rnds?|rounds?)\s+(\d+)\s*-\s*(\d+)\s*\(\s*(\d+(?:\s*,\s*\d+)+)\s*\)\s*(?:\((?:rs|ws)\))?\s*:/i.exec(String(l.text || ''));
+      if (!rm || +rm[1] !== l.row || +rm[2] !== l.rowEnd) continue;
+      var ends = [+rm[2]];
+      rm[3].split(/\s*,\s*/).forEach(function (x) { ends.push(+x); });
+      var e = pickSize(ends, CUR_SIZE);
+      if (e === null || e < l.row || e === l.rowEnd) continue;
+      var later = false;
+      for (var j = i + 1; j < lines.length; j++) if (lines[j] && lines[j].section === l.section && (lines[j].row >= 1 || lines[j].kind === 'repeat')) { later = true; break; }
+      if (later) continue;
+      l.rowEnd = e;
+      l.rowEndSized = true;
+    }
+    for (i = 0; i < lines.length; i++) {
+      l = lines[i];
+      if (!l || l.consumed || l.omit || l.photo) continue;
+      var tx = trimLine(l.text);
+      // --- work until it measures: a stretch the maker ends -----------------
+      if ((l.kind === 'repeat' || l.kind === 'note') && STRETCH_TEXT_RE.test(tx) &&
+          // (a length the pattern's own gauge already turned into rows keeps its
+          // ≈ row target, as before - Collar Edging "≈ 15 rows" from 6")
+          !(l.repeatTimes >= 1) && !(l.repeatUntil >= 1) && !(l.repeatTo >= 1 && l.repeatFromLength)) {
+        var ends = null, lm = STRETCH_LEN_RE.exec(tx), sm = STRETCH_SAME_RE.exec(tx);
+        if (lm) {
+          var list = [fracNum(lm[1])];
+          if (lm[2]) lm[2].split(/\s*[-,]\s*/).forEach(function (x) { if (x) list.push(fracNum(x)); });
+          var v = list.length > 1 ? pickSize(list, CUR_SIZE) : list[0];
+          var unit = /^cm/i.test(lm[3]) ? 'cm' : 'in';
+          if (v > 0) {
+            ends = { kind: 'length', value: v, unit: unit };
+            l.until = { kind: 'length', value: v, unit: unit };
+            if (/\bfrom\s+(?:the\s+)?beg(?:inning)?\b/i.test(tx)) l.until.fromStart = true;
+          }
+        } else if (sm) {
+          ends = { kind: 'sameAs', of: titleCase(sm[1].trim()) };
+        }
+        if (ends) l.stretch = { open: true, ends: ends, text: tx };
+      }
+      // "Rep 3rd to 5th rows 3 (...) times more. 22 (23-24-25-29-31) X-sts.":
+      // the total printed after the sentence is what the repeat ends on
+      if (l.kind === 'repeat' && typeof l.stitches === 'number' && l.printedEnd === undefined && !l.sizeUnresolved &&
+          /\b(?:times?|time\(s\)|once|twice)\s*(?:more)?\s*[.,;]\s*\d/i.test(tx)) l.printedEnd = l.stitches;
+      // "Work a further 14 (16-16-20-24-28) rows even in pat." - so many rows,
+      // this size's number read surely: the rows it takes (`span`), so the
+      // counter can say "row 3 of 16" under the pattern's own sentence
+      if (l.kind === 'repeat' && l.repeatFrom >= 1 && l.repeatTo >= l.repeatFrom &&
+          /^(?:then\s+)?work\s+(?:a\s+further|another|\d)/i.test(tx) && /\brows?\b|\brnds?\b|\brounds?\b/i.test(tx)) {
+        var wm = /\bwork\s+(?:a\s+further\s+|another\s+)?(\d+)\s*(?:\(\s*(\d+(?:\s*[-,]\s*\d+)+)\s*\))?/i.exec(tx);
+        var wv = null;
+        if (wm) {
+          var wl = [+wm[1]];
+          if (wm[2]) wm[2].split(/\s*[-,]\s*/).forEach(function (x) { wl.push(+x); });
+          wv = wl.length > 1 ? pickSize(wl, CUR_SIZE) : wl[0];
+        }
+        if (wv !== null && wv === l.repeatTo - l.repeatFrom + 1) l.span = { from: l.repeatFrom, to: l.repeatTo, of: wv };
+      }
+      // (rows that keep the count: only then may a repeated row take the count
+      // of the row it repeats - targetFor)
+      if (l.kind === 'repeat' && l.repeatOf && l.repeatOf.length) {
+        var evenT = /\beven\b/i.test(tx) && !STRETCH_SHAPES_RE.test(tx);
+        if (evenT || l.repeatOf.every(function (r0) { return crochetRowDelta(lines, l.section, r0) === 0; })) l.refEven = true;
+      }
+      // "Next row: Sl st across first 4 sts ... Leave rem 4 sts unworked." /
+      // "Next row: ... (even)" / "Rep last 2 rows twice more." / "64 (...) hdc.":
+      // three workings take 88 to 64, so the one row whose change the app
+      // cannot read takes 8 each time - worked out from the printed end (≈),
+      // only when it comes out whole and every other row's change is known
+      if (l.kind === 'repeat' && l.repeatOf && l.repeatOf.length && l.repeatMore && l.repeatTimes >= 2 &&
+          typeof l.printedEnd === 'number' && l.repeatFrom >= 1) {
+        crochetSolveFromEnd(lines, l);
+      }
+      // --- a repeat's rows, counted ------------------------------------------
+      if (l.kind === 'repeat' && l.repeatOf && l.repeatOf.length && l.repeatFrom >= 1 && l.repeatTo >= l.repeatFrom &&
+          !l.counts && l.repeatTo - l.repeatFrom < 400) {
+        var start = l.prevCount, n = l.repeatTo - l.repeatFrom + 1, deltas = [], ok = typeof start === 'number';
+        var evenRep = /\beven\b/i.test(tx) && !STRETCH_SHAPES_RE.test(tx);
+        for (var k = 0; ok && k < l.repeatOf.length; k++) {
+          var d = evenRep ? 0 : crochetRowDelta(lines, l.section, l.repeatOf[k]);
+          if (d === null) ok = false; else deltas.push(d);
+        }
+        var counts = [];
+        if (ok) {
+          var run = start;
+          for (var q = 0; q < n; q++) { run += deltas[q % deltas.length]; counts.push(run); }
+          if (typeof l.printedEnd === 'number' && counts[n - 1] !== l.printedEnd) ok = false;
+        }
+        if (!ok) {
+          counts = [];
+          for (var q2 = 0; q2 < n; q2++) counts.push(null);
+          if (typeof l.printedEnd === 'number') {
+            counts[n - 1] = l.printedEnd;
+            // "Rep 3rd to 5th rows 3 times more. 22 (23-...) X-sts." after a 5th
+            // row of 17: each working ends 2 more (19, 21, 23), so the last row of
+            // every working has its count; the rows inside it stay unknown
+            var bl = l.repeatOf.length, wk = n / bl, lastRef = l.repeatOf[bl - 1], lc = null;
+            for (var lr = 0; lr < lines.length; lr++) {
+              var lq = lines[lr];
+              if (lq.section === l.section && lq.kind === 'row' && inRange(lq, lastRef)) { lc = countAt(lq, lastRef); break; }
+            }
+            if (wk >= 2 && wk === Math.floor(wk) && typeof lc === 'number' && lastRef === l.repeatFrom - 1 &&
+                (l.printedEnd - lc) % wk === 0) {
+              var per0 = (l.printedEnd - lc) / wk;
+              for (var w2 = 1; w2 <= wk; w2++) counts[w2 * bl - 1] = lc + w2 * per0;
+              l.countsWhy = 'per-working';
+              l.countSource = 'computed';
+            }
+          }
+          else counts = null;
+        }
+        if (counts) {
+          l.counts = counts; l.countsFrom = l.repeatFrom; l.countsWhy = ok ? 'repeat' : 'printed-end';
+          if (ok) l.countSource = 'computed';
+        }
+      }
+      // --- "Next 6 rows: ... 88 (...) hdc at end of 6th row." ----------------
+      if (l.kind === 'row' && l.row >= 1 && l.rowEnd > l.row && !l.rowList && !l.counts && !l.repeatOf &&
+          typeof l.stitches === 'number' && l.countSource === 'explicit' && /^next\s+\d+\s+rows?\b/i.test(tx)) {
+        var N = l.rowEnd - l.row + 1, P = l.prevCount, c = l.stitches, per = null;
+        if (typeof P === 'number' && P > 0) {
+          if (typeof l.rowDelta === 'number' && P + N * l.rowDelta === c) per = l.rowDelta;
+          else if (l.rowDelta === undefined && (c - P) % N === 0 && /^next\s+\d+\s+rows?\b/i.test(tx)) per = (c - P) / N;
+        }
+        var cs = [];
+        for (var r2 = 1; r2 <= N; r2++) cs.push(per === null ? (r2 === N ? c : null) : P + r2 * per);
+        if (per === 0) continue;   // an even run: one count for every row, as before
+        l.counts = cs;
+        l.countsComputed = per !== null;
+        if (per === null) { l.printedEnd = c; l.count = null; }
+      }
+    }
+  }
+
+  /**
+   * "Size XS:" / "Continue ... until you have 34 sts remaining." / "Once you
+   * reach 34 sts, work even ... until Rnd 49" then "Size Small:" ...: each
+   * size's own block (the Wheat Stitch sleeves). A repeat in another size's
+   * block owns no rows; the maker's own block is one line with its words, on
+   * the rows the first block had claimed. Needs the size names (opts.sizes).
+   */
+  function crochetSizeBlocks(lines) {
+    if (!DOC_SIZES || !DOC_SIZES.length) return;
+    var scope = null, sec = null, freed = null, mine = null, i, l;
+    function close() {
+      if (mine && mine.rep && freed && mine.rep.repeatFrom > freed.from) {
+        var r = mine.rep;
+        r.text = mine.words.concat([trimLine(r.text)]).join(' ').replace(/\s+/g, ' ');
+        r.repeatFrom = freed.from;
+        r.repeatTo = r.repeatUntil >= freed.from ? r.repeatUntil : null;
+        r.repeatRows = r.repeatTo;
+        r.sizeBlock = true;
+        mine.notes.forEach(function (n) { n.consumed = true; });
+      }
+      mine = null;
+    }
+    for (i = 0; i < lines.length; i++) {
+      l = lines[i];
+      if (!l || l.consumed || l.omit) continue;
+      if (l.section !== sec) { close(); scope = null; freed = null; sec = l.section; }
+      var tx = trimLine(l.text);
+      if (!tx) continue;
+      if (l.kind === 'row' || l.kind === 'header' || l.kind === 'setup') { close(); scope = null; continue; }
+      var sc = l.kind === 'note' ? sizeScope(tx, DOC_SIZES) : null;
+      if (sc && sc.label) {
+        close();
+        scope = sc.indices;
+        if (scope && scope.indexOf(CUR_SIZE) >= 0) mine = { words: [tx], notes: [l], rep: null };
+        continue;
+      }
+      if (!scope) continue;
+      var ours = scope.indexOf(CUR_SIZE) >= 0;
+      if (l.kind === 'repeat') {
+        if (!ours) {
+          if (l.repeatFrom >= 1 && (!freed || l.repeatFrom < freed.from)) freed = { from: l.repeatFrom, to: l.repeatTo };
+          l.otherSize = true;
+          l.repeatFrom = null; l.repeatTo = null; l.repeatRows = null;
+        } else if (mine && !mine.rep) {
+          mine.rep = l;
+        }
+      } else if (ours && mine && !mine.rep) {
+        mine.words.push(tx);
+        mine.notes.push(l);
+      } else if (ours && mine && mine.rep && l.kind === 'note' && !SENTENCE_END_RE.test(trimLine(mine.rep.text))) {
+        // "... until Rnd 49, or until the" / "sleeve measures your desired length."
+        mine.rep.text = trimLine(mine.rep.text) + ' ' + tx;
+        l.consumed = true;
+      }
+    }
+    close();
+  }
+
+  // --- wave L (crochet-engine): the pattern's own title -------------------
+  var TITLE_SKIP_RE = /^(?:shop\s+kit|free\s+pattern|pattern(?:\s+only)?|only|designer|designed\s+by\b.*|by\s+\S.*|crochet\s+(?:garment|pattern|patterns|design)|(?:super\s+)?(?:bulky|chunky|light|medium|fine|super\s+fine|lace|worsted|dk|aran)|(?:crochet\s+i\s+)?skill\s+level\b.*|level\b.*|easy|beginner|intermediate|experienced)$/i;
+  var TITLE_NOUN_RE = /\b(?:crochet|cardigan|pullover|sweater|jumper|top|tee|hat|beanie|cowl|scarf|shawl|wrap|blanket|throw|afghan|socks?|mittens?|mitts|gloves?|bag|tote|basket|pillow|cushion|amigurumi|toy|doll|vest|poncho|dress|skirt|jacket|coat|hood|hoodie|bee|bear|bunny|cat|dog)\b/i;
+  var TITLE_STOP_RE =/^(?:abbreviations?|materials?|supplies|you\s+will\s+need|sizes?|gauge|tension|notes?|instructions|size|finished)\b/i;
+
+  /**
+   * The title the pattern prints at the top of its first page ("Amigurumi Bee",
+   * "Wheat Stitch Crochet Cardigan", "Log Cabin Pullover"), or null when the
+   * first page opens on anything else (the shell then tidies the file name).
+   */
+  function patternTitle(text) {
+    var s = normUnicode(String(text || ''));
+    var at = s.indexOf('=== PAGE 1 ===');
+    if (at >= 0) s = s.slice(at + 14);
+    var raws = s.split(/\r\n|\r|\n/), parts = [], seen = 0;
+    for (var i = 0; i < raws.length && seen < 8; i++) {
+      var t = trimLine(raws[i]).replace(/[™®©]/g, '').replace(/\s+/g, ' ').trim();
+      if (!t) { if (parts.length) break; continue; }
+      if (/^===\s*page\b/i.test(t)) break;
+      seen++;
+      if (TITLE_STOP_RE.test(t)) break;
+      // "Crochet Mesh Cardigan PAC0129-034206M | April 12, 2026": the name before the code
+      t = t.replace(/\s+[A-Z]{2,}\d[\w-]*\b.*$/, '').replace(/\s*\|.*$/, '').trim();
+      if (!t || TITLE_SKIP_RE.test(t) || /^\d+$/.test(t)) { if (parts.length) break; continue; }
+      if (/\d/.test(t) || /[.:;!?]$/.test(t) || /[,:;]/.test(t) || t.split(' ').length > 6) { if (parts.length) break; return null; }
+      // a second line joins only when it carries on the name ("Wheat Stitch" /
+      // "Crochet Cardigan"), never a designer's name under it
+      if (parts.length && !TITLE_NOUN_RE.test(t)) break;
+      parts.push(t);
+      if (parts.length >= 3) break;
+    }
+    if (!parts.length) return null;
+    var title = parts.join(' ').replace(/\s+pattern$/i, '').trim();
+    if (title.length < 3 || title.length > 60) return null;
+    // LOG CABIN PULLOVER -> Log Cabin Pullover
+    if (title === title.toUpperCase()) title = title.toLowerCase().replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
+    return title;
+  }
+
+  /** The words stop mid-instruction (a preposition, an open starred repeat). */
+  function instructionOpen(instr) {
+    var s = String(instr || '').replace(/\s+$/, '');
+    if (!s || GW_TERM_RE.test(s)) return false;
+    return (GW_DANGLE_RE.test(s) && !SENTENCE_END_RE.test(s)) || openStar(s);
+  }
+
+  // "1 hdc in sp between next 2 hdc. Rep from * to last hdc." (Yarnspirations'
+  // hdc-between-stitches fabric): one stitch per space, so a row of P stitches
+  // has P - 1 spaces and the row's change is fixed by its two ends
+  var BETWEEN_RE = /\bsp\s+between\s+next\s+2\s+(?:hdc|sc|dc|tr|sts?)\b[^*]*\brep(?:eat)?\s+from\s*\*/i;
+  var BW_ST = '(?:hdc|sc|dc|tr)';
+  var BW_ANY = '(?:hdc|sc|dc|tr|sts?)';
+
+  /**
+   * What one row of the "sp between" fabric adds to the row below it, or null
+   * when its ends are anything but the forms read here (then no count at all).
+   * Row of P stitches: chain-made stitches + head + (P - head spaces - L) +
+   * tail, where the repeat runs "to last L" stitches.
+   */
+  function betweenDelta(instr) {
+    var s = String(instr || '').replace(/\s+/g, ' ').toLowerCase();
+    // "ch 28 (28-30-30-32-32)" / "next 25 (25-27-...) ch": this size's number
+    var bad = false;
+    s = s.replace(/(\d+)\s*\(\s*(\d+(?:\s*[-,]\s*\d+)+)\s*\)/g, function (all, a, rest) {
+      var list = [num(a)];
+      rest.split(/\s*[-,]\s*/).forEach(function (x) { if (num(x) !== null) list.push(num(x)); });
+      var v = pickSize(list, CUR_SIZE);
+      if (v === null) { bad = true; return all; }
+      return String(v);
+    });
+    if (bad) return null;
+    var star = s.indexOf('*');
+    if (star < 0) return null;
+    var head = s.slice(0, star), rest = s.slice(star + 1);
+    var chainN = 0, headN = 0, headSp = 0, m;
+    var cre = new RegExp('(\\d+)\\s*' + BW_ST + '\\s+in\\s+(?:the\\s+)?(?:(\\d+)(?:st|nd|rd|th)\\s+ch\\s+from\\s+hook|each\\s+of\\s+(?:the\\s+)?next\\s+(\\d+)\\s+ch|next\\s+ch\\b)', 'g');
+    var hc = head;
+    while ((m = cre.exec(head)) !== null) {
+      chainN += m[3] ? +m[1] * +m[3] : +m[1];
+      hc = hc.replace(m[0], ' ');
+    }
+    var h1 = new RegExp('(\\d+)\\s*' + BW_ST + '\\s+in\\s+(?:the\\s+)?sp\\s+between\\s+first\\s+2\\s+' + BW_ANY + '\\b').exec(hc);
+    var h2 = new RegExp(BW_ST + '2tog\\s+over\\s+sp\\s+between\\s+first\\s+2\\s+' + BW_ANY + '\\s+and\\s+next\\s+2\\s+' + BW_ANY + '\\b').exec(hc);
+    if (h1) { headN = +h1[1]; headSp = 1; hc = hc.replace(h1[0], ' '); }
+    else if (h2) { headN = 1; headSp = 2; hc = hc.replace(h2[0], ' '); }
+    // what is left of the head may only be the side tag and the turning chain
+    if (/[a-z0-9]/.test(hc.replace(/\((?:rs|ws)\)|\bch\s+\d+\b|\bturn\b|[.,;:]/g, ' ').replace(/\b(?:ch|from|hook)\b/g, ' '))) return null;
+    var rr = new RegExp('^\\s*1\\s*' + BW_ST + '\\s+in\\s+(?:the\\s+)?sp\\s+between\\s+next\\s+2\\s+' + BW_ANY + '\\s*[.,;]?\\s*rep(?:eat)?\\s+from\\s*\\*\\s*to\\s+last\\s+(?:(\\d+)\\s+)?' + BW_ANY + '\\s*[.,;]?').exec(rest);
+    if (!rr) return null;
+    var L = rr[1] ? +rr[1] : 1;
+    var tail = rest.slice(rr[0].length);
+    var t1 = new RegExp('^\\s*(\\d+)\\s*' + BW_ST + '\\s+in\\s+(?:the\\s+)?last\\s+' + BW_ANY + '\\s*[.,;]?').exec(tail);
+    var t2 = new RegExp('^\\s*' + BW_ST + '2tog\\s+over\\s+sp\\s+between\\s+last\\s+2\\s+' + BW_ANY + '\\s+and\\s+last\\s+' + BW_ANY + '\\s*[.,;]?').exec(tail);
+    var tailN;
+    if (t1 && L === 1) { tailN = +t1[1]; tail = tail.slice(t1[0].length); }
+    else if (t2 && L === 2) { tailN = 1; tail = tail.slice(t2[0].length); }
+    else return null;
+    if (/[a-z0-9]/.test(tail.replace(/\bturn\b|[.,;]/g, ''))) return null;
+    return chainN + headN - headSp - L + tailN;
   }
 
   // A wrapped row: the line below carries the rest of the instruction.
@@ -3463,6 +3992,10 @@
       return sec;
     }
 
+    // wave L (crochet-engine): the document says the garment is one piece
+    var onePiece = IS_CROCHET && ONE_PIECE_RE.test(String(text || '').replace(/\s+/g, ' '));
+    // (a knitting pattern read by the crochet counter gets none of wave L's garment rules that add rows)
+    if (RUN && IS_CROCHET) { try { var dh0 = dialectHints(String(text || '')); RUN.docKnit = !!(dh0 && dh0.craft === 'knit'); } catch (eDh) { RUN.docKnit = false; } }
     var cur = openSection('', 1, 0);
     // (rows never go back into a part before this one - see groupStartsSection)
     var sectionFloor = 0;
@@ -3627,6 +4160,49 @@
           }
         }
         if (cur.closedByFinish !== undefined && cur.closedByFinish !== false) cur = pendingHeader() ? openSectionAtRow(i) : openAfterFinish(i);
+        // wave L (crochet-engine): a garment worked in one piece ("Cardigan is
+        // worked side to side in 1 piece") restarts its "1st row" under a
+        // shaping heading ("Shape sleeve: 1st row: (RS)."): the same piece goes
+        // on, so the numbering goes on and the heading is a section inside it
+        if (IS_CROCHET && onePiece && cur.onePieceOff && cls.marker.row > 1 && !cls.marker.rowOffset &&
+            cls.marker.row + cur.onePieceOff === Math.max(cur.lastRow || 0, cur.repeatEnd || 0) + 1) {
+          // ("2nd row:" after the restarted "1st row" goes on the same way)
+          var qm0 = cls.marker, qm1 = {}, qOff = cur.onePieceOff;
+          for (var qmk in qm0) if (Object.prototype.hasOwnProperty.call(qm0, qmk)) qm1[qmk] = qm0[qmk];
+          qm1.row = qm0.row + qOff; qm1.rowEnd = qm0.rowEnd + qOff; qm1.rowOffset = qOff;
+          if (qm0.rowList) qm1.rowList = qm0.rowList.map(function (r) { return r + qOff; });
+          cls.marker = qm1;
+        }
+        if (IS_CROCHET && onePiece && cur.hasRow && cls.marker.row === 1 && !cls.marker.rowOffset) {
+          var shapeEntries = [];
+          var shAfter = cur.lastRowLine !== null ? cur.lastRowLine : -1;
+          var shOk = true;
+          for (var sg = 0; sg < group.entries.length; sg++) {
+            var se = group.entries[sg];
+            if (se.used) continue;
+            if (SHAPE_HEAD_RE.test(se.name)) shapeEntries.push(se);
+            else if (se.line > shAfter) shOk = false;
+          }
+          // (only when the rows before it are all known: a repeat whose
+          // times could not be read leaves the numbering unknowable)
+          for (var sk2 = (cur.lastRowLine === null ? 0 : cur.lastRowLine); shOk && sk2 < lines.length; sk2++) {
+            var sl2 = lines[sk2];
+            if (!sl2 || sl2.section !== cur.index || sl2.kind !== 'repeat' || sl2.consumed) continue;
+            if (!(sl2.repeatTimes >= 1) && !(sl2.repeatUntil >= 1) && !STRETCH_TEXT_RE.test(trimLine(sl2.text)) &&
+                !(cur.repeatEnd > (cur.lastRow || 0))) shOk = false;
+          }
+          if (shOk && (shapeEntries.length || cur.onePiece)) {
+            var pOff = Math.max(cur.lastRow || 0, cur.repeatEnd || 0);
+            var pm0 = cls.marker, pm1 = {};
+            for (var pmk in pm0) if (Object.prototype.hasOwnProperty.call(pm0, pmk)) pm1[pmk] = pm0[pmk];
+            pm1.row = pm0.row + pOff; pm1.rowEnd = pm0.rowEnd + pOff; pm1.rowOffset = pOff;
+            if (pm0.rowList) pm1.rowList = pm0.rowList.map(function (r) { return r + pOff; });
+            cls.marker = pm1;
+            shapeEntries.forEach(function (se2) { se2.used = true; });
+            cur.onePiece = true;
+            cur.onePieceOff = pOff;
+          }
+        }
         cur = sectionForRow(cls.marker.row, i, cls.marker);
         L.row = cls.marker.row; L.rowEnd = cls.marker.rowEnd; L.kind = 'row';
         if (cls.marker.rowList) {
@@ -3651,6 +4227,8 @@
           var c4 = classify(ct4, size, heads);
           if (c4.marker || c4.header || c4.setup || c4.nameRow) break;
           if (PROFILE.joinRepeatWraps && (c4.nextRow || c4.repeat)) break;
+          // (knitting, wave L: "...9 times more. (64 sts)" is a finished sentence)
+          if (PROFILE.joinRepeatWraps && /[.!?]\s*\(\s*\d+(?:\s*\([^)]*\)|\s*[,\-]\s*\d+)*\s*(?:sts?|stitches)\s*\)\s*$/i.test(rt)) break;
           rt = rt + ' ' + ct4;
           joined4.push(j4);
           g4++;
@@ -3710,6 +4288,14 @@
                 rEnd = rp.untilRows;
               } else if (rp.times >= 1 && !rp.untilLength) {
                 rEnd = lastR + (rp.times - (rp.more ? 1 : 0)) * blk;
+                // wave L (crochet-engine): "Rep last 2 rows 2 times more, then 1st
+                // row once." - one more row, the block's first (Patons V-neck:
+                // the "Next 2 rows" were one row early)
+                var thn = IS_CROCHET ? /\bthen\s+(?:work\s+)?(?:the\s+)?(\d+)(?:st|nd|rd|th)\s+(?:row|rnd|round)\s+once\b/i.exec(rt) : null;
+                if (thn && blk >= 2 && L.repeatOf && +thn[1] === 1 && rp.startRow === L.repeatOf[0]) {
+                  rEnd += 1;
+                  L.repeatThenOnce = true;
+                }
               }
               L.repeatAfter = lastR;
               // Wave F (03 #5): "Cont even in pat until work from beg measures
@@ -3744,6 +4330,13 @@
               }
             }
           }
+        }
+        // wave L (crochet-engine): the count the piece stands on after the
+        // repeat is the rows' own change times the workings, else unknown -
+        // never the last written row's (a shaping repeat moved it on)
+        if (IS_CROCHET) {
+          L.prevCount = cur.prevCount === undefined ? null : cur.prevCount;
+          cur.prevCount = crochetRepeatEnd(lines, cur, L, rp, t);
         }
       } else if (cls.nextRow) {
         if (PROFILE.headerStartsPart && (cur.hasRow || cur.hasSetup) && pendingHeader()) { cur = openSectionAtRow(i); L.section = cur.index; }
@@ -3815,9 +4408,24 @@
       // --- wrapped rows: merge the continuation lines into this one -------
       var lastIdx = i;
       if (isRow || isSetup) {
-        var guard = 0, j2 = i + 1;
-        while (guard < (PROFILE.wrapLimit || 3) && j2 < raws.length) {
+        var guard = 0, j2 = i + 1, gwLimit = 0;
+        while (guard < Math.max(PROFILE.wrapLimit || 3, gwLimit) && j2 < raws.length) {
           var ct = trimLine(raws[j2]);
+          // wave L (crochet-engine): a garment row the PDF wrapped mid-instruction
+          // ("1st row: (RS). Ch 2. 2 hdc in sp between first 2 hdc." / "*1 hdc in sp
+          // between next 2 hdc." / "Rep from * to last hdc. 2 hdc in last" / "hdc.
+          // Turn.") is one row: joined until it turns, then its own count line
+          // ("88 (...) hdc rem."). Crochet only (a profile with its own `continues`
+          // keeps its rules). Caron Shape Sleeve row 1 read "≈ 2" off its first line.
+          if (IS_CROCHET && ct && garmentWrap(t.slice(prefixLen), ct) &&
+              (classify(ct, size, heads).note || (GW_ROWREF_RE.test(ct) && /\bat\s+end\s+of\s*$/i.test(t)))) {
+            gwLimit = guard + 12;
+            t = t.replace(/\s+$/, '') + ' ' + ct;
+            consumed[j2] = true;
+            lastIdx = j2;
+            j2++; guard++;
+            continue;
+          }
           // "...Turn. 5 (5-5-6-" / "6-7) shells.": the line broke inside a
           // size list, so the next line is the rest of it whatever it looks
           // like (wave E, crochet-bernat-lace-cardigan SLEEVES).
@@ -3886,6 +4494,22 @@
         if (after) {
           var nt = after[1].replace(/\s+/g, ' ').replace(/\s+\./g, '.').trim();
           if (nt) L.notes.push(nt);
+        }
+      }
+
+      // wave L (crochet-engine): "Rep last 2 rows 11 times more." / "64
+      // (64-68-68-72-72) hdc. Place first set of markers ...": the total under
+      // a repeat is what the repeat ends on
+      if (IS_CROCHET && L.kind === 'note' && L.stitches !== null && !L.sizeUnresolved && REPEAT_TOTAL_RE.test(t)) {
+        for (var rq0 = lines.length - 2; rq0 >= 0; rq0--) {
+          var pq = lines[rq0];
+          if (pq.consumed || !trimLine(pq.text) || pq.omit || pq.photo) continue;
+          if (pq.kind === 'repeat' && pq.section === cur.index) {
+            pq.printedEnd = L.stitches;
+            cur.prevCount = L.stitches;
+            L.repeatTotal = true;
+          }
+          break;
         }
       }
 
@@ -3996,6 +4620,22 @@
           // The printed list is not one number per size (see SIZE_COUNT), so
           // there is nothing honest to work the row out from either.
           L.computed = null;
+        } else if (IS_CROCHET && BETWEEN_RE.test(instr)) {
+          // wave L (crochet-engine): "1 hdc in sp between next 2 hdc" rows are
+          // worked out by their own rule, or not at all (never a half reading)
+          var bwd = betweenDelta(instr);
+          L.rowDelta = bwd;
+          L.computed = bwd !== null && cur.prevCount >= 4 ? cur.prevCount + bwd : null;
+        } else if (IS_CROCHET && instructionOpen(instr)) {
+          // the words stop mid-instruction: no count from half a row
+          L.computed = null;
+        } else if (IS_CROCHET && (cur.prevCount === null || cur.prevCount === undefined) && isRow &&
+                   /\brep(?:eat)?\s+from\s*\*[^.;]*\b(?:around|across|to\s+end)\b|\b(?:in\s+each\s+st|sts?)\s+around\b|\b(?:in|between)\s+(?:each|spaces?\s+between\s+each)\b[^.;]*\bto\s+(?:the\s+)?(?:last|end)\b/i.test(instr) &&
+                   !/\b(?:mr|magic|ring|circle)\b/i.test(instr)) {
+          // "...rep from * around" with no count to go round: the words alone
+          // say how a round is worked, not how many stitches it has (the hex
+          // socks' leg round read ≈ 7)
+          L.computed = null;
         } else {
           L.computed = evaluate(instr, cur.prevCount);
         }
@@ -4003,6 +4643,17 @@
         // replayed against a count it was not written for can go negative
         // (wave E, Lion Brand Left Shoulder "Rows 8 and 9" read -5).
         if (L.computed !== null && L.computed < 0) { L.computed = null; L.counts = null; }
+        // wave L (crochet-engine, coordinator's round 3): a shell / granny /
+        // cluster / mesh round with no printed count is ≈ only when every
+        // instruction in it is read; the reader cannot vouch for groups worked
+        // into one place, chain spaces and skips ("(tr, dc, hdc, sc) in same ch-3
+        // sp", "(3 dc, ch 3, 3 dc) all in next sc"), so it gives no count and
+        // the counter shows the sentence (Premier wrap rows 3-44 read ≈ 405, the
+        // pattern makes 101 shells; Persian Tiles rnd 3 read ≈ 24, it makes 36)
+        if (IS_CROCHET && L.computed !== null && L.stitches === null && !refs && typeof L.rowDelta !== 'number' &&
+            !(RUN && RUN.docKnit) && SHELL_ROUND_RE.test(instr)) {
+          L.computed = null; L.counts = null; L.countUnsure = 'shell';
+        }
         // a craft profile reads what else the row says (knitting: side, markers,
         // "8 sts inc", short rows...) and may settle the computed count
         if (PROFILE.lineCount) {
@@ -4041,6 +4692,10 @@
         if (L.count !== null) cur.prevCount = L.count;
         // ...and the rows after it cannot be counted from a stale number.
         else if (L.sizeUnresolved) cur.prevCount = null;
+        // wave L (crochet-engine): nor after a shaping row the app could not
+        // count ("Sl st across first 4 sts ... Leave rem 4 sts unworked.")
+        // (any turned row the app could not count: the next row is not counted from a stale number)
+        else if (IS_CROCHET && isRow && /\bturn\b/i.test(instr) && !(RUN && RUN.docKnit)) cur.prevCount = null;
         if (isRow) {
           cur.hasRow = true;
           // a section needs real instructions, not just numbered lines
@@ -4178,7 +4833,7 @@
       if (rl.repeatUntil >= from) {
         rl.repeatTo = rl.repeatUntil;
       } else if (rl.repeatTimes >= 1) {
-        rl.repeatTo = from + (rl.repeatTimes - (rl.repeatMore ? 1 : 0)) * rl.repeatOf.length - 1;
+        rl.repeatTo = from + (rl.repeatTimes - (rl.repeatMore ? 1 : 0)) * rl.repeatOf.length - 1 + (rl.repeatThenOnce ? 1 : 0);
       } else {
         rl.repeatTo = null;
       }
@@ -4219,7 +4874,9 @@
       // a connector continues the paragraph - unless the next line is itself
       // a fresh instruction ("Colour change to yellow")
       if (para && para.section === n.section && para.lastIdx === j - 1 &&
-          CONNECTOR_RE.test(para.text) && !NOTE_KEY_RE.test(tx)) {
+          // (wave L, crochet: "Add safety eyes (see photo) and" / "start stuffing" -
+          // a lowercase line after a connector is the same sentence going on)
+          CONNECTOR_RE.test(para.text) && (!NOTE_KEY_RE.test(tx) || (IS_CROCHET && /^[a-z]/.test(tx)))) {
         para.text += ' ' + tx;
         para.lastIdx = j;
       } else {
@@ -4271,6 +4928,17 @@
       }
       if (target) target.notes.push(p.text);
     });
+    // wave L (crochet-engine): the note lines a row now carries as one note
+    // (a paragraph the PDF printed over two lines) say so, so the pattern
+    // sheet shows the note once, under its row (`Line.noteAttached`)
+    if (IS_CROCHET) {
+      var onRows = Object.create(null);
+      lines.forEach(function (l2) { if (l2.kind === 'row' || l2.kind === 'setup') (l2.notes || []).forEach(function (n) { onRows[n] = 1; }); });
+      paras.forEach(function (p) {
+        if (!onRows[p.text]) return;
+        for (var q = p.firstIdx; q <= p.lastIdx; q++) if (lines[q] && lines[q].kind === 'note') lines[q].noteAttached = true;
+      });
+    }
 
     // wave G: the group a line falls under - the last group heading above it
     var gLines = Object.keys(groups.at).map(Number).sort(function (a, b) { return a - b; });
@@ -4279,6 +4947,7 @@
       for (var q = 0; q < gLines.length && gLines[q] <= ln; q++) g = groups.at[gLines[q]];
       return g;
     }
+    if (IS_CROCHET) crochetPostParse(lines, text, size);
     if (PROFILE.postParse) PROFILE.postParse(lines, { sections: sections, text: text, opts: opts, size: size }, E);
     lines.meta = {
       sections: sections.map(function (s) {
@@ -4290,6 +4959,7 @@
         };
         // (a part a profile offers without numbered rows - see isRealSection)
         if (s.offer) ms.offer = true;
+        if (s.onePiece) ms.onePiece = true;   // wave L (crochet-engine)
         return ms;
       }),
       groups: groups.names.slice(),
@@ -4350,7 +5020,18 @@
       if (rl.countsFrom >= 1 && rl.counts) {
         c = rl.counts[row - rl.countsFrom];
         if (typeof c === 'number' && isFinite(c)) return c;
+        // wave L (crochet-engine): a repeat whose rows' counts were worked out
+        // and this one could not be says "not known", never the count of the
+        // row it repeats (that row was another working of the shaping)
+        if (IS_CROCHET && rl.countsWhy && row - rl.countsFrom < rl.counts.length) return null;
       }
+      // ...and a size's own block that shapes ("decreasing ... until you have
+      // 36 sts") has no count from the row it names
+      if (IS_CROCHET && rl.sizeBlock && STRETCH_SHAPES_RE.test(String(rl.text || '')) && !rl.counts) return null;
+      // ...and the count of the row a repeat names is this row's only when
+      // that row keeps the count ("Rep 3rd to 5th rows 3 times more" grows by
+      // 2 every working: row 8 is not row 5's 17)
+      if (IS_CROCHET && !rl.refEven) return null;
       var ref = refRowOf(rl, row);
       var src = (ref === null) ? null : refLineAt(lines, rl.section, ref);
       if (src) {
@@ -4483,6 +5164,13 @@
         body.push(trimLine(l.text));
         own.push(l);
       }
+      // wave L (crochet-engine): a one-piece garment's piece carries the
+      // pattern's own "worked ... in 1 piece" sentence, so reading the part on
+      // its own keeps its shaping headings as sections and its numbering whole
+      if (IS_CROCHET && s.onePiece && !ONE_PIECE_RE.test(body.join(' '))) {
+        var ops = ONE_PIECE_SENT_RE.exec(String(text).replace(/\s+/g, ' '));
+        if (ops) body.unshift(ops[0].replace(/^note\s*:\s*/i, ''));
+      }
       return {
         name: s.name, makeCount: s.makeCount, text: body.join('\n'),
         placement: '', startLine: s.startLine, lines: own, group: s.group || null
@@ -4569,6 +5257,9 @@
         var m = SAME_AS_RE.exec(cand);
         // the phrase has to START on this line; the next one only finishes it
         if (m && m.index >= ls[i].length) m = null;
+        // (knitting only, wave L: "when armhole measures same as back" is a
+        // length, never the Back's rows copied in; crochet has no such hook)
+        if (m && PROFILE.sameAsSkip && PROFILE.sameAsSkip(cand.slice(Math.max(0, m.index - 60), m.index + m[0].length))) m = null;
         var j = m ? sameAsTarget(out, k, m[1]) : -1;
         if (j < 0) { res.push(ls[i]); continue; }
         var spill = m.index + m[0].length > ls[i].length && i + 1 < ls.length;
@@ -7557,6 +8248,8 @@
     stuffingHint: stuffingHint,
     // wave H: the abbreviations this pattern uses, and which craft reads it
     glossary: glossary,
+    // wave L (crochet-engine): the pattern's own printed title, or null
+    title: patternTitle,
     craft: PROFILE.id,
     version: ENGINE_VERSION + '/' + PROFILE.id + (PROFILE.version ? '-' + PROFILE.version : '')
   };
