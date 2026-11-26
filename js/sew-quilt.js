@@ -48,6 +48,7 @@
     return Math.sqrt(dx * dx + dy * dy);
   }
   function centre(b) { return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 }; }
+  function within(p, b) { return !!(p && b && p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1); }
   function polyBox(poly) {
     var b = null;
     for (var i = 0; i < poly.length; i++) {
@@ -145,6 +146,113 @@
   }
 
   /**
+   * Wave L: blocks printed with the same label (Harmony's four B3, four C) are one size. The
+   * nearest-label rule hands a block the sashing and border pieces beside it, so every copy is
+   * cut to a window of the copies' smallest width and smallest height, placed by where the label
+   * sits in the copy that has that size (as printed or turned over, whichever holds the most
+   * pieces). Pieces inside a copy's window are its own, whoever had them; the rest is sashing.
+   * Then gridSnap: the copies' edges are the medallion's grid, and every other labelled block
+   * owns the grid cell its label is printed in.
+   */
+  function trimToTwins(blocks, patches) {
+    function inside(pb, w) { return pb.x0 >= w.x0 && pb.x1 <= w.x1 && pb.y0 >= w.y0 && pb.y1 <= w.y1; }
+    function take(b, list) {
+      // b keeps exactly `list`: taken from any other block, its own others let go (sashing)
+      b.patches.forEach(function (pi) { if (list.indexOf(pi) < 0) patches[pi].block = null; });
+      list.forEach(function (pi) {
+        var was = patches[pi].block;
+        if (was && was !== b.id) blocks.forEach(function (o) { if (o.id === was) o.patches = o.patches.filter(function (x) { return x !== pi; }); });
+        patches[pi].block = b.id;
+      });
+      b.patches = list.slice();
+    }
+    var twinBoxes = [];
+    // two passes: the first measures the copies by their first (bloated) boxes, the second by the
+    // corrected ones
+    for (var pass = 0; pass < 2; pass++) {
+    twinBoxes = [];
+    blocks.forEach(function (b) { var bb = null; b.patches.forEach(function (pi) { bb = union(bb, patches[pi].box); }); b.box = bb; });
+    var byLabel = {};
+    blocks.forEach(function (b) { if (b.patches.length && b.at) (byLabel[b.label] = byLabel[b.label] || []).push(b); });
+    Object.keys(byLabel).forEach(function (lab) {
+      var twins = byLabel[lab];
+      if (twins.length < 2) return;
+      var wT = null, hT = null;
+      twins.forEach(function (b) {
+        if (!wT || bw(b.box) < bw(wT.box)) wT = b;
+        if (!hT || bh(b.box) < bh(hT.box)) hT = b;
+      });
+      var W = bw(wT.box), H = bh(hT.box);
+      var dxs = [wT.at.x - wT.box.x0, wT.box.x1 - wT.at.x], dys = [hT.at.y - hT.box.y0, hT.box.y1 - hT.at.y];
+      var plans = twins.map(function (b) {
+        var best = null, bestList = [];
+        dxs.forEach(function (dx) {
+          dys.forEach(function (dy) {
+            var w = { x0: b.at.x - dx - 2, y0: b.at.y - dy - 2, x1: b.at.x - dx + W + 2, y1: b.at.y - dy + H + 2 }, got = [];
+            patches.forEach(function (p, pi) { if (inside(p.box, w)) got.push(pi); });
+            if (got.length > bestList.length) { bestList = got; best = w; }
+          });
+        });
+        return { b: b, w: best, list: bestList };
+      });
+      // every copy found a fair share of pieces: apply (else leave the label as it was)
+      var most = 0;
+      plans.forEach(function (p) { most = Math.max(most, p.list.length); });
+      if (!plans.every(function (p) { return p.w && p.list.length >= most * 0.6; })) return;
+      plans.forEach(function (p) { take(p.b, p.list); twinBoxes.push(p.w); });
+    });
+    }
+    gridSnap(blocks, patches, twinBoxes, take);
+    blocks.forEach(function (b) {
+      var bb = null;
+      b.patches.forEach(function (pi) { bb = union(bb, patches[pi].box); });
+      b.box = bb;
+    });
+  }
+
+  /** The grid the corrected copies draw, and every other labelled block in its own cell. */
+  function gridSnap(blocks, patches, twinBoxes, take) {
+    if (twinBoxes.length < 4) return;
+    function edges(vals) {
+      vals.sort(function (a, b) { return a - b; });
+      var out = [];
+      vals.forEach(function (v) { if (!out.length || v - out[out.length - 1] > 6) out.push(v); });
+      return out;
+    }
+    var xs = [], ys = [];
+    twinBoxes.forEach(function (w) { xs.push(w.x0 + 2, w.x1 - 2); ys.push(w.y0 + 2, w.y1 - 2); });
+    xs = edges(xs); ys = edges(ys);
+    if (xs.length < 3 || ys.length < 3) return;
+    function cellOf(pt) {
+      for (var i = 0; i + 1 < xs.length; i++) for (var j = 0; j + 1 < ys.length; j++) {
+        if (pt.x >= xs[i] && pt.x <= xs[i + 1] && pt.y >= ys[j] && pt.y <= ys[j + 1]) return { x0: xs[i] - 3, x1: xs[i + 1] + 3, y0: ys[j] - 3, y1: ys[j + 1] + 3, key: i + ',' + j };
+      }
+      return null;
+    }
+    var twinCells = {};
+    blocks.forEach(function (b) { if (b.at && b.patches.length && twinBoxes.some(function (w) { return within(b.at, w); })) { var c = cellOf(b.at); if (c) twinCells[c.key] = 1; } });
+    var plan = [], used = {};
+    blocks.forEach(function (b) {
+      if (!b.at || twinBoxes.some(function (w) { return within(b.at, w); })) return;
+      var c = cellOf(b.at);
+      if (!c || twinCells[c.key]) return;
+      if (used[c.key]) { used[c.key] = 'clash'; return; }
+      used[c.key] = 1;
+      plan.push({ b: b, c: c });
+    });
+    plan = plan.filter(function (p) { return used[p.c.key] !== 'clash'; });
+    plan.forEach(function (p) {
+      var list = [];
+      patches.forEach(function (q, pi) {
+        var cc = polyCentroid(q.poly);
+        if (cc.x >= p.c.x0 && cc.x <= p.c.x1 && cc.y >= p.c.y0 && cc.y <= p.c.y1 &&
+            q.box.x0 >= p.c.x0 - 2 && q.box.x1 <= p.c.x1 + 2 && q.box.y0 >= p.c.y0 - 2 && q.box.y1 <= p.c.y1 + 2) list.push(pi);
+      });
+      if (list.length) take(p.b, list);
+    });
+  }
+
+  /**
    * SewQuilt.fromShapes(pageInfo, fabric, opts) -> QuiltModel | null
    * pageInfo needs `shapes` (SewFigures.readPages(.., {shapes:true})) and `lines`.
    */
@@ -214,6 +322,17 @@
     });
     // The quilt's own outline (a big shape spanning the whole top) is a background, not a patch.
     patches = patches.filter(function (p) { return !(area(p.box) > area(qb) * 0.9 && patches.length > 8); });
+    // Wave L: a big picture clipped behind a corner that reaches past the quilt's own pieces into
+    // the page margin (Harmony's four corner prints) is page decoration, not a patch: drawn, it
+    // put white rectangles outside the top once every block was made.
+    var core = null;
+    patches.forEach(function (p) { if (area(p.box) < area(qb) * 0.04) core = union(core, p.box); });
+    if (core && area(core) > area(qb) * 0.5) {
+      patches = patches.filter(function (p) {
+        if (area(p.box) < area(qb) * 0.04) return true;
+        return !(p.box.x0 < core.x0 - 3 || p.box.y0 < core.y0 - 3 || p.box.x1 > core.x1 + 3 || p.box.y1 > core.y1 + 3);
+      });
+    }
     patches.forEach(function (p, i) { p.id = 'p' + i; });
     if (patches.length < 4) return null;
 
@@ -267,8 +386,10 @@
           blocks[best].box = union(blocks[best].box, p.box);
         }
       });
+      trimToTwins(blocks, patches);
       blocks = blocks.filter(function (b) { return b.patches.length || b.cell; });
       blocks.forEach(function (b) {
+        b.labelAt = b.at ? { x: round2(b.at.x), y: round2(b.at.y) } : null;
         delete b.at;
         if (b.cell) { b.outline = b.cell.poly; b.box = union(b.box, b.cell.box); }
         delete b.cell;
@@ -382,7 +503,7 @@
    * Blocks sharing a label share their unit: 4 × B3 and "make 4 Unit 3" light one B3 per unit.
    */
   function progress(model, d, prev) {
-    var out = { byBlock: {}, done: 0, total: 0, mapping: 'order', newest: null };
+    var out = { byBlock: {}, done: 0, total: 0, mapping: 'order', newest: null, waitsFor: {} };
     if (!model) return out;
     d = d || {};
     var units = isArr(d.units) ? d.units : [], steps = isArr(d.steps) ? d.steps : [];
@@ -393,47 +514,63 @@
     var frac = blocks.map(function () { return null; });
     var mapped = 0;
     // 1. units ↔ labels
+    // Wave L: a "Block 2" counter makes the blocks labelled B2a, B2b, B2c, B2d when no block is
+    // labelled B2 itself (Harmony: one counter of 4 for the four lettered copies)
+    var byStem = {};
+    Object.keys(byLabel).forEach(function (k) {
+      var sm = /^(b\d{1,2})[a-z]$/.exec(k);
+      if (sm && !byLabel[sm[1]]) byStem[sm[1]] = (byStem[sm[1]] || []).concat(byLabel[k]);
+    });
     units.forEach(function (u) {
       var k = unitKey(u.name);
-      if (!k || !byLabel[k]) return;
-      var idx = byLabel[k], T = Math.max(1, num(u.target, 0)), D = Math.max(0, Math.min(T, num(u.done, 0)));
+      var idx0 = k ? (byLabel[k] || byStem[k]) : null;
+      if (!idx0) return;
+      var idx = idx0, T = Math.max(1, num(u.target, 0)), D = Math.max(0, Math.min(T, num(u.done, 0)));
       var per = T / idx.length;
       idx.forEach(function (bi, n) {
         frac[bi] = Math.max(0, Math.min(1, (D - n * per) / per));
+        out.waitsFor[blocks[bi].id] = { kind: 'unit', name: str(u.name), done: D, target: T };
       });
       mapped += idx.length;
     });
     if (mapped) out.mapping = 'units';
     // 1b. sew-core's quilt-top model: each labelled block with the printed step that makes it
     // (Sewing.quiltTop(d).blocks = [{label, step}]); the block is made when that step is done.
-    if (!mapped && window.Sewing && typeof window.Sewing.quiltTop === 'function') {
+    // (Wave L: also for the blocks no counter makes, when counters made the others: Harmony's B1
+    // panel, its cornerstones and borders are made by steps, not by a unit counter)
+    var unitMapped = mapped;
+    if (window.Sewing && typeof window.Sewing.quiltTop === 'function') {
       var qt = null;
       try { qt = window.Sewing.quiltTop(d); } catch (e) { qt = null; }
       var stepOf = {};
       ((qt && qt.blocks) || []).forEach(function (qb) { if (qb && qb.label && qb.step !== null && qb.step !== undefined) stepOf[qb.label] = qb.step; });
       blocks.forEach(function (b, bi) {
+        if (frac[bi] !== null) return;
         if (stepOf[b.label] === undefined) return;
         var hit = null;
         steps.forEach(function (s) { if (!hit && s && (s.n === stepOf[b.label])) hit = s; });
         if (!hit) return;
         frac[bi] = hit.done ? 1 : 0;
+        out.waitsFor[b.id] = { kind: 'step', steps: [hit.n], done: !!hit.done };
         mapped++;
       });
-      if (mapped) out.mapping = 'blocks';
+      if (mapped && !unitMapped) out.mapping = 'blocks';
     }
-    // 2. steps naming a block or row ('Join Row 3', 'Make Block B2a')
-    if (!mapped) {
+    // 2. steps naming a block or row ('Join Row 3', 'Make Block B2a'), for blocks still unmapped
+    if (!mapped || unitMapped) {
+      var stepMapped = 0;
       blocks.forEach(function (b, bi) {
         var lab = str(b.label);
-        if (!lab) return;
+        if (!lab || frac[bi] !== null) return;
         var re = /^row/i.test(lab) ? new RegExp('\\brows?\\s*' + lab.replace(/\D/g, '') + '\\b', 'i')
           : new RegExp('\\b(?:block|unit)?\\s*' + lab.replace(/[^A-Za-z0-9]/g, '') + '\\b');
         var named = steps.filter(function (s) { return s && re.test(str(s.text)); });
         if (!named.length || named.length > 3) return;
         frac[bi] = named.every(function (s) { return s.done; }) ? 1 : 0;
-        mapped++;
+        out.waitsFor[b.id] = { kind: 'step', steps: named.map(function (s) { return s.n; }), done: named.every(function (s) { return s.done; }) };
+        mapped++; stepMapped++;
       });
-      if (mapped) out.mapping = /^row/i.test(str(blocks[0] && blocks[0].label)) ? 'rows' : 'steps';
+      if (stepMapped && out.mapping === 'order') out.mapping = /^row/i.test(str(blocks[0] && blocks[0].label)) ? 'rows' : 'steps';
     }
     // 3. layout order of the overall fraction (the honest last resort, labelled as such)
     if (!mapped) {
@@ -503,6 +640,22 @@
     var anim = null, raf = 0, destroyed = false;
     var region = model.region || (model.pageW ? { x0: model.box.x0 * model.pageW, y0: model.box.y0 * model.pageH, x1: model.box.x1 * model.pageW, y1: model.box.y1 * model.pageH } : null);
     var mw = region ? bw(region) : (image ? image.width : 100), mh = region ? bh(region) : (image ? image.height : 100);
+    // Wave L: the app may pass the whole page picture (the kept page JPEG) rather than the quilt's
+    // own region (loadImage): drawn into the quilt's box it put the page margins beside the top
+    // and the colours in the wrong places. A picture with the page's proportions, not the
+    // quilt's, is cut to the quilt's region first.
+    function regionOf(img) {
+      if (!img || !region || !(model.pageW > 0) || !(img.width > 0)) return img;
+      var ir = img.width / img.height, pr = model.pageW / model.pageH, rr = mw / mh;
+      if (Math.abs(ir - pr) > pr * 0.03 || Math.abs(ir - rr) < rr * 0.03) return img;
+      var sx = region.x0 / model.pageW * img.width, sy = region.y0 / model.pageH * img.height;
+      var sw = mw / model.pageW * img.width, sh = mh / model.pageH * img.height;
+      var c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(sw)); c.height = Math.max(1, Math.round(sh));
+      try { c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height); } catch (e) { return img; }
+      return c;
+    }
+    image = regionOf(image);
     var paths2d = {};
     canvas.setAttribute('role', 'img');
     if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '0');
@@ -737,7 +890,7 @@
         canvas.setAttribute('aria-label', describe());
         schedule();
       },
-      setImage: function (img) { image = img; grey = null; schedule(); },
+      setImage: function (img) { image = regionOf(img); grey = null; schedule(); },
       setSwatches: function (map) { swatches = map || {}; schedule(); },
       fit: fit,
       zoomBy: function (f) { var r = canvas.getBoundingClientRect(); zoomAt(f, r.left + r.width / 2, r.top + r.height / 2); },

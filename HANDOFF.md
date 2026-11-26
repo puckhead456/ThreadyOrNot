@@ -2,7 +2,405 @@
 
 Crochet, knitting, cross-stitch and sewing counter PWA. Live: https://puckhead456.github.io/ThreadyOrNot/ (repo puckhead456/ThreadyOrNot, deploys from `main` via `.github/workflows/pages.yml`, ~1 minute). Local folder `C:\Users\mitch\CrochetBs` (folder name intentionally unchanged). Plain HTML/CSS/JS, **no build step, no modules, no framework**; one `window` global per file from an ES5 IIFE. Owner: puckhead456 (Windows user "mitch"). Started 2026-09-14; crafts expansion 2026-09-15/16.
 
-Read in this order: this file → `SPEC.md` (crochet + shell contract; the "Crafts" section points onward; "Wave K: every craft as rich as crochet" for what each craft does now) → `docs/CRAFTS.md` (the craft plugin contract, with "Wave K: shared surfaces") → `docs/wave-k/api/*.md` when you touch a wave K file → `docs/research/cross-stitch.md` and `docs/research/sewing.md` (research + the per-craft specs the modules were built from; the code is the truth where they differ) → `docs/research/knitting.md` (the knitting fixtures' ground truth, wave H).
+Read in this order: this file ("After wave L" first) → `SPEC.md` (crochet + shell contract; the "Crafts" section points onward; "Wave K: every craft as rich as crochet" and "Wave L: the friendliest version of every craft" for what each craft does now) → `docs/CRAFTS.md` (the craft plugin contract, with "Wave K: shared surfaces" and "Wave L: shared contracts") → `docs/wave-l/api/*.md` and `docs/wave-k/api/*.md` when you touch a file of those waves → `docs/research/cross-stitch.md` and `docs/research/sewing.md` (research + the per-craft specs the modules were built from; the code is the truth where they differ) → `docs/research/knitting.md` (the knitting fixtures' ground truth, wave H).
+
+## After wave L (2026-11-19 to 11-26: the friendliest version of every craft)
+
+**State:** committed on `wave-1` and merged into `main` on 2026-11-26 (the deploy note is at the end
+of `docs/wave-l/STATUS.md`). Final full run before the commit (`TIMEOUT=900 bash
+tools/headless-suite.sh --all`): 41 pages, 13,494 assertions passed, 5 failed, all five on
+`xstitch-read.test` (343 / 5): four are known limits that also fail on wave K's code (which fails 7
+there: confetti blocks-grid-symbols at 98.88% for 99% twice, and Pokémon br page 4 read with nothing
+given plus its ledger row) and one is a wall-clock check ("detect under 400 ms") that misses under
+load. Every other page is green. The owner asked (2026-11-19) for the app to be "as UX
+friendly as possible" and for the other crafts to carry as much detail as crochet, with no sign-off
+round. Shared brief and the 12-point friendliness bar: `docs/wave-l/BUILD.md`; the coordinator's log
+(timeline, decisions, release blockers): `docs/wave-l/STATUS.md`; each worker's report
+`docs/wave-l/<worker>.md` and exact contract `docs/wave-l/api/<worker>.md`; four fresh-eyes testers
+`docs/wave-l/testers/{crocheter,knitter,sewist,stitcher}.md`; the owner's one page
+`docs/wave-l/SUMMARY.md`. Ten workers from 11-19 (shell-ux, counter-ux, knit-ux, knit-engine, xs-ux,
+xs-core, xs-read, sew-ux, sew-engine, data) plus **crochet-engine** from 11-25, when the crocheter
+tester found two garment blockers in the crochet parser and the coordinator lifted its freeze for
+garments (amigurumi assertions must stay exactly; a garment assertion changes only with the
+pattern's truth written beside it). The wave ran about ten minutes on 11-19, then 11-24, 11-25
+(stopped by the owner at ~14:30Z and resumed) and 11-26. Every tester's blockers were routed back to
+their owners and were fixed on screen by the end; of the knitter's 17 wrong things, 13 were seen
+fixed on screen in knit-ux's last walk, and the last four (W8, W12, W16, W17) were fixed afterwards by
+knit-engine round 5 and one coordinator paste in `js/checksheet.js`, proven by tests (`test/knits.sheet.html`
+drives the real New project sheet; `checksheet.test`) but not walked again by a person (see the left
+list); of the stitcher's 13 wrong-number rows, 12 are fixed and one (the robin's size) is flagged as not
+sure. What each tester said is in the SUMMARY and their files.
+
+### What changed for a maker
+
+**Every craft** (shell-ux, data; the working-mode engine is counter-ux's)
+- **First run** asks "What do you make?" (four craft cards), then one primary "＋ Start a <craft>
+  project" and **Try a sample first**: crochet "Little bunny", knitting "Little rib hat", cross-stitch
+  "Strawberry", sewing "Tote bag". Samples wear a "sample" pill, never trigger the backup nag, and
+  "Remove the samples" (one Undo) sits on home.
+- **One voice.** Every ⋯ menu is grouped (Working / The pattern / <Craft> tools / This project / Save
+  and share / Help), each item with a one-line explanation, the shared items in one order in every
+  craft; "Name and emoji" is under This project. Getting a pattern in is "Add your pattern" everywhere
+  (cross-stitch "Add your chart"). Each craft's full screen is called by its own name (Work in 3D,
+  Stitch mode, Sewing mode); "working mode" is never said to a maker.
+- **Settings is an index** (Look with **Text size** Standard / Large / Larger, While you work, Your
+  things, Crafts listing every craft, Help), each row with a one-line explanation; theme cards say
+  "light" or "dark"; text and control contrast measured and fixed in all six themes (shell-ux report,
+  "Measured").
+- **Help by craft** (chips per craft + "The app"); knitting, cross-stitch and sewing have three tours
+  each, crochet four; a tour skips a target that is not on screen; one home for tours (⋯ → Help →
+  Show me around).
+- **Updates and install**: a calm "A new version is ready · Update now / Later" banner shown only on
+  home (never over a project, never reloads by itself) and a short What's new; an Install sheet.
+- **Home**: a progress bar per card; from 8 projects a "Find a project" box and craft chips; the shelf
+  is "Finished and put away" (sewing and cross-stitch say "Set aside", not "frogged"); status toasts
+  carry Undo; after 5 minutes away "Welcome back to <name>: <where you were>" once (sewing: after 8
+  hours, "Welcome back: Step 3 of 5").
+- **Import**: reading is never silent ("Reading page 3 of 12", a working **Stop reading**, "Found:
+  Head, Body … (so far: still reading)", plain failures by code); a pattern read under the wrong craft
+  offers the switch; a booklet of alternative sizes (the bee) imports the size on screen ("Which size
+  are you making?", "Import every size instead" one tap away) and opens on it; the import check is
+  computed at the picked size and says "Size M:"; projects are named from the pattern's printed title
+  (`Patterns.title` / `Knits.title`), else the tidied file name; leaving a read pattern asks once.
+- **Never lose work**: **safety copies** on the phone (the last 10 plus one a day for a week), each with
+  a per-project preview, Restore one or all, both undoable; **two tabs merge by project** (the newer
+  change is kept, the other goes to the safety copies, said once); a crash never mixes two versions of a
+  chart (proved step by step in store-safety "wave L 1"); backups carry a manifest and a per-project
+  check and can restore just one project; "Last backed up 3 days ago · 2 projects changed since";
+  a storage report with safe clean-ups; "Back up everything" and "Send this project" always say
+  afterwards what was saved and where (or that nothing was).
+- **Undo says what it undid** ("Undone: Finished rows 12–14 on Body") with **Redo**, in every craft;
+  History opens with "Today: 4 rows, 120 stitches" and reads as sentences, day by day.
+- **3D**: a one-second self-check picks a detail level per device (kept on the device, never in a
+  backup); Settings → While you work → "Simple view for 3D". A row tap on a 300-round crochet part:
+  3D work 91.7 → 3.3 ms (data); counter row tap median 3.0–3.3 ms with live 3D (was 57–75 ms).
+- **Full screen, every craft**: "✋ Buttons on the left" (per device), colour swatch chips in the
+  readout, sideways layouts whose readout column scrolls so no hint hides; toasts drop in under the
+  header, never over the actions row or the bottom bar.
+
+**Crochet** (counter-ux; garments crochet-engine)
+- Counter: "ROUNDS DONE" over the big number; **More ▾ / Next ▾** under the pattern line (every word of
+  the row, the next row with your size marked); the instruction is never hidden or cut to one line; the
+  readout says what the hands do ("inc 3 of 6 · stitch 5 of 12", "Repeat 3 of 20 · stitch 2 of 4",
+  else plain "stitch 13 of 42"; the buzz grouping is never words); "Body complete ✓ · next: Wings" with
+  **Go to Wings**; a progress bar in every part chip; **Go to a round** asks "Which round are you on?";
+  targets say where they came from ("· from the pattern", "· ≈ worked out by the app", "· set by you");
+  **notes on a round** ("📌 Place the eyes 6 sts apart" on that round); "RND 13 · 2 of 3" on a run line;
+  one stitch-button layout (number left, piece right); the whole button above the bar at 320 × 568,
+  375 × 640 and sideways (two halves). Side notes show once; lines the PDF broke are joined.
+- **Garments.** "Work until it measures" is an open stretch on the counter with knitting's card (I'm at
+  the length / Use ≈ N / I measured); a wrapped row is joined and never counted from half a line;
+  counts are read from the end of a step ("88 hdc rem", never "skip first 26"); "Next 6 rows" are ≈ 68
+  … 84 then the printed 88; a repeat shows the row to work ("Row 10 · repeat 2 of 12 · row 1 of 2");
+  "Work a further 16 rows" says "row k of 16" when read surely; a one-piece garment is one part with
+  sections ("Shape Sleeve · row 3"); a row with no printed count that works shells, clusters, chain
+  spaces or mesh gets no count (the pattern's sentence) instead of a wrong ≈. Ledger
+  (`docs/wave-l/crochet-engine.md`): Caron cuff-to-cuff M 22+ wrong → 0 (walked rows 1–170 on the real
+  counter by counter-ux), Wheat Stitch S ~50 → 0, Patons mesh M 6 → 0, Lion Brand M 2 → 0; the Premier
+  wrap ≈ 405 and Persian Tiles ≈ 24 guesses removed. Amigurumi exactly unchanged. Applies to **new
+  imports** (`Project.rowPhases` set on a project's first import when nothing is counted yet).
+
+**Knitting** (knit-ux, knit-engine)
+- Stretches: the tag counts like every other number ("Rnd 7 · 6th of this stretch"); the card says what
+  is left ("≈ 87 rnds to go · until it measures 30 cm"), what it ends on ("85 sts · 88 at the end",
+  "end on a WS row") and asks once when you end on the wrong side; "measures N from beg" takes off the
+  rows of the piece's earlier parts ("≈ 58 rows … less the ≈ 22 rows of Back").
+- The knitter tester's wrong instructions, fixed in the engine and put on screen: "<size> only / all
+  other sizes" lines (Flying Trapeze 8": rounds 45–64 are chart rounds 5–24, heel flap at 65 on 34
+  sts; toddler at 45 on 30); "Work Chart X to end of chart" counted when the chart is read (Northern hat
+  Chart III, 42 rounds with colours, 120 sts), else an open stretch naming the chart with "I finished
+  the chart"; a part written in sentences offered as its text in order, step by step with Step done
+  (Red Heart Right Front); "Work from ** to ** as given for Back" starts on the cast-on (Boyfriend front
+  85, not 93); needle changes as "First: …" before their row and "When this is done: …" after the last
+  one; other sizes' lines folded away ("For other sizes (N): skipped for you"); "use either A or B" is
+  one part (no second heel flap), with a "Which heel flap?" question on a part that carries the choice
+  (see the left list: through the real New project sheet it was not asked); mitten 48 sts, not the per-needle 16; mirroring flips RS / WS and
+  keeps "beginning of shoulder shaping", and an unchanged line that names a side is "mirror this
+  yourself", never "same"; "Box st pat row 2 of 4" inside a stretch; cable panels carry on into the
+  "(continued)" part; Round / Row per row in one part (`Store.rowWordAt`).
+- Earlier wrong numbers removed: the saddle cardigan's "57 sts" (67), the toe-up "48 rounds" (a 48-st
+  target), chart names from sentence fragments, "RS?" on the lace shawl and toe-up socks.
+- Charts by keyboard and screen reader; a three-step setup for a plain picture chart; ⋯ → The pattern
+  → "All N charts"; one-sentence introductions the first time a feature appears; knitting milestones
+  ("Heel turned! On to the gusset."); "⇄ Knit both socks at once?"; the Socks and Hat templates now
+  show stretches, markers, repeats and short rows; a sample hat; 7 new FAQ.
+- 3D Whole piece merges the parts of one piece (`Part.knitPiece`): the toe-up sock assembles as "The
+  whole sock"; the Boyfriend assembles roughly, with a caption saying the side seams do not meet yet
+  (9.7 sts).
+
+**Cross-stitch** (xs-ux, xs-core, xs-read)
+- **Add your chart** is one front door; the reader that fits the PDF is the primary button ("Key and
+  pages only, no chart" is the quiet choice and says what it does); ✕ on a review that read something
+  asks once and leaves no empty project.
+- **Keys in every brand as printed** (Anchor, AuriFloss, Madeira, …), "colour not known" (hatched)
+  rather than a made-up colour, the pattern's own other-brand columns ("Also: Anchor 2 · Madeira
+  2402"), the key read from the PDF's layout when the text order loses a row (Celebration Sampler: 19 of
+  19 AuriFloss threads with their names; it said 18 and blamed the pattern).
+- **New chart readers**: magazine charts set in a symbol font, each square checked by glyph and tint
+  (teatime clock joined from 2 pages by its rulers to the stated 128 × 128); drawn-symbol Anchor /
+  Yarnspirations charts (new home 61 × 58, tea time and gardening 54 × 53, the stated size said
+  beside); backstitch, knots, beads and fractionals read from real PDFs.
+- **Picture reads**: Satsuma "Stay home" 70 × 97 (the true size) at every width tried; the 5-page FQS
+  sampler joins to the stated 138 × 172 with each seam's disagreement shown and Use demoted; one page is
+  never "joined"; every read can be stopped (Cancel answers in well under a second) and has a time
+  limit; "Is the size right?" sits on the review with the reader's own size check under it; a typed
+  size or a dragged crop re-reads in about 0.4 s.
+- The stitcher tester's blockers, fixed on screen: the shopping list says "≈ 84 skeins (≈ 56–125)", the
+  Floss list's figure (it gave the top of the range, 125, as fact); the pattern's own symbols are kept
+  after a symbol read; backstitch and knots show their own strands (1, not 2); "Max stitch count 40 (h)
+  x 79 (w)" is read and compared with the grid read. The review says what is printed and what is the
+  app's ("2 strands (the app's usual: the pattern does not say)", "≈ over 2 (worked out from the
+  finished size)", "The pattern says it contains: fractionals, backstitch, french knots", "1 spool (from
+  the pattern)").
+- The big button whole at 375 × 812 and 320 × 568 and two columns sideways; Stitch mode's readout never
+  cuts a fact; a keyboard path on the chart (arrows, Enter marks, each move spoken); a gliding pan and
+  double-tap zoom; high contrast offered from the chart; page drawing in the background with "7 of 22 ·
+  about 1 min left" and Stop; per-colour progress and ≈ time, "What was read", celebrations (first
+  colour, 25 / 50 / 75 %, a page, the piece), History, 16 FAQ, a generated 40 × 40 sample; the stitched
+  renderer warms up at idle, has "Test the stitched view on this device" and an
+  Automatic / Always simple / Always stitched setting.
+
+**Sewing** (sew-ux, sew-engine)
+- **Get ready** (Size · Fabric · Print · Cut · Mark; a bag has no size, a quilt fabric and cut only) with
+  Mark done / Skip, stages that tick themselves from what you did, Print from the booklet's own
+  sentence ("Pages 13–17 at 100%"), a test square only when the booklet names one (at most 4" / 10 cm).
+- The sewist tester's blockers, fixed: **What to buy** for one fabric at two widths is one block "1.9 m
+  of 150 cm wide OR 2.4 m of 115 cm wide · Buy one of these, not both" (plus a "bought" tick); Harmony's
+  "(4) each" cutting is one row per template, 239 pieces + 11 strips (it said 183), odd rows marked "?
+  Not sure".
+- One step count everywhere ("8 steps · on 15 cards · + 4 optional extras"); numbered tips kept apart
+  from steps (Shannon robe "66 steps · + 10 tips, not counted"); your size's number large in the step
+  text; set-up chips explain themselves; a note and photos of your own make on a step; the step's
+  drawing first, the page one swipe further, "probably this step's drawing" when unsure; "Uses: ✂ Front
+  Bodice …" step details; "How sure, page by page" and ⋯ → What was read; alternatives asked once
+  ("Regular size or Curvy size?").
+- Quilts: the Harmony top fills block by block (8 of 17 from the unit counters, 17 of 17 with every step
+  done) and says what a grey block waits for; unit drawings on the big button (Harmony 13 of 15).
+- Sideways and tablet layouts; Sewing mode sideways with 21 px text and the seam allowance always on
+  screen; Step done above the bar at 320 × 568; measurement fields never redraw under the finger;
+  "Use these pieces" once only; a full sewing template seed; celebrations; 16 FAQ.
+- Engine reads: Albion all 16 sizes with fabric for each and a size suggestion; Belle shirt 26 of 27
+  steps in order (was 6 of 31); Charm Monday 3 steps and its fabric; Colette A4 pieces once; Margo's
+  tape-up map all 15 sheets; step figures by reading order (sundress 7 of 15, Samford 13 "probably",
+  Mabel 10, pencil skirt 10, 0 wrong links seen).
+
+### New shared contracts a future worker must know (names only; the API doc is the contract)
+- **Craft definition hooks** (`docs/wave-l/api/shell-ux.md`): `def.sample()` and `App.makeSample` (§4);
+  `menuItems` items with `group`, `sub`, `id`, `danger` and `ctx.menuSheet` (§3); `def.history(body,
+  project, ctx)` and `def.copy.importLabel` / `importSub` (§10, §14); `def.milestone(ev)`,
+  `ctx.milestone`, `ctx.milestoneText` (§11); `def.importPreview(page, soFar)` (§17); `zone.progress`
+  / `zone.signal()` on `ctx.pdfDropZone` (§13); `def.importAccept` as a function (§19); `ctx.ui`
+  builders, `ctx.undoToast`, `ctx.undoWithWords` (§1, §2, §18); `--text-scale` / `html[data-text]` for
+  reading text only (§7); `workMode.label` is the maker's name for full screen (§19);
+  `openSheet({ confirmClose })` and `api.requestClose()` (shell-ux report, round 6).
+- **Working mode and the counter** (`docs/wave-l/api/counter-ux.md`): readout rules (§3), chip ranks and
+  `data-rank="7"` folding for `def.counterPaint` (§2), `cells[i].swatch`, the scrolling side column and
+  `.work-hand` (§4–5), crochet phases on the counter and `unitWordNow` (§7).
+- **Data layer** (`docs/wave-l/api/data.md`): safety copies (`Store.listSnapshots` / `previewSnapshot` /
+  `restoreSnapshot`, §1); `backupFacts`, `persistInfo`, `askPersistIfSensible`, `importJSON(text, {
+  only })`, `exportJSONComplete` (§2); `storageReport` / `freeSpace` (§3); `onMerge`, `markOpen`,
+  `openElsewhere`, `setConflictPolicy('merge' | 'ask')` (merge is the default, §5); `undoLabel`, `redo`,
+  `lastUndone`, `journal`, `today` (§6); `Diagram.quality` (`js/diagram.js` 1.9.0, §7);
+  `Store.createSample` / `isSample` / `removeSample` (§8); templates over 256 KB kept in IndexedDB
+  (§9); PdfText stage words, `onPage` streaming, error `code` / `words` (§10); `Store.targetInfo`,
+  `Store.rowNotes` / `addRowNote` / `removeRowNote` with a stable `key` (§11).
+- **Crochet garments** (`docs/wave-l/api/crochet-engine.md`): `Project.rowPhases` and
+  `Store.isPhasePart` (crochet uses knitting's stretch API unchanged), `Line.stretch` / `Line.until` /
+  `Project.lengthGauge` (§1), `Line.rowDelta` (§2), `Line.printedEnd`, `Line.counts` /
+  `countsComputed` (§3), `lineInfo().span` and `of: null` (§4), `Store.partSections` / `sectionAt`
+  (§5), `Patterns.title`, `Line.noteAttached`, `Line.sizeBlock`, `Line.repeatThenOnce` (§6),
+  `Line.countUnsure = 'shell'` (crochet-engine report, round 3). The knitting store functions now
+  have crochet branches (listed in that report, "Store edits outside my regions").
+- **Knitting** (`docs/wave-l/api/knit-engine.md`): on parts `unread`, `notRead`, `refBlock`,
+  `startCounts`, `proseWhy`, `mirrorOf`, `joinStarts`, `knitPiece` / `knitRole` (`Store.knitPieces`),
+  `alternatives` with `Store.chooseAlternative`; on lines `leadNote`, `thenNote`, `otherSizeNotes`,
+  `chartEndRows`, `countsInferred`, `stretch.ends.kind` `'count' | 'chartRow' | 'chartEnd'`;
+  `stretchInfo().endCount`, `untilInfo` `beforeRows` / `beforeWhy`, `sideInfo.source === 'inferred'`,
+  `markerInfo.quiet`, `Store.knitRowKey` / `knitRowFromKey`, `Store.rowWordAt`; `Knits.partStarts`,
+  `partJoins`, `mirrorText`, `sample`. `AppKnitting.paintStretchCard` paints the stretch card on a
+  crochet part (`docs/wave-l/api/knit-ux.md` §3b).
+- **Cross-stitch** (`docs/wave-l/api/xs-core.md`, `xs-read.md`, `xs-ux.md`): `XStitch.readSymbolChart`,
+  `readDrawnSymbolChart`, `readKeyFromPdf` / `betterKey`; key fields `alt`, `hexFrom`, `brandPrinted`,
+  `from` (pattern / worked-out / app), `mentions`, `qty` / `qtyUnit`; `skeins.buy` is THE skein number;
+  `palette[i].glyph` / `symbol`; `colourProgress`, `projectSummary`, `newMilestones`, `XStitch.sample()`;
+  `XSRender.warmUp` / `benchmark` / `setPreference`. `XSRead` 2.1.0: every call takes `signal` and
+  `budgetMs` (`reason: 'cancelled' | 'too-slow' | 'one-page'`), `reread`, `sizeCheck`, pages passed to
+  `readTiles` as drawing functions (132 MB peak, not 263); `XSKeyRead.read` finds the key on a whole page
+  (`keyRegion`). The app passes an `AbortSignal` to every reader and offers a join only for two or more
+  chart pages.
+- **Sewing** (`docs/wave-l/api/sew-engine.md`, `sew-ux.md`): `craftData.prep`, `cutChoice`,
+  `Sewing.altGroups` / `chooseAlt`, `widthChoice` / `widthChoices`, `stepCount`, `prepNeeds`, cutting
+  rows `each` / `unsure`, `pictureText` with `pictureTextPlan` / `withPageText`, `stepDetails`,
+  `readSummary`, `steps[i].tip`, `SewFigures.link` `certainty` / `parts` / `more`,
+  `SewFigures.unitPictures` (`unit.pic`), `SewQuilt.progress().waitsFor`; `SewingApp.readySteps` /
+  `prep` / `summaryLine`, sewing `def.template` and `def.history`, step photos
+  `p:<id>:stepphoto:<stepId>:<time>` and the finished make `p:<id>:made`.
+
+### How to work on it (new in wave L; the general section is "How to work on it" below)
+- **Pictures**: `tools/headless-shot.sh` (sew-ux) takes real-time headless screenshots at an exact
+  viewport (phones under 500 px work), muted, on a throwaway profile:
+  `WAIT_TITLE=ready: bash tools/headless-shot.sh <url> <out.png> [width height]`, or `--list <file>
+  <outdir>` for a batch (details `docs/wave-l/api/sew-ux.md`). PNGs go to your own temp folder.
+- **Gallery and shots pages, now driving real fixtures through the real sheets** (read from `tmp-pdf/`
+  at runtime): `test/counter.shots.html` (new, counter-ux: `?file=bee.pdf&row=5&open=work|more|…`,
+  `?dump=` writes each row's screen, `?demo=big&row=150&measure=1` times taps);
+  `test/knit-ui.shots.html` (`&frame=375x812`; `?walk=<fixture>&size=<i>&rows=<n>` drives the real New
+  project sheet and the + button); `test/sewing.gallery.html?card=real&pdf=<fixture>&stage=…`;
+  `test/xstitch.gallery.html` card `walk&file=<fixture>&step=review|read|symbols|join`;
+  `test/xstitch-app.test.html?real=1`; reviewer views `test/sewing.fixtures.html?probe=<name>` and
+  `test/sew-visual.test.html?view=page|units|quilt`.
+- **New suites**: `test/crochet.journey.html` (crochet-engine: real crochet garments imported and walked
+  row by row through the store, 52 at the end); `test/diagram-quality.test.html` (data: 3D tiers,
+  context loss, the incremental row tap); `test/knits.journey.html` "App path …" groups, which import
+  through the New project sheet's own section objects.
+- **Lesson: the New project sheet's `checkedSections()` (`js/app.js`) handed the store only name /
+  makeCount / text / placement / group**, dropping the engine's `unread`, `refBlock`, `alternatives`,
+  `rowWord`, `proseWhy`, `mirrorOf`, `continues`, `notRead`. That is why knit-engine's round 2 and 3
+  fixes did not reach the screen. `Store.importPatternSections` now finds those fields again from the
+  document by each section's text, on every import path (knit-engine API §16d). **Verify an engine fix
+  through the real import sheet** (a journey "App path" group or a shots-page walk), not only through
+  `Store.splitSections`.
+- **Lesson: green suites did not catch what the testers caught.** The crocheter found two garment
+  blockers in a parser nobody owned; the knitter 17 wrong instructions; the sewist and the stitcher
+  confident wrong numbers. Run fresh-eyes persona testers (no file ownership, a private store, a
+  friction list ranked by harm, a "wrong things the app told me" table against the printed truth)
+  once the engines land, and route each item to its owner.
+- **Silence** (the owner asked twice): `js/audio.js` is silent on localhost, on `file:` and in any
+  automated browser, and does not open the audio device at all when muted; never set
+  `localStorage['thready.devSound']`; no other sound source except through `window.Feedback`; every
+  browser you start gets `--mute-audio` (`tools/headless-suite.sh` and `tools/headless-shot.sh` do).
+- `Store.__setKeyForTests` lives in memory only: set it again after every reload (all four testers hit
+  this). Give each worker its own sub-folder of the session scratchpad (workers overwrote each other's
+  scripts there). With the Browser pane hidden pdf.js cannot draw, so page pictures are not kept: that
+  was the knitter's "page not kept", not a regression (shell-ux round 5). Testers' "Back up everything"
+  / "Send this project" taps may have left test backups (with page pictures of `tmp-pdf` charts) in the
+  Browser pane's download folder, outside the repo.
+- STATUS times from "~19:35Z" on 11-26 are estimates (its own clock note); the order of entries is
+  the order of events.
+
+### Left after wave L (ranked by harm to a maker; from the reports' "still open" lists and STATUS)
+
+Items marked **wrong** show a maker something false; the rest are missing, weaker than they could be,
+or honest blanks.
+
+Every craft:
+1. **Nothing has been tried on a real phone or with a real screen reader**: the 3D tier thresholds
+   (≤ 22 / 34 / 60 ms are a first guess), the stitched-fabric renderer (`XSRender.benchmark()` exists so
+   a friend's phone can say), IndexedDB speed and quota, the sampler join's memory (132 MB measured
+   headless), touch gestures (glide, double-tap zoom, pinch), iOS sticky columns, camera photos.
+2. **Craft files are not lazy-loaded**: 32 scripts, 5.5 MB of JavaScript parsed up front (cross-stitch
+   1.49 MB); usable 668 ms cold at 4× CPU throttle. Proposed for a later wave: per craft a small
+   registration file (metadata, templates, `normalize`, summary) loaded up front and the screen loaded
+   on first open through a `def.load()` promise (shell-ux report).
+3. What a parser finds does not stream into the import list; only "Found so far" while reading (the
+   parsers return at the end).
+4. Two tabs that change the same project at the same moment keep the newer change whole (the older goes
+   to safety copies); no field-level merge. The last ~150 ms of edits can still be lost on a hard crash.
+   Safety copies keep old chart revisions alive until "Keep only the 3 newest" (data).
+5. Hairline borders are 1.2–1.5:1 in three themes (decorative; every control also has an outline that
+   passes). The first tap after a sheet closes was reported swallowed twice by the crocheter and never
+   reproduced.
+
+Crochet:
+1. Garments are walked on 15+ fixtures, but the "not sure" rows show the pattern's sentence with no
+   count: shell / granny / cluster / mesh rows with no printed count, the rows inside an ordinal repeat
+   ("Rep 3rd to 5th rows", only each working's last row is counted), "Rep 3rd Rnd 3 times changing
+   colours", the Wheat Stitch panels' three-length lists. Furls shawl and the C2C mountain cannot be read
+   as rows.
+2. The garment rules apply to new imports only (`Project.rowPhases`); a crochet garment imported before
+   wave L keeps its old numbering (`Store.setRowPhases` accepts crochet; no report says whether a ⋯
+   opt-in is offered for crochet).
+3. A length the printed gauge already turns into rows (Collar Edging 6" ≈ 15 rows) keeps a ≈ row target
+   instead of becoming a stretch (crochet-engine's call, left for a decision).
+4. From before, still open: a mixed rounds-then-rows wing is drawn round in 3D; AllFree ebook designs
+   unnamed or run together.
+
+Knitting:
+1. **Fixed after knit-ux's last walk, proven by tests, not yet walked on screen by a person** (walk
+   them first next time: `docs/wave-l/knit-ux.md` round 7 has the method, `docs/wave-l/api/knit-engine.md`
+   §16e the fixes): the Bernat import check's Part 1 read "Row 2–6 · 54" (the purl rows are 38 / 46 / 54,
+   W8): the data gives each row its own count and `CheckSheet.fromCountReport` now prints one line per
+   row of such a run (`checksheet.test`); the Bernat Neckband's 72 is now marked printed (W17); the
+   Flying Trapeze "Which heel flap?" choice now reaches the project through the real New project sheet
+   for a book pattern (the store also matches a section by its first instruction lines;
+   `test/knits.sheet.html` drives the sheet itself, W12); the lace border's marker bar is withheld
+   (`markerInfo.incomplete`, an honest blank, where it showed 1 | 113 for 1 | 112 | 1, W16).
+2. Not caught by the engine: ending a stretch on the wrong side (W14; the screen asks once, from the
+   line's "ending with a WS row", on flat rows with a known side only).
+3. **Lace border rows inside a stretch**: the Japanese lace shawl's border rows show only "Continue to
+   follow Border Pattern …" (no "row 3 of 18", no chart chip), the 18-row border never became a part, the
+   order the stitch patterns are worked in is not modelled, and the project opens on "Part 1" (Diamond
+   One), not on the cast-on.
+4. **The marker bar does not carry across parts** (Bernat Part 1 → Part 2: honest blank, since the row-8
+   cast-on leaves the marker places unknown); raglan increase rounds read "Before the repeats" with one
+   repeat size for sections of different widths.
+5. **Colour yoke round 1 has no count** ("count unknown · ? why") and its "K 1 rnd, dec" round is read
+   as a note.
+6. **Knitting row taps still rebuild the 3D model** (~9 ms on the Bernat sleeve; not incremental): an
+   open stretch writes the working row onto its line as `rowEnd`. The fix data asked for is `openEnd: true`
+   (or working the end out at lookup time) so `partLines` stays the same across a tap; "not shown to be
+   safe" (knit-engine).
+7. 3D: no real sweater assembles with meeting seams (the Boyfriend is 9.7 sts apart at the side seam
+   while stretches are open; the Bernat top-down raglan is "not put together yet": `DiagramGeo` has no
+   top-down yoke); a sleeve shows as "Dome".
+8. No real intarsia chart was found (the hand-drawn skirt chart), so bobbins are tested on a synthetic
+   chart only; the intarsia jacket prints no row gauge (said).
+9. Smaller, from the knitter: materials name no yarn weight, yardage or notions; the lace shawl's gauge
+   "24–26" is taken at the top end without saying so; the Red Heart hat's sizes read "Size 1 … 4" for
+   Small … X-Large; the Sweater, Shawl and Blanket templates keep numbered rows only. Not re-walked after
+   knit-engine §14: the saddle cardigan Back's "14 in from beginning" estimate (knit-ux saw it counted
+   from the stretch's start).
+
+Cross-stitch:
+1. **Split sampler seams**: the FQS sampler joins to the right size, but the squares where pages overlap
+   do not agree (inks print darker under the grey band); the join stays demoted with the warning. The
+   fix is a seam check by symbol **shape** (keep a small bitmap of each page's overlap strips, then a
+   template match independent of colour): about a day (xs-read).
+2. **Phone photos of paper charts** (not straightened: refused honestly), **small symbol charts** (under
+   13 px a stitch; `opts.symbols` accepted and ignored) and a photo-to-pattern review: not started.
+3. Contrast the stitcher saw and nobody measured: "STITCHES" is small white text on the pale stitched
+   picture, and small white text on Pelican Town Spring's Stitch mode header looks under 4.5:1 (her
+   #27, left with shell-ux). Her other wording items were closed in the last rounds (the key picture
+   no longer guesses "3 rows" for a 6-row key; the Fabric & size table says "over two" and rounds to
+   ¼ in; the sample says why a few stitches are marked; the "I own" box says "own").
+4. Anchor holiday and Halloween samplers: the key's numbers are drawn as outlines, so the chart is not
+   read (said, with what still works); Anchor colours are "not known" unless the key draws a swatch (no
+   licensed Anchor colour list: owner decision); backstitch rows told apart only by dashes are left out
+   (tea time, gardening).
+5. The drawn reader's "not sure" part-square marks (17 on new home, 28 on gardening); WOCS fractionals
+   drawn as half-squares unverified (alphabet leaves 336 unmatched); kawaii's 782 / 783 and bunting's two
+   symbols not in the key stay as "?" for the stitcher; a sampler page of separate motifs is read as one
+   picture.
+6. The robin: the symbol read gives 49 × 56, the page prints "Max stitch count 40 (h) x 79 (w)" (read as
+   79 × 40, now compared and flagged); xs-read judged the stitched area 51 × 56 by eye and that the
+   printed size does not fit the grid. Which is right was not checked square by square.
+7. Pre-existing reds in `test/xstitch-read.test.html` (4): confetti symbols at 8 px JPEG 98.88 % (needs
+   99 %) ×2, Pokémon br page 4 with nothing given 51 × 58 (was 99 × 83) and its ledger row. Letter codes
+   in key pictures (B5200, E-numbers) are not decoded.
+
+Sewing:
+1. **Belle and Rozelle size charts and fabric tables are not read** (Belle's chart comes out of the PDF
+   scrambled, its fabric lines carry no header; Rozelle's are cutting-layout labels): the import says
+   so and the sewist types them in.
+2. **Block-of-the-month booklets** (Moda MFCIM sampler, 46 pages; the BSB blocks): the per-block cutting
+   charts and steps are not read; the Quick Sew bag's "1 (A) … (B) … (C)" steps are not split.
+3. **Figure numbers inside pictures** are not read (`SewFigures.readFigureNumbers` PLANNED): Samford
+   p11–p14 are placed by counting ("probably"), p15 (5 figures over 4 pictures) shows the page.
+4. Per-row confidence only on cutting rows (`unsure`), not on fabric and notion rows. Still not read: the
+   Shannon wrap's cutting list (rectangles in a diagram), drawn piece labels on the Tiana's sheets, "Fits
+   S, M, L" as a size chart, Harmony's sashing pieces, Joyous's picture-only layout; the Shannon tote is
+   "off" for 3 unplaced sentences.
+5. The picture-page reader on sewing was not driven end to end (the 5 MB download); a picture page can be
+   read later only from page images the project kept, else the PDF must be chosen again.
+6. Not built: an "I'm short on fabric" helper (the app cannot honestly re-plan a layout), machine
+   presets, `Sewing.parseAsync` (every fixture parses in under 100 ms), the engine's own
+   `templateFromProject` / `sample` (sew-ux built them in the app).
+
+Owner decisions outstanding (wave L; the four from wave K are still open): a licensed data source for
+non-DMC floss (Anchor, Madeira, Cosmo, Coats: colours and conversion); keep or drop the opt-in text
+reader (8,151,212 bytes in the repo); a real-phone test session; the real "Po Ta Toes" PDF and the
+launch checklist; whether a later wave splits the craft files for lazy loading; whether a later wave
+spends about a day on the shape-based seam check for split samplers. See `docs/wave-l/SUMMARY.md`.
 
 ## What is live (2026-11-13, wave K, committed on `wave-1`, merged to `main` and deployed; the cache version is a content hash, see How to work on it)
 
@@ -49,6 +447,15 @@ Read in this order: this file → `SPEC.md` (crochet + shell contract; the "Craf
 - **Sewing** (`js/sewing.js`, `js/app-sewing.js`, `css/sewing.css`): booklet parser (steps incl. titled paragraphs, cutting list incl. quilting WOF/subcut, notions, seam allowance with exceptions, size charts with dual-unit cells, grouped fabric yardage per size, kind detection, reference blocks skipped); step counter with big Step-done button; steps / cutting (tap-to-cycle counts) / notions (copy shopping list) / size & alterations (shared "my measurements") / fabric (chosen-size card) / machine settings + presets / seam-allowance sheets; quilt unit counters; import review list with "Make steps from paragraphs" picker; opt-in page images with pinch-zoom viewer; cutting-table SVG illustration + step ring; Awake toggle; 6 FAQs + tour.
 
 ## Tests (wave K, measured 2026-11-13 ~06:30–06:40 UTC in the worktree: 38 pages, 11,783 passed, 2 failed)
+
+Wave L's counts are not in this table: the coordinator records the final full run. New pages in wave L:
+`test/crochet.journey.html`, `test/diagram-quality.test.html`, `test/counter.shots.html` (a shots page,
+not a suite). The last counts each worker reported are in its report's "Suites" table and in
+`docs/wave-l/STATUS.md` (for example patterns 1132, patterns.fixtures 907, crochet.journey 52,
+knits.test 519, knits.fixtures 605 / 11 known, knits.journey 158, knit-counter 413, knit-ui 229,
+workmode 277, crafts 417, store-safety 591, backup 242, pdftext 192, xstitch.test 1207,
+xstitch.fixtures 767 / 9 skipped, xstitch-app 367, xstitch-read 344 / 4 pre-existing, sewing.test
+1279, sewing.fixtures 990, sew-visual 208, sewing-app 292).
 
 Measured by the docs worker with `TIMEOUT=600 SHOW_TIME=1 bash tools/headless-suite.sh --all` (about 5 minutes; `ocr.fixtures` alone 168 s; 11,692 passed in that run), then the pages the audit workers were still changing re-run at ~06:40 (xstitch-app 226 → 241, crafts 281 → 283, sewing-app 160 → 171, sewing.test 1175 → 1197, sew-visual 168 → 171, sewing.fixtures 914 → 946, xstitch.test 1120 → 1126); the table has the later numbers. Reds re-run alone. **The 2 failures are `knit-ui.test`**: two stretch-card wording assertions ("· 216 sts" / "· 93 sts") against the new "· 216 sts at the end" wording that knit-audit added on purpose while still editing its own test page (knit-audit report: "mine (fixed: '93 sts at the end')"); red again when re-run alone at ~06:35 UTC, knit-audit still editing. `knit-chart.pictures` (new, knit-charts worker still building it) printed 0 / 0. The wall-clock budgets in `xstitch-read.test` (detect under 400 ms) and `xstitch.test` (parseOXS under 300 ms) can go red under load; both were green in this run. The fixture pages are `test/patterns.fixtures.html`, `test/knits.fixtures.html`, `test/xstitch.fixtures.html` and `test/sewing.fixtures.html`; they have no `.test` in the name. `test/knits.journey.html` is a fixture walk too.
 
@@ -117,6 +524,15 @@ page is committed from `tmp-pdf`; both read it at runtime.
 Fixtures: `tmp-pdf/` is gitignored and copyrighted (**never commit it**). The fixture pages extract text from `xs-*.pdf` / `sew-*.pdf` themselves via `PdfText` (sessionStorage cache; a `.txt` of the same name overrides), so adding a fixture = drop the file in and add shape assertions. `tmp-pdf/SOURCES.md` lists what is there and where it came from: 7 KG-Chart LE charts, 1 Spriter chart, 3 DMC library PDFs (one is embroidery, flagged as such), 2 Pattern Runway booklets (their cutting lists live on the pattern sheets, so "no cutting list" is correct), 9 crochet PDFs (bear, bee, cardigan, cato + snowman, turtle, fish, panda, baphomet added 2026-09-17), and the 2026-09-19 scouring batch of 77 files (30 crochet incl. the King Cole UK/US pair and six public-domain scans, 24 cross-stitch incl. the Ursa OXS sample, 12 sewing incl. the first quilts and bags, 7 knitting, 6 other crafts; manifest tmp-pdf/fetch-2026-09-19.txt).
 
 ## What's left
+
+The current list is **"Left after wave L"** in "After wave L" at the top of this file. The lists
+below are kept as they were written after each earlier wave; wave L closed many of them (among others:
+the Boyfriend's repeating stretch, second neck side and RS? rows, the Time Traveler and Stranded Boot
+leg counts, the colour yoke's chart links, the picture-chart sizes of Satsuma, autumn and matryoshka,
+the FQS sampler's joined size, Anchor-only keys, vector backstitch, symbol-font PDF charts, the
+cross-stitch chart's keyboard path, two-tab merging, the sewing template seed, Albion's fabric table,
+the alternatives counted twice and the restarting step numbers). Where an older item and the wave L
+reports disagree, the wave L report wins.
 
 ### After wave K (from the reports' "not done / partly / known gaps / asks"; ranked by harm to a maker)
 
@@ -207,7 +623,8 @@ Cross-stitch:
    for 81 × 66); joining files runs on the main thread and was never run on the four real Pokémon
    files.
 10. Heavy data: the last ~150 ms of edits can be lost on a crash, and two tabs editing one chart
-    still get the conflict bar, not a merge (`shell-data.md`).
+    still get the conflict bar, not a merge (`shell-data.md`). (Wave L: two tabs now merge by project
+    by default; the bar is kept only under `Store.setConflictPolicy('ask')`, `docs/wave-l/api/data.md` §5.)
 
 Sewing:
 1. **A "sure" figure crop can hold the next steps' text** (`docs/wave-k/sew-audit.md`, for
@@ -361,7 +778,9 @@ Crochet parser (`docs/wave-e/crochet-audit.md`, `docs/wave-f/crochet-core.md`):
   "From beg" is the Cardigan block's foundation, eight rows before the sleeve's own row 1, which a
   section cannot see. Since wave F the rows after it carry `approxRow` and the counter says
   "≈ Row 25" with a "≈ why" sheet (Bernat lace Body the same); the real fix is cross-section row
-  numbering.
+  numbering. **Superseded in wave L** (crochet-engine): on a new import the Caron is one part
+  "Cardigan" with sections, the sentence is an open stretch ending on "I'm at the length", and the
+  rows after it are numbered from where the maker ended it (`docs/wave-l/api/crochet-engine.md` §1, §5).
 - **The Wheat Stitch cardigan has a second size axis.** Its panels print `184 (208, 224)`, three
   LENGTHS against nine body sizes, so those rows have no stitch target at any size (honest, but a
   maker who knows their length gets no bar). A length picker needs a per-axis size model.
@@ -415,11 +834,11 @@ Shell and backup (`docs/wave-f/shell.md`):
   reader keeps unknown entries harmlessly.
 - **Import ignores the backup's `settings` block** (pinned in `test/backup.test.html` as a known gap),
   so themes, the backup reminder state and per-craft settings do not come back from a backup.
-- **No "Share this template"** (12 #5's second half); `persist()` status and storage usage are not
-  shown in Settings (12 #12).
-- **The craft Stop buttons do not pass a `{signal}` to `renderPage` yet.** The shell side is done
-  (`renderPage(n, {signal})`, `wrap.cancel()` / `wrap.signal()`), but sewing's "Stop — keep the pages
-  so far" and cross-stitch's `renderPages` still only stop between pages.
+- **No "Share this template"** (12 #5's second half). (`persist()` status and storage usage are
+  shown in Settings → Backup and restore since wave L.)
+- The craft Stop buttons pass a signal since wave L: cross-stitch's page drawing hands an
+  AbortController `signal` to `renderPage`, and sewing's "Keep the pages" renders through the drop
+  zone's `zone.progress` with the zone's own Cancel (xs-ux, sew-ux reports).
 
 PDF extractor (`docs/wave-e/pdftext-audit.md`): tables the page gutter cuts mid-page, hidden
 duplicate text layers, narrow drifting gutters on OCR pages, `*` read as a bullet in OCR text, and
@@ -441,7 +860,7 @@ Owner-side (fixtures):
 3. A feel-test of the 3D swipe and follow-mode turn, the chart pinch, the page viewer and the compacted counter layout (375×640) on a real phone; nothing here has run on touch hardware.
 
 Small code items (each < half a day):
-0. From the UX sweep (`docs/ux-sweep-2026-09-16.md`, 74 findings): still open are the keyboard path for the cross-stitch chart canvas (D1; wave F's page viewer has arrow keys and + / −, the chart canvas still does not) and cross-stitch announcing every 100th stitch where the shared policy says every 50th without grouping. The photo-crop keyboard path, the focus-preserving rerender (`ctx.preserveFocus`), the `showModal` fallback, the announcement policy, the crochet and sewing home-card lines, the spelled-out seam allowance chip and the short-screen counter were done in wave E.
+0. From the UX sweep (`docs/ux-sweep-2026-09-16.md`, 74 findings): the keyboard path for the cross-stitch chart canvas (D1) was done in wave L (arrows move the square, Enter / Space marks, + − zoom, 0 fits, each move spoken: xs-ux report item 5), and cross-stitch's every-100th announcement was closed in wave K (it goes through `ctx.counted`), so nothing from the sweep is open. The photo-crop keyboard path, the focus-preserving rerender (`ctx.preserveFocus`), the `showModal` fallback, the announcement policy, the crochet and sewing home-card lines, the spelled-out seam allowance chip and the short-screen counter were done in wave E.
 4. Printable chart does not distinguish done stitches (progress is not part of a print).
 7. Steps-from-paragraphs picker re-renders the whole list per edit (fine at ≤ 300 rows).
 8. Cross-stitch grid reader recovers full stitches only; backstitch/knots from PDFs would need stroke parsing.
@@ -473,7 +892,9 @@ Bigger / product decisions:
   (`chrome.exe --headless=new --window-size=375,812 --screenshot=<png in your temp dir> <url>`;
   headless Chrome will not lay out under ~500 px, so the test pages offer a phone frame:
   `xstitch-extras.test.html?phone=375x812&demo=<id>`, `sewing-extras.test.html?frame=375x812`,
-  `knit-ui.shots.html?scene=…`). Never write screenshots into the repo.
+  `knit-ui.shots.html?scene=…`). Since wave L `tools/headless-shot.sh` drives Chrome over the
+  DevTools protocol at an exact viewport, so phone sizes under 500 px work without a frame (see
+  "After wave L" → "How to work on it"). Never write screenshots into the repo.
 - Local server: `.claude/launch.json` config `stitchkeeper` runs `tools/serve.ps1` on http://localhost:8765 (no node or python on this machine); the `wave-1` worktree's config `wave1` serves http://localhost:8766. Use the Browser pane's preview tools, never Bash, to run it. **The dev server answers only `Host: localhost`**: 127.0.0.1 and `*.localhost` get 400, so there is no second origin to give an agent private storage (use `Store.__setKeyForTests`, below).
 - **Caching / service worker** (rewritten 2026-09-18; no more manual bumps, no more clearing ritual):
   - `CACHE_VERSION` in `sw.js` is **generated, never hand-edited**. `tools/sw-version.sh` (Git Bash) hashes every file in `PRECACHE_URLS` — the list is read out of `sw.js` itself — plus `sw.js` minus the version line, and rewrites the line in place (`h<10 hex>`), printing old → new. It is idempotent. `--check` verifies without writing, `--list` prints the precached paths.
@@ -483,12 +904,12 @@ Bigger / product decisions:
   - In production, same-origin requests are **stale-while-revalidate**: the cached copy is served instantly and refreshed in the background, so even a missed version bump heals on the next load. Navigation stays network-first (cached `index.html` when offline), Google Fonts stay SWR. Only precached paths and `icons/` are ever written to the cache; **`/tmp-pdf/` and `/test/` are never cached on any host**, so a swapped fixture PDF is always read fresh.
   - New file that must work offline → add it to `PRECACHE_URLS` in `sw.js`; the hash and the version follow automatically.
   - `test/sw.test.html` (29 assertions) covers the routing decision: it fetches `sw.js` as text and runs its pure `swPolicy` against a fake production location and a fake localhost one, so both stories are checked without registering anything. Since wave F it also fails when a `<script src>` in `index.html` is missing from `PRECACHE_URLS`.
-  - On a deploy, `index.html`'s registration script shows a non-blocking "A new version is ready — Reload" toast (falls back to a `.sw-update` banner if `App.toast` is not up) and calls `registration.update()` on `visibilitychange`, at most once per 10 minutes. It never auto-reloads.
+  - On a deploy, `index.html`'s registration script calls `App.updateReady(apply)` (since wave L; it was a "A new version is ready — Reload" toast): a calm "A new version is ready · Update now / Later" banner (`[data-banner="update"]`) shown only while no project is open, then a short What's new after the update (`App.openWhatsNew`). It calls `registration.update()` on `visibilitychange`, at most once per 10 minutes, and never auto-reloads. A maker who never leaves a project gets the update on the next cold start (navigation is network-first).
 - Browser pane quirks: the service worker will not register inside the pane (environment, not code); `requestAnimationFrame` is throttled unless a screenshot forces a frame, so take a cheap screenshot before driving a canvas with synthetic pointer events; `window.open` is blocked (the printable chart's blob-URL fallback is what you will exercise). The pane's localStorage is a scratch profile: agents may wipe it. The owner's phone data is separate.
 - **The pane's storage is shared by every tab and every agent** (learned in wave E). localStorage is one profile: a store-safety or backup run in another tab resets it, so in-app checks made while those suites run lose their projects mid-import. The fixture pages cache each PDF's extracted text in **sessionStorage**, which lives as long as the tab: after an extractor change, open the fixture page in a **fresh tab** (`tabs_create`) or it keeps testing the old extraction.
 - **Private state for in-app checks** (learned in wave F): in your own tab, `Store.__setKeyForTests('stitchkeeper-<your-name>')` points the store at its own localStorage key and reloads from it, so projects you make survive other agents' test pages resetting the shared profile. It is test-only (never called by app code). BlobStore (IndexedDB) is still shared: delete your projects and their `p:<id>:` images when done, remove the key, and never wipe the whole store, which destroys other agents' scratch work mid-task.
 - **pdf.js cannot draw pages while the pane is hidden.** Page rendering waits on `requestAnimationFrame`, which never fires in a hidden pane, so a page render (cross-stitch chart pages, sewing page images, `test/pdftext.test.html`'s one frame-dependent case, which then skips) stalls until the pane is shown. Screenshots time out too. Show the pane, or shim rAF with `setTimeout` in your own tab only (never in source); text extraction is unaffected.
-- **The fixture pages re-extract through `PdfText`**, so a change to `js/pdftext.js` can turn any parser suite red (patterns, xstitch and sewing fixtures all did, mid-wave). When a parser suite goes red with no parser change, look at the extractor first, and re-run the parser fixture pages (fresh tab) after every extractor change. Since wave H that includes `test/knits.fixtures.html` and the real-page groups of `test/knit-chart.test.html`; and since `js/knits.js` is built on the `js/patterns.js` engine, a change to `patterns.js` must re-run the knitting suites as well as the crochet ones (and a change to `knits.js` must leave patterns 1037 / patterns.fixtures 829 untouched). A suite run in the middle of another agent's save can also fail transiently; let the file sit, then re-run.
+- **The fixture pages re-extract through `PdfText`**, so a change to `js/pdftext.js` can turn any parser suite red (patterns, xstitch and sewing fixtures all did, mid-wave). When a parser suite goes red with no parser change, look at the extractor first, and re-run the parser fixture pages (fresh tab) after every extractor change. Since wave H that includes `test/knits.fixtures.html` and the real-page groups of `test/knit-chart.test.html`; and since `js/knits.js` is built on the `js/patterns.js` engine, a change to `patterns.js` must re-run the knitting suites as well as the crochet ones (and a change to `knits.js` must leave the crochet counts untouched: patterns 1132 / patterns.fixtures 907 / crochet.journey 52 at the end of wave L; since wave L the knitting store functions also carry crochet branches for stretches, so a change there re-runs `test/crochet.journey.html` too). A suite run in the middle of another agent's save can also fail transiently; let the file sit, then re-run.
 - Git: signed in; pushes work non-interactively with `GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never`. Put commit messages in a short-path file such as `C:\Users\mitch\AppData\Local\Temp\sk-commit.txt` and use `git commit -F`; long scratchpad paths break git on Windows. Git Bash heredocs work; PowerShell here-strings with quotes do not survive as git arguments. End commit messages with the Co-Authored-By line.
 - Deploy = push to `main` (single branch; the owner wants everything on main). Verify live files WITHOUT cache-busting query strings (GitHub's CDN returns 404 for `?x=` on fresh deploys); polling `sw.js` for the new `CACHE_VERSION` (now a generated `h…` hash — `bash tools/sw-version.sh --print` tells you what to expect) is the reliable check.
 - Delegation pattern that has worked: write the contract (SPEC.md / CRAFTS.md), spawn one Opus agent per independent file group with strict file ownership, tell each to use its own Browser-pane tab (`tabs_create` + `tabId`), integrate, run every test page, verify at 375×812, deploy (the cache version regenerates itself). Research-first for new crafts (one agent writes `docs/research/<craft>.md`, then builders implement Part B).

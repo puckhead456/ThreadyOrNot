@@ -479,6 +479,9 @@
         // wave G: the size this part belongs to (present only when set)
         var tg = normalizeGroupName(p.group);
         if (tg) parts[parts.length - 1].group = tg;
+        // wave L: round notes kept for next time (present only when there are some)
+        var trn = normalizeRowNotes(p.rowNotes);
+        if (trn) parts[parts.length - 1].rowNotes = trn;
         // wave H: knitting markers + two-at-a-time partner (present only when set)
         knitTemplatePart(parts[parts.length - 1], p);
       }
@@ -537,6 +540,11 @@
     if (tgroups.length) nt.groups = tgroups;
     // Wave H: the pattern gauge (present only when known)
     knitTemplateCarry(nt, t);
+    // Wave L: a big craftData that lives in IndexedDB (load() moves the pointer to the runtime)
+    if (!nt.craftData) {
+      var tref = tplBlobRef(t);
+      if (tref) nt.craftDataBlob = tref;
+    }
     return nt;
   }
 
@@ -662,6 +670,8 @@
       // wave G: the part's size group rides along
       var vg = normalizeGroupName(p.group);
       if (vg) parts[parts.length - 1].group = vg;
+      // wave L: so do the round notes kept for next time
+      if (Array.isArray(p.rowNotes) && p.rowNotes.length) parts[parts.length - 1].rowNotes = p.rowNotes;
       // wave H: so do knitting markers and the two-at-a-time partner
       knitTemplatePart(parts[parts.length - 1], p);
     }
@@ -680,8 +690,9 @@
     var ok = validateTemplate(tpl);
     var list = templateList();
     var existing = tpl.id ? findTemplate(list, tpl.id) : null;
-    // wave K: templates live in localStorage; a whole chart does not belong there
-    if (tpl.craftData && typeof tpl.craftData === 'object') checkTemplateSize(tpl.craftData);
+    // wave K: templates live in localStorage; a whole chart does not belong there.
+    // wave L: with IndexedDB the big craftData moves there instead of being refused.
+    if (tpl.craftData && typeof tpl.craftData === 'object' && !blobStore()) checkTemplateSize(tpl.craftData);
     var next = normalizeTemplate({
       id: existing ? existing.id : uid(),
       name: ok.name,
@@ -704,6 +715,7 @@
     });
     if (existing) list[list.indexOf(existing)] = next;
     else list.push(next);
+    tplAfterSave(next);   // wave L: over 256 KB → IndexedDB
     save();
     return next;
   }
@@ -714,6 +726,7 @@
     var t = findTemplate(list, id);
     if (!t || builtInDef(t.id)) return false;
     list.splice(list.indexOf(t), 1);
+    tplDelete(t.id);   // wave L
     save();
     return true;
   }
@@ -764,6 +777,9 @@
         if (!only && p.group) tp.group = p.group;
         // wave H: markers and the two-at-a-time partner (as an index)
         knitTemplatePartFromProject(tp, p, srcParts);
+        // wave L: round notes marked "keep for next time"
+        var kn = (p.rowNotes || []).filter(function (n) { return n.keep; });
+        if (kn.length) tp.rowNotes = deepCopy(kn);
         return tp;
       }),
       checklist: proj.checklist
@@ -925,6 +941,12 @@
     // attaches it in the plural (Patterns `makeCountInferred`). Present only
     // when true, and dropped once the owner sets the count by hand.
     if (p.makeCountInferred === true) np.makeCountInferred = true;
+    // Wave L (counter-ux ask 1): where the row target came from, present only
+    // once known ('pattern' | 'user'); older parts read as unknown. And notes
+    // that belong to one round / row (present once used).
+    if (np.targetRows && (p.targetSource === 'pattern' || p.targetSource === 'user')) np.targetSource = p.targetSource;
+    var rn = normalizeRowNotes(p.rowNotes);
+    if (rn) np.rowNotes = rn;
     // Wave G (size groups): the size of a multi-size booklet this part belongs
     // to ("Keyring" / "Medium" / "Big"), or null. Additive with a default, so
     // no backup migration is due.
@@ -1236,6 +1258,8 @@
     if (s.profile && typeof s.profile === 'object' && !Array.isArray(s.profile)) {
       out.settings.profile = normalizeProfile(s.profile);
     }
+    // Wave L: when persistent storage was last asked for, and the last backup's kind (present once used)
+    wlSettingsIn(out.settings, s);
     // Only one timer may run at a time. A span banked here comes from the wall
     // clock (the monotonic one does not survive a reload) so it is capped.
     var running = false;
@@ -1317,10 +1341,13 @@
     return 'unknown';
   }
 
-  function reportStorageError(kind, err) {
+  function reportStorageError(kind, err, where) {
     saveFailedFlag = true;
-    lastStorageError = { kind: kind, error: err || null, at: now() };
-    emit(storageErrorSubs, { kind: kind, error: err || null });
+    // wave L: where it failed, and the sentence the shell can show as it is
+    var w = where === 'indexeddb' ? 'indexeddb' : 'localStorage';
+    var words = storageWords(kind, w);
+    lastStorageError = { kind: kind, error: err || null, at: now(), where: w, words: words };
+    emit(storageErrorSubs, { kind: kind, error: err || null, where: w, words: words });
   }
 
   /**
@@ -1415,17 +1442,20 @@
     dirty = false;
     runningSpan = null;
 
+    var wlT0 = mono();   // wave L: cold-start numbers (Store.perf)
     try {
       txt = ls().getItem(KEY);
     } catch (e) {
       txt = null;
     }
+    var wlT1 = mono();
     if (typeof txt === 'string' && txt.replace(/\s/g, '')) {
       try {
         raw = JSON.parse(txt);
       } catch (e) {
         bad = true;
       }
+      wlPerf.parseMs = Math.round((mono() - wlT1) * 100) / 100;
       // Valid JSON that is not a state object is corruption too — normalising
       // it would hand back a pristine empty app and the next save would erase
       // whatever was really there.
@@ -1448,6 +1478,19 @@
     // wave K: side tables into the runtime; nothing heavy is loaded yet
     hv = Object.create(null);
     heavyIngest(state.projects, null);
+    // wave L: big templates load in the background; the boot state is the
+    // first safety copy; the merge base for a second tab
+    tplRt = Object.create(null);
+    tplIngest(state.templates);
+    snapBootText = bad ? null : (typeof txt === 'string' ? txt : null);
+    wlSyncBase();
+    redoStack.length = 0;
+    lastUndoneInfo = null;
+    try { snapLoadIndex(); } catch (e) { /* no IndexedDB: no safety copies */ }
+    wlPerf.loadMs = Math.round((mono() - wlT0) * 100) / 100;
+    wlPerf.normalizeMs = Math.round((wlPerf.loadMs - wlPerf.parseMs) * 100) / 100;
+    wlPerf.projects = state.projects.length;
+    wlPerf.bytes = typeof txt === 'string' ? txt.length : 0;
 
     lineCache = Object.create(null);
     diagramCache = Object.create(null);
@@ -1467,6 +1510,7 @@
 
     state.revision = clampInt(state.revision, 0, 1e12, 0) + 1;
     state.writerId = WRITER_ID;
+    var wlT0 = mono();
 
     var text;
     try {
@@ -1483,6 +1527,7 @@
       lastStorageError = null;
       dirty = false;
       heavyAfterWrite(text);
+      wlAfterGoodWrite(text, wlT0);   // wave L
       return { ok: true, kind: null, error: null, retried: false, blocked: null };
     } catch (e) {
       // One second chance with the in-memory undo stack gone: it frees heap,
@@ -1494,6 +1539,7 @@
         lastStorageError = null;
         dirty = false;
         heavyAfterWrite(text);
+        wlAfterGoodWrite(text, wlT0);   // wave L
         return { ok: true, kind: null, error: null, retried: true, blocked: null };
       } catch (e2) {
         var kind = classifyStorageError(e2);
@@ -1508,6 +1554,7 @@
 
   function save() {
     dirty = true;
+    wlMarkDirty();   // wave L: a change that is not one project's (settings, templates)
     // While a conflict is unresolved nothing auto-saves; the shell must call
     // resolveConflict() first.
     if (conflictFlag || corruptFlag) return;
@@ -1546,9 +1593,13 @@
   }
 
   function touch(project) {
-    if (project) project.updatedAt = now();
+    if (project) {
+      project.updatedAt = now();
+      wlDirtyIds[project.id] = true;   // wave L: which projects this tab changed
+    }
     markTouchDay();
-    save();
+    wlInTouch = !!project;
+    try { save(); } finally { wlInTouch = false; }
   }
 
   /* ---- corrupt state (13 #3) ----------------------------------------- */
@@ -1586,6 +1637,8 @@
     state = normalizeState(raw);
     // wave K: keep heavy values already loaded when their table did not move
     heavyIngest(state.projects, prevProjects);
+    tplIngest(state.templates);   // wave L
+    wlSyncBase();
     lineCache = Object.create(null);
     diagramCache = Object.create(null);
     dirty = false;
@@ -1618,6 +1671,15 @@
       adoptForeign(raw);
       emit(externalSubs, { revision: theirs, writerId: str(raw.writerId, '') });
       return;
+    }
+
+    // wave L: the common case needs no bar: merge project by project
+    if (conflictPolicy === 'merge' && Array.isArray(raw.projects)) {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      try {
+        wlMerge(raw, e.newValue);
+        return;
+      } catch (err2) { /* fall back to asking */ }
     }
 
     conflictFlag = true;
@@ -1709,7 +1771,8 @@
   /** True when it is fair to ask for a backup (5+ working days, not snoozed). */
   function backupDue() {
     var s = settings();
-    if (!projects().length) return false;
+    // wave L: a sample project alone is nothing to back up
+    if (!projects().some(function (p) { return !p.sample; })) return false;
     if (clampInt(s.backupNagSnoozedUntil, 0, 1e15, 0) > now()) return false;
     return daysSinceBackup() >= 5;
   }
@@ -1892,6 +1955,9 @@
     };
     if (heavy) { entry.heavy = heavy; entry.heavyBytes = 0; }
     if (!ready) entry.notReady = true;
+    // wave L: when it was taken (for its label), and a new change ends any redo
+    entry.at = now();
+    if (!redoing) redoStack.length = 0;
     undoStack.push(entry);
     undoBytesTotal += bytes;
     trimUndo();
@@ -1914,12 +1980,18 @@
     var list = projects();
     var idx = -1;
     for (var i = 0; i < list.length; i++) if (list[i].id === entry.id) idx = i;
+    // wave L: the label of what is undone, and what a redo will need (taken
+    // before anything moves; the live copy is the redo)
+    undoStack.push(entry);
+    var redoRec = wlBeforeUndo(entry, idx >= 0 ? list[idx] : null);
+    undoStack.pop();
     // wave K: heavy slots come back from the shared value or a checked diff;
     // a diff that no longer fits what is live refuses rather than guessing
     if (entry.heavy) {
       var restored = heavyRestore(entry, idx >= 0 ? list[idx] : null);
       if (!restored) {
         dropUndoFor(entry.id);
+        lastUndoneInfo = null;
         return false;
       }
     }
@@ -1938,6 +2010,7 @@
     if (entry.activeProjectId !== undefined) {
       getState().activeProjectId = entry.activeProjectId;
     }
+    if (redoRec) { redoRec.after = entry.data; redoStack.push(redoRec); }
     lineCache = Object.create(null);
     diagramCache = Object.create(null);
     save();
@@ -1947,6 +2020,7 @@
   function clearUndo() {
     undoStack.length = 0;
     undoBytesTotal = 0;
+    redoStack.length = 0;   // wave L
   }
 
   /* ------------------------------------------------------------------ *
@@ -2145,7 +2219,8 @@
         (typeof prt.sizeCount !== 'number' || cached.sizeCountAsked === (prt.sizeCount >= 2 ? Math.floor(prt.sizeCount) : 0))) {
       // wave K (knit-store, P1): a knitting part in stretch phases reads its
       // rows renumbered from where each stretch ended (crochet: untouched)
-      return craft === 'knitting' ? knitPhased(prt, cached) : cached;
+      // (wave L, crochet-engine: a crochet garment too, in a project made with stretch phases)
+      return craft === 'knitting' || craft === DEFAULT_CRAFT ? knitPhased(prt, cached) : cached;
     }
     var lines = [];
     // Wave F: how many sizes the DOCUMENT names (`Project.sizes`), so a list
@@ -2170,8 +2245,28 @@
         try {
           var popts = { size: size, sizeCount: sizeN };
           if (docSizes) popts.sizes = docSizes.slice();
+          // wave L (crochet-engine): crochet reads "Size Small:" blocks by the project's size names
+          else if (craft === DEFAULT_CRAFT) {
+            var cpj = projectOfPart(prt);
+            if (cpj && Array.isArray(cpj.sizes) && cpj.sizes.length >= 2) popts.sizes = cpj.sizes.map(String);
+          }
+          // wave L (knit-engine): the count the part starts on, read from the
+          // whole document at import (Part.startCounts, one per size)
+          if (craft === 'knitting' && Array.isArray(prt.startCounts)) popts.startCount = prt.startCounts.slice();
+          if (craft === 'knitting' && Array.isArray(prt.joinStarts) && prt.joinStarts[size]) popts.joinStarts = prt.joinStarts[size];
           var out = api.parse(text, popts);
           if (Array.isArray(out)) lines = out;
+          // wave L (knit-engine, tester W2): a part the reader offers as its
+          // text (`unread`) is never counted from the one row it could number
+          // (Red Heart Right Front opened on the shoulder bind-off): every row
+          // is a note, the part has no rows, the screen shows its text in order
+          if (craft === 'knitting' && prt.unread === true) {
+            lines.forEach(function (l) {
+              if (!l || (l.kind !== 'row' && l.kind !== 'repeat')) return;
+              l.kind = 'note'; l.row = null; l.rowEnd = null; l.rowList = null; l.repeatOf = null; l.repeatFrom = null; l.repeatTo = null;
+              l.repeatRows = null; l.count = null; l.stretch = null; l.until = null; l.notSure = true;
+            });
+          }
         } catch (e) {
           lines = [];
         }
@@ -2191,7 +2286,7 @@
       index: null
     };
     lineCache[prt.id] = entry;
-    return craft === 'knitting' ? knitPhased(prt, entry) : entry;   // wave K (P1)
+    return craft === 'knitting' || craft === DEFAULT_CRAFT ? knitPhased(prt, entry) : entry;   // wave K (P1); wave L crochet
   }
 
   function linesFor(prt) {
@@ -2403,6 +2498,16 @@
             if (s && s.continues) sec.continues = str(s.continues, '');
             // wave K (knit-store, E13): the reader's word for a part worked in rounds
             if (s && s.rowWord === 'rnd') sec.rowWord = 'rnd';
+            // wave L (knit-engine): what the knitting reader could not number,
+            // carried so the screens can show it (crochet never sets these)
+            if (s && s.unread === true) sec.unread = true;
+            if (s && typeof s.proseWhy === 'string') sec.proseWhy = s.proseWhy.slice(0, 200);
+            if (s && s.alternatives && Array.isArray(s.alternatives.options) && s.alternatives.options.length >= 2) sec.alternatives = knitNormalizeAlts(s.alternatives);
+            if (s && typeof s.mirrorOf === 'string' && s.mirrorOf) sec.mirrorOf = s.mirrorOf.slice(0, 80);
+            if (s && Array.isArray(s.notRead) && s.notRead.length) sec.notRead = s.notRead.slice(0, 40).map(String);
+            if (s && s.refBlock && Array.isArray(s.refBlock.lines) && s.refBlock.lines.length) {
+              sec.refBlock = { from: str(s.refBlock.from, ''), lines: s.refBlock.lines.slice(0, 12).map(String) };
+            }
             // Wave G: the size group's name ("Keyring" / "Medium" / "Big"),
             // null when the document has one size
             sec.group = normalizeGroupName(s && s.group);
@@ -2966,7 +3071,13 @@
   function currentTargetInfo(prt) {
     var value = currentTarget(prt);
     if (!value) return { value: null, computed: false };
-    var line = prt ? lineForRow(prt, repeatInfo(prt).patternRow) : null;
+    var pr = prt ? repeatInfo(prt).patternRow : 0;
+    var line = prt ? lineForRow(prt, pr) : null;
+    // wave L (crochet-engine): a "Next 6 rows" run's counts before its last
+    // row are worked out by the app (the pattern prints only the 6th row's)
+    if (line && line.countsComputed && line.counts && line.row >= 1 && pr - line.row < line.counts.length - 1) {
+      return { value: value, computed: true };
+    }
     return { value: value, computed: isComputed(line) };
   }
 
@@ -3554,6 +3665,10 @@
       template('blank') ||
       seedTemplate(BUILTIN_TEMPLATES[0]);
 
+    // Wave L: a big template's craftData may still be on its way from IndexedDB
+    if (tplRt[tpl.id] && tplRt[tpl.id].state === 'loading') {
+      throw new Error('That template is still loading. Try again in a moment.');
+    }
     // The craft comes from the caller, else from the template, else crochet.
     var craft = str(opts.craft, '').trim() || str(tpl.craft, '').trim() || DEFAULT_CRAFT;
 
@@ -3603,7 +3718,11 @@
         if (tplSize) made.sizeIndex = tplIdx;
         if (made.patternText) {
           made.targetRows = targetRowsFromText(made.patternText, tplIdx, tplSizes ? tplSizes.length : 0, craft);
+          if (made.targetRows) made.targetSource = 'pattern';   // wave L
         }
+        // wave L: round notes the maker kept for next time
+        var keptNotes = normalizeRowNotes(p.rowNotes);
+        if (keptNotes) made.rowNotes = keptNotes.map(function (n) { n.id = uid(); return n; });
         // wave G: the size this part belongs to
         made.group = normalizeGroupName(p.group);
         return made;
@@ -3826,6 +3945,9 @@
     if (patch.targetRows !== undefined) {
       prt.targetRows =
         patch.targetRows === null || patch.targetRows === '' ? null : clampInt(patch.targetRows, 1, 999999, 0) || null;
+      // wave L: a target set here is the maker's, unless the caller says it is the pattern's
+      if (prt.targetRows) prt.targetSource = patch.targetSource === 'pattern' ? 'pattern' : 'user';
+      else delete prt.targetSource;
     }
     if (patch.repeat) {
       prt.repeat = normalizeRepeat({
@@ -4292,7 +4414,7 @@
       if (sizeIdx !== null || proj.size) prt.sizeIndex = readSize;
       if (!(opts && opts.noTargets) && !prt.targetRows) {
         var activeTarget = targetRowsFromText(joined, readSize, docSizeN, craft);
-        if (activeTarget) { prt.targetRows = activeTarget; out.targeted = 1; }
+        if (activeTarget) { prt.targetRows = activeTarget; prt.targetSource = 'pattern'; out.targeted = 1; }
       }
       lendDialect(prt, joined);
       delete lineCache[prt.id];
@@ -4320,6 +4442,50 @@
     // import is never matched again: the Time Traveler sock has two "Foot"
     // sections and the second overwrote the first. It is "Foot 2".
     var knitImport = craft === 'knitting';
+    // wave L (knit-engine): the New project sheet hands over its own copy of
+    // each section (name, text, counts) and drops what the knitting reader
+    // said about it - not read, the block "as given for Back", alternatives,
+    // the round word. They are found again here by the section's text, so a
+    // part imported through any path carries them (the tester's Red Heart
+    // Right Front opened on its shoulder bind-off through the app).
+    if (knitImport && fullText && Array.isArray(sections) && sections.some(function (s) { return s && s.text && s.unread === undefined && s.refBlock === undefined && s.rowWord === undefined; })) {
+      try {
+        var reSplit = splitSections(String(fullText), 'knitting'), byText = Object.create(null), byName = Object.create(null);
+        reSplit.forEach(function (s) {
+          if (s && s.text && !byText[s.text]) byText[s.text] = s;
+          // (a book pattern: the sheet's sections come from the whole book,
+          // the text it hands over is the pattern's own pages - same parts,
+          // other texts: matched by name, only when one part has that name)
+          var nk = str(s && s.name, '').trim().toLowerCase();
+          if (nk) byName[nk] = byName[nk] === undefined ? s : null;
+        });
+        // (...or by its first instruction lines: headings and the carried
+        // Sizes / Numbers / Start with lines left out - the book names the
+        // piece "Leg" where the pattern's pages name it after the pattern)
+        var firstOf = function (t) {
+          return str(t, '').split('\n').map(function (x) { return x.trim(); }).filter(function (x) {
+            return x && !/^(?:sizes?|numbers|size words|start with)\b/i.test(x) && !(x.split(/\s+/).length <= 4 && !/\d/.test(x) && !/[.,;]$/.test(x));
+          }).slice(0, 3).join('|');
+        };
+        var byFirst = Object.create(null);
+        reSplit.forEach(function (s) { var f = s && s.text ? firstOf(s.text) : ''; if (f) byFirst[f] = byFirst[f] === undefined ? s : null; });
+        sections = sections.map(function (s) {
+          var o = s && s.text ? byText[s.text] : null;
+          if (!o && s && s.name) {
+            var cand = byName[str(s.name, '').trim().toLowerCase()];
+            if (cand && firstOf(cand.text) === firstOf(s.text)) o = cand;
+          }
+          if (!o && s && s.text) o = byFirst[firstOf(s.text)] || null;
+          if (!o) return s;
+          var c = {};
+          for (var k0 in s) if (Object.prototype.hasOwnProperty.call(s, k0)) c[k0] = s[k0];
+          ['rowWord', 'continues', 'unread', 'notRead', 'refBlock', 'alternatives', 'proseWhy', 'mirrorOf'].forEach(function (k) {
+            if (c[k] === undefined && o[k] !== undefined) c[k] = o[k];
+          });
+          return c;
+        });
+      } catch (eR) { /* as handed over */ }
+    }
     var takenNow = [];
     for (var i = 0; i < sections.length; i++) {
       var sec = sections[i] || {};
@@ -4354,7 +4520,7 @@
         }
       }
       // 01 #1 / 02 #1: without this every PDF project is un-finishable.
-      var target = noTargets ? null : targetRowsFromText(text, readSize, docSizeN, craft);
+      var target = noTargets || (knitImport && sec.unread === true) ? null : targetRowsFromText(text, readSize, docSizeN, craft);   // (wave L: an unread knitting part has no rows to aim at)
       var place = str(sec.placement, '');
       if (existing) {
         existing.patternText = text;
@@ -4362,12 +4528,14 @@
         if (sec.makeCountInferred) existing.makeCountInferred = true;
         else delete existing.makeCountInferred;
         if (knitImport) { if (sec.rowWord === 'rnd') existing.rowWord = 'rnd'; else delete existing.rowWord; }   // wave K (E13)
+        if (knitImport) knitCarryReaderNotes(existing, sec);   // wave L (knit-engine)
         if (sizeIdx !== null || proj.size) existing.sizeIndex = readSize;
         existing.importKey = key || existing.importKey;
         if (existing.piecesDone > existing.makeCount) existing.piecesDone = existing.makeCount;
         // A target the user set by hand is never overwritten.
         if (target && !existing.targetRows) {
           existing.targetRows = target;
+          existing.targetSource = 'pattern';   // wave L
           out.targeted++;
         }
         // The part is already there and may carry notes the owner typed, so
@@ -4390,8 +4558,9 @@
         added.group = secGroup;
         if (sec.makeCountInferred) added.makeCountInferred = true;
         if (knitImport && sec.rowWord === 'rnd') added.rowWord = 'rnd';   // wave K (E13): a part worked in rounds
+        if (knitImport) knitCarryReaderNotes(added, sec);   // wave L (knit-engine)
         if (sizeIdx !== null || proj.size) added.sizeIndex = readSize;
-        if (target) { added.targetRows = target; out.targeted++; }
+        if (target) { added.targetRows = target; added.targetSource = 'pattern'; out.targeted++; }
         if (place) { added.placementNotes = place; out.placed++; }
         lendDialect(added, text);
         proj.parts.push(added);
@@ -4464,6 +4633,7 @@
 
     if (typeof suggestions.targetRows === 'number' && suggestions.targetRows > 0) {
       prt.targetRows = clampInt(suggestions.targetRows, 1, 999999, prt.targetRows || 0) || null;
+      if (prt.targetRows) prt.targetSource = 'pattern';   // wave L
       applied.targetRows = prt.targetRows;
     }
 
@@ -4579,6 +4749,7 @@
         if (now && was !== null && prt.targetRows === was) {
           if (prt.targetRows !== now) res.retargeted++;
           prt.targetRows = now;
+          prt.targetSource = 'pattern';   // wave L
         }
         var rep = prt.repeat;
         if (rep && rep.mode === 'untilRows') {
@@ -4982,6 +5153,7 @@
     var s = getState();
     s.settings.lastBackupAt = now();
     s.settings.backupNagSnoozedUntil = 0;
+    s.settings.lastBackupKind = 'json';   // wave L (exportThready says 'thready')
     save();
     return JSON.stringify(exportView(s), null, 2);
   }
@@ -5140,6 +5312,12 @@
       var incoming = normalizeProject(raw.projects[i]);
       var row = previewRow(incoming, findProject(list, incoming.id));
       row.pages = pageCount[incoming.id] || 0;
+      // wave L: the same verdict in a maker's words
+      row.change = { 'new': 'new', replace: 'newer', older: 'older', identical: 'same' }[row.status];
+      row.words = row.change === 'new' ? 'Not on this phone yet'
+        : row.change === 'newer' ? 'The file\'s copy is newer (changed ' + wlAt(row.updatedAt) + ')'
+        : row.change === 'older' ? 'This phone\'s copy is newer: restoring it goes back to ' + wlAt(row.updatedAt)
+        : 'Same as on this phone';
       counts[row.status]++;
       projectCounts[row.status]++;
       projRows.push(row);
@@ -5206,6 +5384,19 @@
     choices = choices && typeof choices === 'object' ? choices : {};
     var projChoice = choices.projects && typeof choices.projects === 'object' ? choices.projects : {};
     var tplChoice = choices.templates && typeof choices.templates === 'object' ? choices.templates : {};
+    // wave L: `only` restores ONE project from the file; nothing else moves
+    var onlyId = str(choices.only, '');
+    if (onlyId) {
+      projChoice = {};
+      tplChoice = {};
+      raw.projects.forEach(function (rp) { if (rp && rp.id && rp.id !== onlyId) projChoice[rp.id] = 'skip'; });
+      if (Array.isArray(raw.templates)) raw.templates.forEach(function (t) { if (t && t.id) tplChoice[t.id] = 'skip'; });
+      if (choices.projects && choices.projects[onlyId]) projChoice[onlyId] = choices.projects[onlyId];
+      choices = { projects: projChoice, templates: tplChoice, settings: 'skip' };
+    }
+
+    // wave L: a safety copy of what is on disk, before anything is replaced
+    try { if (dirty || saveTimer) flush(); snapBeforeImport(); } catch (e) { /* the pre-import copy below still stands */ }
 
     var s = getState();
     // Take the whole state first (09 #3): "Undo import" for the rest of the
@@ -5255,6 +5446,7 @@
         }
         if (existingTpl) tlist[tlist.indexOf(existingTpl)] = incomingTpl;
         else tlist.push(incomingTpl);
+        tplAfterSave(incomingTpl);   // wave L: a big one goes to IndexedDB
       }
     }
 
@@ -5307,6 +5499,8 @@
     // snapshot restores, and losing it was half of what made 09 #3 dangerous.
     dirty = true;
     flush();
+    // wave L: real work just arrived: a sensible moment to ask the browser to keep it
+    try { if (count) askPersistIfSensible(); } catch (e) { /* unsupported */ }
     return count;
   }
 
@@ -5594,12 +5788,30 @@
         },
         entries: listed
       };
+      // wave L: sizes and a check the reader verifies on restore
+      var imgBytes = images.reduce(function (s2, im) { return s2 + (im.blob.size || 0); }, 0);
+      var parsed = null;
+      try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
+      var plist = parsed && Array.isArray(parsed.projects) ? parsed.projects : [];
+      manifest.counts.marks = images.filter(function (im) { return /:marks:/.test(im.key); }).length;
+      manifest.counts.heavyFields = plist.reduce(function (n, p) {
+        var D = p && heavyDef(p.craft);
+        return n + (D ? D.fields.filter(function (f) { return getPath(p.craftData, f) !== undefined; }).length : 0);
+      }, 0);
+      manifest.sizes = { backupJson: json.length, images: imgBytes, total: json.length + imgBytes };
+      manifest.check = {
+        backupJsonHash: hash32(text),
+        projects: plist.map(function (p) {
+          return { id: p.id, name: p.name, updatedAt: p.updatedAt, hash: hash32(JSON.stringify(p)) };
+        })
+      };
       var entries = [
         { name: 'backup.json', data: json },
         { name: 'manifest.json', data: JSON.stringify(manifest, null, 2) },
         { name: 'README.txt', data: THREADY_README }
       ].concat(pageEntries);
       return Z.write(entries, { date: written }).then(function (blob) {
+        if (!one) { settings().lastBackupKind = 'thready'; save(); }   // wave L
         return {
           blob: blob,
           scope: manifest.scope,
@@ -5659,6 +5871,47 @@
     var re = new RegExp('"p:' + escapeRe(pid) + ':([A-Za-z]+):' + m[2] + '"');
     var hit = re.exec(text);
     return hit ? 'p:' + pid + ':' + hit[1] + ':' + m[2] : null;
+  }
+
+  /**
+   * Wave L: does the file hold what its manifest says? Problems are plain
+   * sentences; a file from before the check (no `manifest.check`) is not
+   * checked, never failed.
+   */
+  function threadyIntegrity(manifest, text, pages, skipped, entries) {
+    var out = { ok: true, checked: false, problems: [] };
+    if (!manifest) {
+      out.note = 'This file has no list of its contents, so it could not be checked. The projects in it can still be restored.';
+      return out;
+    }
+    var raw = null;
+    try { raw = JSON.parse(text); } catch (e) { raw = null; }
+    var plist = raw && Array.isArray(raw.projects) ? raw.projects : [];
+    if (manifest.counts && typeof manifest.counts.projects === 'number' && manifest.counts.projects !== plist.length) {
+      out.problems.push('The file says it holds ' + wlPlural(manifest.counts.projects, 'project') + ' but ' + plist.length + ' could be read.');
+    }
+    var byName = Object.create(null);
+    (entries || []).forEach(function (e) { byName[e.name] = e; });
+    var listedPages = Array.isArray(manifest.entries) ? manifest.entries.filter(function (m) { return m && typeof m.path === 'string' && m.path.indexOf('pages/') === 0; }) : [];
+    var found = Object.create(null);
+    pages.forEach(function (pg) { found[pg.path] = true; });
+    var missing = listedPages.filter(function (m) { return !found[m.path]; }).length;
+    if (missing) out.problems.push(wlPlural(missing, 'page picture') + ' listed in the file ' + (missing === 1 ? 'is' : 'are') + ' missing or damaged; the rest restore normally.');
+    if (manifest.check) {
+      out.checked = true;
+      if (manifest.check.backupJsonHash && manifest.check.backupJsonHash !== hash32(text)) {
+        out.problems.push('The projects in this file do not match what was written when it was made. Restore only if you have no other copy.');
+      }
+      var want = Array.isArray(manifest.check.projects) ? manifest.check.projects : [];
+      var have = Object.create(null);
+      plist.forEach(function (p) { if (p && p.id) have[p.id] = hash32(JSON.stringify(p)); });
+      var bad = want.filter(function (w) { return w && w.id && have[w.id] !== w.hash; });
+      if (bad.length && !(manifest.check.backupJsonHash && manifest.check.backupJsonHash !== hash32(text))) {
+        out.problems.push(bad.map(function (w) { return w.name || 'A project'; }).slice(0, 3).join(', ') + ' did not read back exactly as written.');
+      }
+    }
+    out.ok = !out.problems.length;
+    return out;
   }
 
   function readThreadyBytes(u8) {
@@ -5726,7 +5979,8 @@
         text: text,
         pages: pages,
         skipped: skipped,
-        manifest: manifest
+        manifest: manifest,
+        integrity: threadyIntegrity(manifest, text, pages, skipped, zip.entries)   // wave L
       };
     });
   }
@@ -5874,6 +6128,8 @@
     };
     projects().forEach(function (p) { add(p.id); });
     for (var i = 0; i < undoStack.length; i++) add(undoStack[i] && undoStack[i].id);
+    // wave L: a project a safety copy can bring back keeps its page pictures
+    snapProjectIds().forEach(add);
     addAll(preimportSnapshot());
     addAll(lsGet(KEY));
     return out;
@@ -6856,6 +7112,14 @@
       if (!prevCount && lines.length) prevCount = knitCarriedCount(prt, proj);
     }
 
+    // Wave L (counter-ux ask 3): a row tap rebuilt this whole walk (300
+    // rounds, ~30-60 ms). `expand` is pure in (lines, row, count in, state in),
+    // so its answers are kept per row and reused while those match; the
+    // stitch records and inc/dec marks built from a reused answer are reused
+    // too, so the renderer's own fast paths (same arrays) skip unchanged rounds.
+    // Knitting too (counter-ux): its records are decorated only from the row's own
+    // line and the part's cable definitions, which are in the memo's signature.
+    var exMemo = canExpand && expandMemoOn ? expandMemoFor(prt, lines, api, state, proj, main, knit ? cableDefs : null) : null;
     // Rows past the window are never pushed and nothing downstream reads their
     // colour state, so the walk stops at `last`.
     for (var row = 1; row <= last; row++) {
@@ -6872,11 +7136,36 @@
       var boOnly = 0;
       var knitUnknown = false;
 
+      var memoRow = null;
       if (canExpand) {
-        try {
-          ex = api.expand(lines, patternRow, prevCount, state);
-        } catch (e) {
-          ex = null;
+        var mr = exMemo ? exMemo.rows[row] : null;
+        if (exMemo && row === 1) exMemo.key = memoStateKey(state);
+        if (mr && mr.pr === patternRow && mr.prev === prevCount && memoStateEq(mr.sKey, exMemo.key)) {
+          // the same question as last time: the same answer (expand is not called,
+          // so the state it would have moved on is carried as its text)
+          ex = mr.ex;
+          memoRow = mr;
+          exMemo.key = mr.sOut;
+          exMemo.stale = true;
+          exMemo.hits++;
+        } else {
+          if (exMemo && exMemo.stale) {
+            // expand mutates its state object as it walks: hand it the state as of this row
+            state = memoStateObj(exMemo.key);
+            exMemo.stale = false;
+          }
+          var sKey = exMemo ? exMemo.key : null;
+          if (exMemo && !exMemo.why) exMemo.why = row + ':' + (!mr ? 'new' : mr.pr !== patternRow ? 'pr' : mr.prev !== prevCount ? 'prev ' + mr.prev + '→' + prevCount : 'state ' + Object.keys((sKey && sKey.o) || {}).filter(function (k) { return !(mr.sKey && mr.sKey.o && mr.sKey.o[k] === sKey.o[k] && mr.sKey.n[k] === sKey.n[k]); }).join(','));
+          try {
+            ex = api.expand(lines, patternRow, prevCount, state);
+          } catch (e) {
+            ex = null;
+          }
+          if (exMemo) {
+            var sOut = memoStateKey(ex && ex.state !== undefined ? ex.state : state);
+            memoRow = exMemo.rows[row] = { pr: patternRow, prev: prevCount, sKey: sKey, sOut: sOut, ex: ex, recs: null, marks: null };
+            exMemo.key = sOut;
+          }
         }
         if (ex && typeof ex === 'object') {
           if (ex.state !== undefined) state = ex.state;
@@ -6909,7 +7198,11 @@
               (line ? line.kind !== 'setup' && /\S/.test(String(line.text || '')) : prevCount > 0)) knitUnknown = true;
           // Rows before the window are walked only to carry `prevCount` and the
           // colour state forward, so they never pay for stitch records.
-          if (row >= first && positions > 0) {
+          if (row >= first && positions > 0 && memoRow && memoRow.recs) {
+            // wave L: the same answer as last time: the same records
+            stitches = memoRow.recs;
+            truncated = memoRow.truncated;
+          } else if (row >= first && positions > 0) {
             var keep = positions > STITCH_DETAIL_MAX ? STITCH_DETAIL_MAX : positions;
             truncated = keep < positions;
             for (var si = 0; si < keep; si++) {
@@ -6954,6 +7247,7 @@
             }
             // knit-3d-2: which cable each crossing is, and its two groups
             if (knit && cableDefs) knitNameCables(stitches, line, cableDefs);
+            if (memoRow) { memoRow.recs = stitches; memoRow.truncated = truncated; }   // wave L
           }
         } else {
           ex = null;
@@ -7017,7 +7311,12 @@
 
       if (row >= first) {
         if (row === anchor) current = rounds.length;
-        var marks = incDecPositions(ex, stitches, positions);
+        var marks;
+        if (memoRow && memoRow.marks && memoRow.recs === stitches) marks = memoRow.marks;   // wave L
+        else {
+          marks = incDecPositions(ex, stitches, positions);
+          if (memoRow && memoRow.recs === stitches) memoRow.marks = marks;
+        }
         // A printed total that disagrees with its own instructions is kept as
         // printed (`count`); the pair is published for whoever wants to say so.
         var chkR = countCheck(line, ex);
@@ -7618,6 +7917,21 @@
     try { return craftKeyOf(prt) === KNIT_CRAFT; } catch (e) { return false; }
   }
 
+  /* wave L (crochet-engine): crochet garments share knitting's stretch phases.
+   * A crochet project is numbered in phases when it was made from this wave on
+   * (`rowPhases`), exactly as a knitting one; every stretch reader below that
+   * used to ask "knitting?" asks `isPhasePart` instead. */
+  function isCrochetPhaseProject(proj) {
+    return !!(proj && (proj.craft === undefined || proj.craft === null || proj.craft === DEFAULT_CRAFT));
+  }
+  function isPhasePart(prt) {
+    if (!prt) return false;
+    if (isKnitPart(prt)) return true;
+    try { if (craftKeyOf(prt) !== DEFAULT_CRAFT) return false; } catch (e) { return false; }
+    var proj = projectOfPart(prt);
+    return !!(proj && proj.rowPhases && isCrochetPhaseProject(proj));
+  }
+
   /** A positive measurement (22.5, '22,5'), two decimals, or null. */
   function knitNum(v, max) {
     if (v === null || v === undefined || v === '') return null;
@@ -7746,6 +8060,239 @@
     });
   }
 
+  /*
+   * wave L (knit-engine): what the knitting reader says about a part that is
+   * not rows - kept on the part so the screens can show it (docs/wave-l/api/
+   * knit-engine.md): `unread: true` (a piece whose instructions are all prose:
+   * show its text, never invented rows), `notRead: [sentence]` (instructions
+   * inside the part the reader did not number), `refBlock: {from, lines}`
+   * ("Work from ** to ** as given for Back": the block it stands for, shown
+   * as a quote before row 1; the part's numbering is unchanged), and
+   * `startCounts: [n|null per size]` (the count the part's first row starts
+   * on when its own text does not say: Knits.partStarts at import).
+   * `src` is a splitSections section or a saved part; a missing field is
+   * removed (a re-import that reads a part fully drops its old notes).
+   */
+  function knitCarryReaderNotes(prt, src) {
+    if (!prt || !src) return;
+    if (src.unread === true) prt.unread = true; else delete prt.unread;
+    if (typeof src.proseWhy === 'string' && src.proseWhy) prt.proseWhy = src.proseWhy.slice(0, 200); else delete prt.proseWhy;
+    var alN = src.alternatives ? knitNormalizeAlts(src.alternatives) : null;
+    if (alN) prt.alternatives = alN; else delete prt.alternatives;
+    if (typeof src.mirrorOf === 'string' && src.mirrorOf) prt.mirrorOf = src.mirrorOf.slice(0, 80); else delete prt.mirrorOf;
+    if (Array.isArray(src.notRead) && src.notRead.length) prt.notRead = src.notRead.slice(0, 40).map(function (x) { return str(x, '').slice(0, 600); }).filter(Boolean);
+    else delete prt.notRead;
+    if (prt.notRead && !prt.notRead.length) delete prt.notRead;
+    if (src.refBlock && typeof src.refBlock === 'object' && Array.isArray(src.refBlock.lines) && src.refBlock.lines.length) {
+      prt.refBlock = { from: str(src.refBlock.from, '').slice(0, 80), lines: src.refBlock.lines.slice(0, 12).map(function (x) { return str(x, '').slice(0, 600); }) };
+    } else delete prt.refBlock;
+    if (Array.isArray(src.startCounts) && src.startCounts.some(function (v) { return typeof v === 'number' && v > 0; })) {
+      prt.startCounts = src.startCounts.slice(0, 12).map(function (v) { return typeof v === 'number' && v > 0 && v < 100000 ? Math.floor(v) : null; });
+    } else if (src.startCounts !== undefined || !Object.prototype.hasOwnProperty.call(src, 'text')) {
+      // (a saved part without them, or a re-import that found none: dropped;
+      // a fresh section never carries them - knitAfterImport sets them)
+      delete prt.startCounts;
+    }
+    if (src.joinStarts !== undefined) {
+      var jn = knitNormalizeJoins(src.joinStarts);
+      if (jn) prt.joinStarts = jn; else delete prt.joinStarts;
+    } else if (!Object.prototype.hasOwnProperty.call(src, 'text')) delete prt.joinStarts;
+  }
+
+  /*
+   * wave L (knit-engine): a stable key for a knitting row - the pattern line
+   * the row belongs to (its place in the part's parse and a hash of its words)
+   * and the row's place inside that line - so a note on "round 3 of the 4"
+   * rib" stays on it when an earlier stretch is ended, re-planned or reopened
+   * (the row NUMBER moves; the key does not). 'L<index>:<hash>#<k>'.
+   * knitRowKey(prt, row) -> key | null (no line for the row, crochet);
+   * knitRowFromKey(prt, key) -> the row number now, or null (the line is no
+   * longer numbered, the text changed, or the row is past an open stretch's end).
+   */
+  function knitRowKey(prt, row) {
+    if (!prt || !isKnitPart(prt) || !(row >= 1)) return null;
+    var l = lineForRow(prt, row);
+    if (!l || typeof l.index !== 'number' || !(l.row >= 1)) return null;
+    var first = l.rowList && l.rowList.length ? l.rowList[0] : l.row;
+    var k = l.rowList && l.rowList.length ? l.rowList.indexOf(row) : row - first;
+    if (k < 0) k = row - first;
+    if (k < 0) return null;
+    return 'L' + l.index + ':' + knitHash(l.text).slice(0, 6) + '#' + k;
+  }
+  function knitRowFromKey(prt, key) {
+    var m = /^L(\d+):([a-z0-9]{1,6})#(\d+)$/.exec(str(key, ''));
+    if (!m || !prt || !isKnitPart(prt)) return null;
+    var idx = +m[1], h = m[2], k = +m[3], ls = linesFor(prt);
+    for (var i = 0; i < ls.length; i++) {
+      var l = ls[i];
+      if (!l || l.index !== idx || knitHash(l.text).slice(0, 6) !== h) continue;
+      if (!(l.row >= 1)) continue;
+      if (l.rowList && l.rowList.length) return k < l.rowList.length ? l.rowList[k] : null;
+      var r = l.row + k, end = l.rowEnd >= l.row ? l.rowEnd : l.row;
+      // (an open stretch owns every row from its start: any k is in it)
+      if (l.stretch && l.stretch.key && l.stretch.end === null) return r;
+      return r <= end ? r : null;
+    }
+    return null;
+  }
+
+  /*
+   * wave L (knit-engine): pieces and roles for the whole-piece 3D view.
+   * `Part.knitPiece` = the name of the garment piece the part is a section
+   * of ("Front" for "Front (continued)" and for the "Shape Neck" that follows
+   * it; its own name for a piece's first part); `Part.knitRole` = the piece's
+   * role in DiagramGeo's words ('back' | 'front' | 'left-front' |
+   * 'right-front' | 'sleeve' | 'neckband' | 'yoke' | 'body' | 'cuff' | 'leg' |
+   * 'heel-flap' | 'heel-turn' | 'gusset' | 'foot' | 'toe'), absent when the
+   * pattern does not make it knowable (never guessed). Only within one size
+   * group. Store.knitPieces(proj) lists them.
+   */
+  var KNIT_ROLE_RULES = [
+    ['neckband', /\bneck\s*-?band\b|\bneck(?:line)?\s+(?:edging|border|rib(?:bing)?)\b|\bcollar\b/],
+    ['heel-flap', /\bheel\s*flap\b/], ['heel-turn', /\bturn(?:ing)?\s+(?:the\s+)?heel\b|\bheel\s+turn\b/], ['heel-flap', /\bheel\b/],
+    ['gusset', /\bgusset/], ['toe', /\btoes?\b/], ['foot', /\bfoot\b|\binstep\b|\bsole\b/], ['leg', /\bleg\b/], ['cuff', /\bcuff\b/],
+    ['left-front', /\bleft\s+front\b/], ['right-front', /\bright\s+front\b/], ['sleeve', /\bsleeves?\b/],
+    ['yoke', /\byoke\b/], ['front', /\bfront\b/], ['back', /\bback\b/], ['body', /\bbody\b/]
+  ];
+  function knitRoleOfName(name) {
+    var s = str(name, '').toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[^a-z\s-]/g, ' ').replace(/\s+/g, ' ').trim()
+      // ("Lacy Toe-Up Socks" is the pattern's title, never a toe)
+      .replace(/\b(?:toe|cuff|top)\s*-?\s*(?:up|down)\b/g, ' ');
+    for (var i = 0; s && i < KNIT_ROLE_RULES.length; i++) if (KNIT_ROLE_RULES[i][1].test(s)) return KNIT_ROLE_RULES[i][0];
+    return null;
+  }
+  var KNIT_SUBPART_RE = /^(?:shape|shaping|divide|dividing|separate|joining|join|armhole|neck(?:\s+shaping)?|shoulder|raglan|left\s+shoulder|right\s+shoulder|left\s+side|right\s+side|first\s+side|second\s+side)\b/i;
+  function knitAssignPieces(proj) {
+    if (!proj || !isKnitProject(proj)) return;
+    var lastPiece = {};   // group -> { name, role }
+    proj.parts.forEach(function (p, i) {
+      var g = p.group || '';
+      var nm = str(p.name, '').trim();
+      var base = nm.replace(/\s*\(continued(?:\s+\d+)?\)\s*$/i, '').replace(/\s+\d+$/, '').trim();
+      var piece = null, role = null;
+      if (/\(continued/i.test(nm) && base) { piece = base; role = knitRoleOfName(base); }
+      else if (KNIT_SUBPART_RE.test(nm) && !knitRoleOfName(nm.replace(KNIT_SUBPART_RE, '')) && lastPiece[g]) {
+        // "Shape Neck" right after the Front's parts: a section of the Front
+        piece = lastPiece[g].name; role = lastPiece[g].role;
+      } else if (/^part\s+\d+$/i.test(nm)) {
+        // an unnamed part: a yoke only when its own words say so (a top-down
+        // raglan's neck rows and yoke rounds: raglan increases at markers)
+        var t = str(p.patternText, '');
+        if (/\braglan\b|\byoke\b/i.test(t) || /M1\.?\s*SM\.?\s*K2\.?\s*SM\.?\s*M1/i.test(t)) { piece = 'Yoke'; role = 'yoke'; }
+      } else {
+        piece = base || nm; role = knitRoleOfName(nm);
+      }
+      if (piece) p.knitPiece = piece.slice(0, 80); else delete p.knitPiece;
+      if (role) p.knitRole = role; else delete p.knitRole;
+      if (piece && !/\(continued/i.test(nm) && !KNIT_SUBPART_RE.test(nm)) lastPiece[g] = { name: piece, role: role };
+    });
+  }
+  /** [{ piece, role|null, group, partIds: [...] }] in pattern order (knitting only; [] otherwise). */
+  function knitPieces(projOrId) {
+    var proj = projOrId && typeof projOrId === 'object' ? projOrId : project(projOrId);
+    if (!proj || !isKnitProject(proj)) return [];
+    var out = [], at = {};
+    proj.parts.forEach(function (p) {
+      var key = (p.group || '') + '\u0001' + (p.knitPiece || ('\u0002' + p.id));
+      if (!at[key]) { at[key] = { piece: p.knitPiece || null, role: p.knitRole || null, group: p.group || null, partIds: [] }; out.push(at[key]); }
+      at[key].partIds.push(p.id);
+    });
+    return out;
+  }
+
+  /** wave L: `Part.alternatives` = { question, options: [{ label, text }] (2-4), chosen } or null. */
+  function knitNormalizeAlts(a) {
+    if (!a || typeof a !== 'object' || !Array.isArray(a.options)) return null;
+    var opts = a.options.slice(0, 4).filter(function (o) { return o && typeof o.text === 'string' && o.text.trim(); })
+      .map(function (o) { return { label: str(o.label, 'Option').slice(0, 80), text: str(o.text, '').slice(0, 8000) }; });
+    if (opts.length < 2) return null;
+    var ch = clampInt(a.chosen, 0, opts.length - 1, 0);
+    return { question: str(a.question, '').slice(0, 300), options: opts, chosen: ch };
+  }
+
+  /**
+   * wave L (tester W12): the knitter picks one of a part's alternatives ("use
+   * either linen st or traditional heel st"). The chosen option's text takes
+   * the place of the current one in the part's text. One undo step.
+   * -> the new alternatives object, or null (no such part / option, or the
+   * current option's text is no longer in the part, e.g. edited by hand).
+   */
+  function chooseAlternative(projectId, partId, index) {
+    var proj = project(projectId), prt = part(proj, partId);
+    if (!proj || !prt || !isKnitPart(prt) || !prt.alternatives) return null;
+    var al = prt.alternatives, i = clampInt(index, 0, al.options.length - 1, -1);
+    if (i < 0) return null;
+    if (i === al.chosen) return al;
+    // (the part's text holds the current option from its label line up to the
+    // next label line - "Turn heel:" - or the end; the reader may have joined
+    // its wrapped lines, so it is found by its label, not its exact words)
+    var ls = str(prt.patternText, '').split('\n'), curLab = al.options[al.chosen].label.toLowerCase();
+    var a = -1, b = ls.length;
+    for (var k = 0; k < ls.length; k++) if (ls[k].trim().replace(/:$/, '').toLowerCase() === curLab) { a = k; break; }
+    if (a < 0) return null;
+    for (var k2 = a + 1; k2 < ls.length; k2++) if (/^[A-Z][A-Za-z ]{2,30}:$/.test(ls[k2].trim()) && ls[k2].trim().split(/\s+/).length <= 4) { b = k2; break; }
+    snapshot(proj);
+    prt.patternText = ls.slice(0, a).concat(al.options[i].text.split('\n')).concat(ls.slice(b)).join('\n');
+    al.chosen = i;
+    delete lineCache[prt.id];
+    try { knitSyncTarget(prt); } catch (e) { /* keep */ }
+    touch(proj);
+    return al;
+  }
+
+  /** wave L: `Part.joinStarts` = [ {rowWords: count} | null per size ] (≤ 12 sizes, ≤ 8 rows each), or null. */
+  function knitNormalizeJoins(v) {
+    if (!Array.isArray(v)) return null;
+    var any = false;
+    var out = v.slice(0, 12).map(function (o) {
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+      var r = {}, k = 0;
+      Object.keys(o).slice(0, 8).forEach(function (key) {
+        var c = o[key];
+        if (typeof c === 'number' && c > 0 && c < 100000 && key.length <= 80) { r[key] = Math.floor(c); k++; }
+      });
+      if (k) any = true;
+      return k ? r : null;
+    });
+    return any ? out : null;
+  }
+
+  /**
+   * wave L (knit-engine): `Part.startCounts` for the parts an import just
+   * wrote (one document parse per size, Knits.partStarts). Only a part whose
+   * first row has no count of its own gets one; a part that is a new piece
+   * never takes the piece before it's count.
+   */
+  function knitImportStartCounts(proj, sections, fullText) {
+    var api = patternsApi(KNIT_CRAFT);
+    if (!api || typeof api.partStarts !== 'function' || !fullText || !Array.isArray(sections) || !sections.length) return;
+    if (String(fullText).length > 400000) return;
+    var targets = [];
+    proj.parts.forEach(function (p) {
+      var t = str(p.patternText, '');
+      if (!t || p.unread) return;
+      for (var i = 0; i < sections.length; i++) {
+        var s = sections[i];
+        if (s && str(s.text, '') === t) { targets.push({ part: p, sec: s }); return; }
+      }
+    });
+    if (!targets.length) return;
+    var n = proj.sizes && proj.sizes.length >= 2 ? proj.sizes.length : 1;
+    var got = api.partStarts(String(fullText), targets.map(function (x) {
+      return { text: x.part.patternText, name: x.part.name, continues: x.sec.continues || null, refBlock: x.sec.refBlock || null };
+    }), n);
+    var joins = typeof api.partJoins === 'function' ? api.partJoins(String(fullText), targets.map(function (x) { return x.part.patternText; }), n) : null;
+    targets.forEach(function (x, i) {
+      var v = got && got[i];
+      if (Array.isArray(v) && v.some(function (c) { return typeof c === 'number' && c > 0; })) {
+        x.part.startCounts = v.map(function (c) { return typeof c === 'number' && c > 0 ? Math.floor(c) : null; });
+      } else delete x.part.startCounts;
+      var jv = knitNormalizeJoins(joins && joins[i]);
+      if (jv) x.part.joinStarts = jv; else delete x.part.joinStarts;
+      delete lineCache[x.part.id];
+    });
+  }
+
   /** Called by normalizeProject with the normalised project and the raw one. */
   function knitNormalizeProject(np, raw) {
     var knit = np.craft === KNIT_CRAFT;
@@ -7776,6 +8323,9 @@
         if (markers.length && typeof rp.markerRow === 'number' && rp.markerRow >= 0) prt.markerRow = clampInt(rp.markerRow, 0, 99999, 0);
         if (rp.rowWord === 'rnd') prt.rowWord = 'rnd';
         if (rp.phaseTargetAuto === true) prt.phaseTargetAuto = true;
+        knitCarryReaderNotes(prt, rp);   // wave L (knit-engine): unread / notRead / refBlock / startCounts
+        if (typeof rp.knitPiece === 'string' && rp.knitPiece.trim()) prt.knitPiece = rp.knitPiece.slice(0, 80);
+        if (typeof rp.knitRole === 'string' && /^[a-z-]{2,20}$/.test(rp.knitRole)) prt.knitRole = rp.knitRole;
       } else {
         if (side) prt.side = side;
         if (markers.length) { prt.markers = markers; if (mt) prt.markerTotal = mt; }
@@ -7788,6 +8338,7 @@
     // wave K (knit-store, P1): only a project that was made with stretch
     // phases (or switched to them) has them; an older save keeps its numbering
     if (knit && raw && raw.rowPhases === true) np.rowPhases = true;
+    if (!knit) crochetNormalizePhases(np, raw);   // wave L (crochet-engine)
     return np;
   }
 
@@ -7861,7 +8412,9 @@
   function gaugeOf(projOrId) {
     var proj = projOrId && typeof projOrId === 'object' ? projOrId : project(projOrId);
     if (!proj) return null;
-    return normalizeGauge(proj.gauge) || (isKnitProject(proj) ? emptyGauge(knitDefaultUnit()) : null);
+    return normalizeGauge(proj.gauge) || (isKnitProject(proj) ? emptyGauge(knitDefaultUnit()) :
+      // wave L (crochet-engine): a crochet garment's printed gauge, for a stretch's ≈ only
+      (isCrochetPhaseProject(proj) ? normalizeGauge(proj.lengthGauge) : null));
   }
 
   /**
@@ -8043,7 +8596,7 @@
       if (!proj) return false;
       m = knitPhaseMemo[prt.id] = { part: prt, proj: proj };
     }
-    return !!(m.proj && m.proj.rowPhases && isKnitProject(m.proj));
+    return !!(m.proj && m.proj.rowPhases && (isKnitProject(m.proj) || isCrochetPhaseProject(m.proj)));
   }
 
   /** A line the knitter ends by measuring (or by counting what is left). */
@@ -8081,12 +8634,28 @@
    */
   function knitBlockOf(l) {
     if (!l || typeof l !== 'object' || l.shortRow || l.kind === 'setup' || l.kind === 'header') return null;
+    // wave L (knit-engine, E19): a count-ended stretch the reader closed from
+    // its shaping ("Dec 1 st at neck edge on next 4 rows, AT SAME TIME ... until
+    // 4 sts rem" on 10 sts = 4 rows, Knits.shaping): its rows are known
+    if (l.stretch && typeof l.stretch === 'object' && !l.stretch.key && l.stretch.open === false &&
+        typeof l.stretch.rows === 'number' && l.stretch.rows >= 1 && l.stretch.rows < 400 && !(l.row >= 1)) {
+      return { rows: Math.floor(l.stretch.rows), chart: null, shaping: true };
+    }
     if (l.kind === 'note' && !(l.chart && typeof l.chart === 'object')) return null;
     if (knitLineStart(l) >= 1 || l.row === 0) return null;
     var t = str(l.text, '');
     var c = l.chart && typeof l.chart === 'object' ? knitChartPos(l) : null;
     if (c && c.row >= 1 && c.rowEnd > c.row && c.rowEnd - c.row < 400 && !/\bfor\s+(?:rows?|rnds?|rounds?)\s+\d/i.test(t)) {
-      return { rows: Math.floor(c.rowEnd) - Math.floor(c.row) + 1, chart: { name: c.name, row: Math.floor(c.row), rowEnd: Math.floor(c.rowEnd) } };
+      var span0 = Math.floor(c.rowEnd) - Math.floor(c.row) + 1;
+      // wave L (knit-engine): "work Rows 1-12 of Leg chart for your size 5
+      // times" = 60 rounds, the chart's rows over and over
+      var tm = /\b(?:rows?|rnds?|rounds?)\s+\d+\s*[-–‐]\s*\d+\s+of\b[^.]{0,80}?\b(\d{1,2}|twice|three)\s+(?:times|more\s+times)?\b/i.exec(t);
+      var times = tm ? (/^twice$/i.test(tm[1]) ? 2 : /^three$/i.test(tm[1]) ? 3 : +tm[1]) : 1;
+      if (tm && !/\btimes\b|twice/i.test(tm[0])) times = 1;
+      if (times >= 2 && times <= 40 && span0 * times < 1000) {
+        return { rows: span0 * times, chart: { name: c.name, row: Math.floor(c.row), rowEnd: Math.floor(c.rowEnd), times: times } };
+      }
+      return { rows: span0, chart: { name: c.name, row: Math.floor(c.row), rowEnd: Math.floor(c.rowEnd) } };
     }
     if (c && c.row >= 2 && !(c.rowEnd >= 1) && c.row < 400 && /\bthrough\s+(?:rnd|row|round)s?\s+\d+/i.test(t)) {
       return { rows: Math.floor(c.row), chart: { name: c.name, row: 1, rowEnd: Math.floor(c.row) } };
@@ -8158,11 +8727,46 @@
     return out;
   }
 
+  /**
+   * wave L (knit-engine): "Work Chart III to end of chart" (until.kind
+   * 'chartEnd'): when the chart has been read, its rows are counted rounds -
+   * a block of chart rows 1..N, with the chart's own counts. Not read: it stays
+   * an open stretch the knitter ends, the chart named (never "all done").
+   */
+  function knitResolveChartEnds(prt, lines) {
+    var proj = projectOfPart(prt);
+    if (!proj) return;
+    var pages = chartPagesOf(proj);
+    if (!pages || !pages.length) return;
+    lines.forEach(function (l) {
+      var ce = l && l.until && l.until.kind === 'chartEnd' ? l.until : (l && l.stretch && l.stretch.ends && l.stretch.ends.kind === 'chartEnd' ? l.stretch.ends : null);
+      if (!l || l.sizeSkip || !ce || !l.stretch || l.row >= 1) return;
+      var page = knitChartPageNamed(pages, ce.chart, knitSizeName(prt));
+      var ch = page && page.chart;
+      var n = ch && ch.rows > 0 ? Math.floor(ch.rows) : 0;
+      if (!(n >= 2 && n < 400)) return;
+      l._chartEndOrig = { chart: l.chart, stretch: l.stretch, until: l.until };
+      l.chart = { name: str(ce.chart, 'Chart'), row: 1, rowEnd: n };
+      l.chartEndRows = n;
+      l.stretch = null;
+      l.until = { kind: 'rows', value: n, unit: prt.rowWord === 'rnd' ? 'rnds' : 'rows', endOn: null, fromChart: true };
+    });
+  }
+
   /** The derived parse of a knitting part in stretch phases (or the entry itself). */
   function knitPhased(prt, entry) {
     if (!entry || entry === EMPTY_ENTRY || !entry.lines || !entry.lines.length) return entry;
     if (!knitPhasesOn(prt)) return entry;
+    // (wave L) a chart read after the import turns "Work Chart III to end of chart" into counted rounds
+    var ceSig = '';
+    try { var prjC = projectOfPart(prt); ceSig = prjC ? chartPagesOf(prjC).map(function (c) { return c.page + ':' + (c.chart && c.chart.rows); }).join(',') : ''; } catch (eS) { ceSig = ''; }
+    if (entry.chartEndSig !== ceSig) {
+      entry.chartEndSig = ceSig;
+      entry.stretchScan = null; entry.phased = null;
+      entry.lines.forEach(function (l) { if (l && l._chartEndOrig) { l.chart = l._chartEndOrig.chart; l.stretch = l._chartEndOrig.stretch; l.until = l._chartEndOrig.until; delete l._chartEndOrig; delete l.chartEndRows; } });
+    }
     if (!entry.stretchScan) {
+      try { knitResolveChartEnds(prt, entry.lines); } catch (eC) { /* stays a stretch */ }
       try { entry.stretchScan = knitScanStretches(entry.lines); } catch (e) { entry.stretchScan = []; }
     }
     var list = entry.stretchScan;
@@ -8241,13 +8845,26 @@
   function knitChartCounts(prt, proj, ref, start) {
     var KC = window.KnitChart;
     if (!KC || typeof KC.rowInfo !== 'function' || !proj || !start) return null;
-    var page = knitChartPageNamed(chartPagesOf(proj), ref.name);
+    var page = knitChartPageNamed(chartPagesOf(proj), ref.name, knitSizeName(prt));
     var chart = page && page.chart;
     if (!chart || !chart.cells || chart.image) return null;
-    var counts = [], run = start, any = false;
-    for (var r = ref.row; r <= ref.rowEnd; r++) {
+    var counts = [], run = start, any = false, lastProd = 0, inferred = [];
+    // (wave L: a block that works the chart's rows N times goes round again)
+    var span = ref.rowEnd - ref.row + 1, total = span * (ref.times >= 2 ? ref.times : 1);
+    for (var q = 0; q < total; q++) {
+      var r = ref.row + (q % span);
       var info = null;
       if (run !== null) { try { info = KC.rowInfo(chart, r); } catch (e) { info = null; } }
+      // wave L (knit-engine): a row with a cell the reader could not name
+      // still has the stitch count its neighbours pin down: it takes what the
+      // row below made and makes what the row above takes (Stranded Boot Leg
+      // row 2: one unread cell left rounds 2-83 with no count)
+      if (run !== null && info && info.unknown && lastProd > 0 && r < (chart.rows || 0)) {
+        var nx = null;
+        try { nx = KC.rowInfo(chart, r + 1); } catch (e5) { nx = null; }
+        if (nx && !nx.unknown && nx.consumes > 0) { info = { consumes: lastProd, produces: nx.consumes, inferred: true }; inferred.push(q); }
+      }
+      if (info && !info.unknown && info.produces > 0) lastProd = info.produces;
       if (run === null || !info || info.unknown || !(info.consumes > 0) || run % info.consumes !== 0) {
         run = null;
         counts.push(null);
@@ -8257,7 +8874,34 @@
       counts.push(run);
       any = true;
     }
-    return any ? { counts: counts } : null;
+    return any ? { counts: counts, inferred: inferred } : null;
+  }
+
+  /**
+   * wave L (knit-engine, E19): per-row counts of a closed shaping stretch,
+   * from `Knits.shaping` worked from `start`. Rows with no shaping keep the
+   * count before them. -> { counts: [n per row], rows: [{row, delta, count,
+   * changes}], why } or null (no start, unreadable, the schedule does not
+   * take exactly `rows` rows, or a printed end it does not reach).
+   */
+  function knitShapingCounts(prt, entry, l, start, rows) {
+    var api = patternsApi(KNIT_CRAFT);
+    if (!api || typeof api.shaping !== 'function' || !(start > 0)) return null;
+    var st = l.stretch || {};
+    var sh = null;
+    try { sh = api.shaping(str(st.text || l.text, ''), { size: sizeIndexOf(prt), sizeCount: entry.sizeCount || undefined, start: start }); } catch (e) { sh = null; }
+    if (!sh || !sh.readable || !Array.isArray(sh.schedule) || !sh.schedule.length || sh.rows !== rows) return null;
+    if (typeof l.count === 'number' && sh.endCount !== l.count) return null;
+    var counts = [], run = start, k = 0, out = [];
+    for (var r = 1; r <= rows; r++) {
+      while (k < sh.schedule.length && sh.schedule[k].row < r) k++;
+      if (k < sh.schedule.length && sh.schedule[k].row === r && typeof sh.schedule[k].count === 'number') {
+        run = sh.schedule[k].count;
+        out.push({ row: r, delta: sh.schedule[k].delta, count: run, changes: (sh.schedule[k].changes || []).map(function (x) { return { what: x.what || null, delta: x.delta }; }) });
+      }
+      counts.push(run);
+    }
+    return { counts: counts, rows: out, why: 'worked out by the app from ' + start + ' sts and the shaping sentence' };
   }
 
   function knitBuildPhased(prt, entry, list, ends) {
@@ -8318,6 +8962,7 @@
           for (var ck in l.chart) if (Object.prototype.hasOwnProperty.call(l.chart, ck)) c.chart[ck] = l.chart[ck];
           c.chart.row = st.block.chart.row;
           c.chart.rowEnd = st.block.chart.rowEnd;
+          if (st.block.chart.times >= 2) c.chart.times = st.block.chart.times; else delete c.chart.times;
           var cc = knitChartCounts(prt, projP, st.block.chart, run0);
           if (cc) {
             // the line's own printed total ends the block when the chart could not get there
@@ -8327,6 +8972,8 @@
             // (a row the chart cannot count must not fall back to the line's total)
             c.count = cc.counts.indexOf(null) >= 0 ? null : cc.counts[cc.counts.length - 1];
             c.countSource = 'chart';
+            // (wave L) rows whose count came from the rows on each side of an unread cell
+            if (cc.inferred && cc.inferred.length) c.countsInferred = cc.inferred.map(function (k) { return st.start + k; });
             if (typeof l.count === 'number' && l.count !== c.count) c.chartPrinted = l.count;   // the line's own total disagrees: keep both
           } else if (typeof l.count === 'number' && st.block.rows > 1) {
             // a printed end total and no per-row counts: only the last row has it
@@ -8336,10 +8983,26 @@
             c.countsFrom = st.start;
             c.count = null;
           }
+        } else if (st.block.shaping) {
+          // wave L (knit-engine, E19): the rows of a closed "AT SAME TIME"
+          // shaping, each with its own count from the schedule (Knits.shaping
+          // from the count before it); no schedule -> only the end count, on
+          // the last row
+          var shp = knitShapingCounts(prt, entry, l, run0, st.block.rows);
+          c.counts = shp ? shp.counts : null;
+          if (!c.counts && typeof l.count === 'number') {
+            c.counts = [];
+            for (var cr2 = 0; cr2 < st.block.rows - 1; cr2++) c.counts.push(null);
+            c.counts.push(l.count);
+          }
+          c.countsFrom = c.counts ? st.start : null;
+          c.count = null;
+          if (shp) { c.shapingRows = shp.rows; c.countSource = 'computed'; c.countWhy = shp.why; }
         } else if (!(typeof c.count === 'number')) {
           c.count = run0;
         }
         c.block = { rows: st.block.rows, start: st.start, end: st.end };
+        if (st.block.shaping) c.block.shaping = true;
         copies[i] = c;
       } else if (st) {
         var n0 = st.end === null ? Math.max(st.start, W) : st.end;
@@ -8364,6 +9027,27 @@
         c.repeatRows = null;
         c.stretch = { key: st.s.key, start: st.start, end: st.end, open: st.end === null, planned: st.planned,
           count: kept, lead: null, parser: l.stretch && typeof l.stretch === 'object' ? l.stretch : null };
+        // wave L (tester #23): "These 4 rows form Box St Pat." then "Cont in Box
+        // St Pat until ...": the stretch works those 4 rows over and over
+        // (`patRows`, in this numbering, the rows just before it)
+        try {
+          var NW = { two: 2, three: 3, four: 4, five: 5, six: 6, eight: 8 };
+          for (var bk = i - 1; bk >= 0 && bk >= i - 4; bk--) {
+            var nl = lines[bk];
+            if (!nl || nl.consumed || !str(nl.text, '').trim()) continue;
+            if (nl.kind !== 'note') break;
+            var fm = /^(?:these|last|the\s+last)\s+(\d+|two|three|four|five|six|eight)\s+(rows?|rnds?|rounds?)\s+form\s+(?:the\s+)?([A-Za-z][A-Za-z .]{1,30}?)\s*\.?\s*$/i.exec(str(nl.text, '').trim());
+            if (!fm) continue;
+            var nN = /^\d+$/.test(fm[1]) ? +fm[1] : NW[fm[1].toLowerCase()];
+            var nm = fm[3].replace(/\s+(?:at\s+sides?|in\s+position)$/i, '').trim().toLowerCase().replace(/\bpatt?(?:ern)?\b\.?/g, '').trim();
+            if (nN >= 2 && nN <= 24 && nm && str(l.text, '').toLowerCase().indexOf(nm) >= 0 && st.start - nN >= 1) {
+              var pr = [];
+              for (var pk = st.start - nN; pk < st.start; pk++) pr.push(pk);
+              c.stretch.patRows = pr; c.stretch.patName = fm[3].trim();
+            }
+            break;
+          }
+        } catch (eP) { /* none */ }
         if (st.end === null) open.copy = c;
         copies[i] = c;
       } else if (isSt || i > firstStretch || knitLineEnd(l) > list[0].prevEnd) {
@@ -8395,7 +9079,11 @@
         } else if (typeof l.countsFrom === 'number' && c.row >= 1 && l.row >= 1) {
           c.countsFrom = l.countsFrom + (c.row - l.row);
         }
-        if (Array.isArray(l.repeatOf)) c.repeatOf = l.repeatOf.map(map);
+        if (Array.isArray(l.repeatOf)) {
+          c.repeatOf = l.repeatOf.map(map);
+          // (wave L) the parser's own numbers, so "Rep Rows 1-4" still proves itself after renumbering
+          if (isKnitPart(prt) && !l.repeatOfRaw) { c.repeatOfRaw = l.repeatOf.slice(); c.repeatFromRaw = backRefFrom(l); }
+        }
         // a row numbered after an ended (or planned) stretch is a row, not ≈ one
         if (i > firstStretch) delete c.approxRow;
       }
@@ -8453,7 +9141,7 @@
 
   /** The renumbering state of a part: { entry, phases } or null when it has none. */
   function knitPhaseState(prt) {
-    if (!prt || !isKnitPart(prt)) return null;
+    if (!prt || !isPhasePart(prt)) return null;   // (wave L: crochet garments too)
     var entry = partLines(prt);
     return entry && entry.phases ? entry : null;
   }
@@ -8463,7 +9151,7 @@
    * @returns {{key, line, start, end, state:'open'|'planned'|'ended', row, of, count, estimate}|null}
    */
   function stretchInfo(prt, row) {
-    if (!prt || !isKnitPart(prt)) return null;
+    if (!prt || !isPhasePart(prt)) return null;   // (wave L: crochet garments too)
     var W = typeof row === 'number' ? row : repeatInfo(prt).patternRow;
     var l = lineForRow(prt, W);
     if (!l || !l.stretch || !l.stretch.key) return null;
@@ -8473,7 +9161,11 @@
       key: st.key, line: l, start: st.start, end: st.end,
       state: st.end === null ? 'open' : (st.planned ? 'planned' : 'ended'),
       row: W - st.start + 1, of: st.end === null ? null : st.end - st.start + 1,
-      count: usableCount(st.count), estimate: null
+      count: usableCount(st.count), estimate: null,
+      // (wave L, tester W5) what the stretch leaves on the needle: "... and inc 3
+      // sts evenly across last row. 76 (80-88-...) sts." -> 88 (the count IN the
+      // stretch stays `count`); null when not printed / not worked out
+      endCount: usableCount(st.parser && typeof st.parser.endCount === 'number' ? st.parser.endCount : null)
     };
     var ui = null;
     try { ui = untilInfo(prt, W); } catch (e) { ui = null; }
@@ -8539,10 +9231,15 @@
 
   /** importPatternSections' last step: parts with an open stretch get no row target. */
   function knitAfterImport(proj, sections, fullText) {
+    if (proj && isCrochetPhaseProject(proj)) { crochetAfterImport(proj, sections, fullText); return; }   // wave L
     if (!proj || !isKnitProject(proj)) return;
     // wave K (knit-store, P7): a pattern out of a book remembers its own PDF
     // pages, so only ITS charts attach (`setChartPages`), never the book's others
     try { knitRememberPatternPages(proj, sections, fullText); } catch (e0) { /* no pages known */ }
+    // wave L (knit-engine): the count each part starts on, when its text does not say
+    try { knitImportStartCounts(proj, sections, fullText); } catch (e1) { /* none known */ }
+    // wave L (knit-engine): which piece each part belongs to, and its role
+    try { knitAssignPieces(proj); } catch (e2) { /* unknown */ }
     if (!proj.rowPhases) return;
     proj.parts.forEach(function (p) {
       // a target the import (re)computed is the pattern's own numbering
@@ -8586,7 +9283,7 @@
   function knitSetStretch(projectId, partId, fn) {
     var proj = project(projectId);
     var prt = part(proj, partId);
-    if (!proj || !prt || !isKnitPart(prt)) return null;
+    if (!proj || !prt || !isPhasePart(prt)) return null;   // (wave L: crochet garments too)
     return fn(proj, prt);
   }
 
@@ -8661,7 +9358,7 @@
    */
   function measureInfo(prt) {
     var out = { pairs: [], rowsPerUnit: null, unit: null, rowsLeft: null, endRow: null, fromRow: 0, gaugeOffer: null };
-    if (!prt || !isKnitPart(prt)) return out;
+    if (!prt || !isPhasePart(prt)) return out;   // (wave L: crochet garments too)
     var proj = projectOfPart(prt);
     var g = gaugeOf(proj);
     var unit = g ? g.unit : knitDefaultUnit();
@@ -8739,7 +9436,7 @@
   /** Switch a knitting project to stretch phases (or back to the absolute numbering). One undo step. */
   function setRowPhases(projectId, on) {
     var proj = project(projectId);
-    if (!proj || !isKnitProject(proj)) return false;
+    if (!proj || !(isKnitProject(proj) || isCrochetPhaseProject(proj))) return false;   // (wave L: crochet too)
     if (!!proj.rowPhases === !!on) return true;
     snapshot(proj);
     if (on) proj.rowPhases = true;
@@ -8778,6 +9475,9 @@
    */
   function knitRepProven(text, refs, from) {
     var t = String(text || '');
+    // wave L (crochet-engine): "Rows 5-44: Rep Rows 3 and 4." - the line's own
+    // row label is not the rows it repeats
+    t = t.replace(/^\s*(?:rows?|rnds?|rounds?)\s+\d+\s*(?:-|–|to)\s*\d+\s*(?:\([^)]*\))?\s*:\s*/i, '');
     var n = refs.length, i;
     var ROWW = '(?:short[\\s-]*)?(?:rows?|rnds?|rounds?)';
     var lastRe = new RegExp('\\brep(?:eat)?\\s+(?:the\\s+)?last\\s+(\\d+|[a-z]+)\\s*(\\([^)]*\\))?\\s*' + ROWW + '\\b', 'i');
@@ -8798,6 +9498,15 @@
       var a = +range[1], b = +range[2];
       if (b - a + 1 !== n) return false;
       for (i = 0; i < n; i++) if (refs[i] !== a + i) return false;
+      return true;
+    }
+    // wave L (crochet-engine): "Rep 3rd to 5th rows 3 times more" - an
+    // ordinal range names its rows as surely as "Rows 3-5"
+    var ordRange = /\brep(?:eat)?\s+(?:the\s+)?(\d+)(?:st|nd|rd|th)\s+(?:to|-|–|through|thru)\s+(\d+)(?:st|nd|rd|th)\s+(?:rows?|rnds?|rounds?)\b/i.exec(t);
+    if (ordRange) {
+      var oa = +ordRange[1], ob = +ordRange[2];
+      if (ob - oa + 1 !== n) return false;
+      for (i = 0; i < n; i++) if (refs[i] !== oa + i) return false;
       return true;
     }
     var pair = /\b(?:rows?|rnds?)\s+(\d+)\s+(?:and|&)\s+(\d+)\b/i.exec(t);
@@ -8825,7 +9534,15 @@
     }
     // wave K (audit): only a sentence that SAYS which rows it repeats, and
     // says the same rows the reader found, is resolved
-    if (!knitRepProven(str(l.text, ''), refs, from)) return null;
+    var proven = knitRepProven(str(l.text, ''), refs, from);
+    // (wave L) renumbered after a stretch or block: the sentence proves the
+    // parser's own rows, and every row moved by the same amount
+    if (!proven && isKnitPart(prt) && Array.isArray(l.repeatOfRaw) && l.repeatOfRaw.length === refs.length && l.repeatFromRaw >= 1) {
+      var d0 = refs[0] - l.repeatOfRaw[0], same = true;
+      for (var q = 0; q < refs.length; q++) if (refs[q] - l.repeatOfRaw[q] !== d0) same = false;
+      if (same && from - l.repeatFromRaw === d0) proven = knitRepProven(str(l.text, ''), l.repeatOfRaw, l.repeatFromRaw);
+    }
+    if (!proven) return null;
     var n = refs.length;
     var k = ((row - from) % n) + 1;
     var u = refs[k - 1];
@@ -8861,11 +9578,28 @@
     var l = lineForRow(prt, rowNumber);
     if (!l) return null;
     var out = { line: l, shown: l, via: null, k: null, n: null, cycle: null, of: null, unsure: false };
-    if (!isKnitPart(prt)) return out;
+    // (wave L, crochet-engine: crochet repeats resolve by the same proven rule)
+    if (!isKnitPart(prt) && !crochetResolves(prt)) return out;
+    // wave L (knit-engine, tester #23): a stretch that works a named block of
+    // the rows just before it ("Cont in Box St Pat ..."): its row k of N
+    if (isKnitPart(prt) && l.stretch && !l.stretch.lead && Array.isArray(l.stretch.patRows) && l.stretch.start >= 1 && rowNumber >= l.stretch.start) {
+      var pr0 = l.stretch.patRows, kk = (rowNumber - l.stretch.start) % pr0.length;
+      var pl = lineForRow(prt, pr0[kk]);
+      if (pl && !(pl.stretch && pl.stretch.key) && pl.row >= 1 && !backRefFrom(pl)) {
+        out.shown = pl; out.via = l; out.k = kk + 1; out.n = pr0.length;
+        out.cycle = Math.floor((rowNumber - l.stretch.start) / pr0.length) + 1; out.of = null;
+        out.pattern = l.stretch.patName;
+        return out;
+      }
+    }
     var src = l.stretch && l.stretch.lead ? l.stretch.lead : l;
     var res = null;
     try { res = knitResolveRepeat(prt, src, rowNumber, 0); } catch (e) { res = null; }
     if (!res) {
+      // wave L (crochet-engine): "Work a further 16 rows even in pat." - the
+      // sentence itself, with its row k of N (`span`: N read for this size)
+      var cs = !isKnitPart(prt) ? crochetSpanAt(src, rowNumber) : null;
+      if (cs) { out.span = cs; return out; }
       // wave K (audit): a back-reference the store could not prove: show the
       // printed sentence, and say so
       if (backRefFrom(src) && Array.isArray(src.repeatOf) && src.repeatOf.length && !knitPlainSpan(src) && rowNumber >= backRefFrom(src)) out.unsure = true;
@@ -8877,7 +9611,119 @@
     out.n = res.n;
     out.cycle = res.cycle;
     out.of = res.of;
+    // wave L (crochet-engine): "Rep last row until work from beg measures 17"":
+    // the pattern gives no number of times; the rows the gauge puts it at are
+    // not a total to claim ("repeat 3", never "repeat 3 of 82")
+    if (!isKnitPart(prt) && src.repeatFromLength && !(src.repeatTimes >= 1)) out.of = null;
     return out;
+  }
+
+  /* ==== Crochet garments (wave L, crochet-engine) ======================== *
+   * docs/wave-l/api/crochet-engine.md. Crochet reuses knitting's stretch
+   * phases (`knitPhased`, `stretchInfo`, `endStretch` ...) and its proven
+   * repeat resolution (`lineInfo`); this block holds what is crochet's own. */
+
+  /** "Work a further N rows": { k, of } for row `row`, or null (N not read surely for this size). */
+  function crochetSpanAt(l, row) {
+    if (!l || !l.span || !(l.repeatFrom >= 1) || !(l.repeatTo >= l.repeatFrom)) return null;
+    var of = l.repeatTo - l.repeatFrom + 1;
+    if (of !== l.span.of || row < l.repeatFrom || row > l.repeatTo) return null;
+    return { k: row - l.repeatFrom + 1, of: of };
+  }
+
+  /** Crochet parts resolve "Rep last 2 rows ..." to the row they mean (lineInfo). */
+  function crochetResolves(prt) {
+    // (new imports only, like the stretch numbering: an older project reads as it did)
+    try { return craftKeyOf(prt) === DEFAULT_CRAFT && isPhasePart(prt); } catch (e) { return false; }
+  }
+
+  /** normalizeProject: a crochet project's stretch numbering survives save / load / backup. */
+  function crochetNormalizePhases(np, raw) {
+    if (!np || !raw || !isCrochetPhaseProject(np)) return;
+    if (raw.rowPhases === true) np.rowPhases = true;
+    var lg = normalizeGauge(raw.lengthGauge);
+    if (lg && !gaugeIsEmpty(lg)) np.lengthGauge = lg;
+    var rawParts = Array.isArray(raw.parts) ? raw.parts : [];
+    np.parts.forEach(function (prt, i) {
+      var rp = rawParts[i] && typeof rawParts[i] === 'object' ? rawParts[i] : {};
+      var sts = normalizeStretchEnds(rp.stretches);
+      if (sts) prt.stretches = sts;
+      if (typeof rp.phaseTarget === 'number' && rp.phaseTarget >= 1) prt.phaseTarget = clampInt(rp.phaseTarget, 1, 99999, 1);
+      if (rp.phaseTargetAuto === true) prt.phaseTargetAuto = true;
+      var ms0 = normalizeMeasures(rp.measures);
+      if (ms0.length) prt.measures = ms0;
+    });
+  }
+
+  /**
+   * importPatternSections' last step for crochet: the pattern's gauge (for a
+   * stretch's ≈ estimate; never a target) and, in stretch phases, no row
+   * target across an open stretch.
+   */
+  function crochetAfterImport(proj, sections, fullText) {
+    if (!proj) return;
+    // a NEW import (nothing counted on the project yet) numbers its stretches
+    // on their own; a project with progress keeps its numbering (⋯ offers the
+    // switch, Store.setRowPhases)
+    if (!proj.rowPhases) {
+      var fresh = !(proj.history && proj.history.length) &&
+        proj.parts.every(function (p) { return !(p.row > 0) && !(p.stitch > 0); });
+      if (!fresh) return;
+      proj.rowPhases = true;
+    }
+    // the pattern's gauge, for a stretch's ≈ estimate only (`lengthGauge`:
+    // never Project.gauge, which is the knitter's card)
+    if (fullText && !normalizeGauge(proj.lengthGauge)) {
+      var g = null;
+      try { g = readImportGauge(String(fullText), patternsApi(DEFAULT_CRAFT), DEFAULT_CRAFT); } catch (e) { g = null; }
+      if (g && g.rows) {
+        var ng = normalizeGauge(g);
+        if (ng && !gaugeIsEmpty(ng)) proj.lengthGauge = ng;
+      }
+    }
+    knitPhaseMemo = Object.create(null);
+    proj.parts.forEach(function (p) {
+      delete lineCache[p.id];
+      if (p.targetRows >= 1) delete p.phaseTarget;
+      try { knitSyncTarget(p); } catch (e2) { /* keep it */ }
+    });
+  }
+
+  /**
+   * The sections inside a part (a one-piece garment's shaping headings):
+   * [{ name, from, to|null }] in the counter's row numbers, from the header
+   * lines the part's own text keeps. [] when the part has no inner heading.
+   */
+  function partSections(prt) {
+    var lines = linesFor(prt);
+    var out = [], pending = null, seenRow = false;
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i];
+      if (!l || l.consumed) continue;
+      if (l.kind === 'header' && seenRow) { pending = str(l.text, '').replace(/\s*:\s*$/, '').trim(); continue; }
+      var start = l.row >= 1 ? l.row : (l.stretch && l.stretch.key && l.stretch.start >= 1 ? l.stretch.start : 0);
+      if (start >= 1) {
+        if (!seenRow) out.push({ name: str(prt.name, ''), from: start, to: null });
+        seenRow = true;
+        if (pending) {
+          if (out.length) out[out.length - 1].to = start - 1;
+          out.push({ name: pending, from: start, to: null });
+          pending = null;
+        }
+      }
+    }
+    return out.length > 1 ? out : [];
+  }
+
+  /** The inner section row `row` (default: the row being worked) is in, with its row within it. */
+  function sectionAt(prt, row) {
+    var list = partSections(prt);
+    if (!list.length) return null;
+    var W = typeof row === 'number' ? row : repeatInfo(prt).patternRow;
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (W >= list[i].from) return { name: list[i].name, index: i, of: list.length, from: list[i].from, row: W - list[i].from + 1 };
+    }
+    return null;
   }
 
   /** A back-reference whose every re-worked row is a short row. */
@@ -9240,6 +10086,7 @@
       if (!isPartTerminal(prt)) {
         snapshot(proj);
         res = shortRowStep(proj, prt, sr);
+        if (res) counterCounted(proj, prt, 1, 'row', null);   // (wave L: short rows reach the log and journal)
         touch(proj);
       }
     }
@@ -9280,6 +10127,7 @@
       flipSideOf(prt);
       touch(proj);
       res = { event: 'shortRow', n: st.n, of: st.of, row: prt.row };
+      counterCounted(proj, prt, -1, 'row', null);
     } else if (st && !st.active && !st.numbered && st.row === prt.row && st.of) {
       // straight after the last short row: back onto it
       snapshot(proj);
@@ -9288,6 +10136,7 @@
       flipSideOf(prt);
       touch(proj);
       res = { event: 'shortRow', n: st.of, of: st.of, row: prt.row };
+      counterCounted(proj, prt, -1, 'row', null);
     } else if (st && st.active) {
       // short row 1: leave short-row mode and step back a row as usual
       snapshot(proj);
@@ -9404,6 +10253,14 @@
         !(normalizeWorkMode(prt.workMode, 'auto') === 'auto' && ownLine && /^\s*rows?\b/i.test(str(ownLine.text, '')))) {
       return { side: null, source: 'round' };
     }
+    // wave L (knit-engine): the line being worked says it goes round ("Knit
+    // even every round until ...", "...; rep from * around", "in the round"):
+    // no RS / WS (the toe-up socks' Foot, the intarsia skirt showed "RS?")
+    if (!(opts && opts.flat) && isKnitPart(prt) && ownLine && !(ownLine.row >= 1 && /^\s*rows?\b/i.test(str(ownLine.text, ''))) &&
+        /\bevery\s+(?:rnd|round)\b|\brep(?:eat)?\s+from\s+\*\s+around\b|\bin\s+the\s+(?:rnd|round)\b|\b(?:knit|work)\s+(?:even\s+)?(?:in\s+)?(?:rnds|rounds)\b/i.test(str(ownLine.text, '')) &&
+        !/\b(?:rs|ws|right\s+side|wrong\s+side)\b/i.test(str(ownLine.text, ''))) {
+      return { side: null, source: 'round' };
+    }
     if (!lines.length) return { side: null, source: null };
     var best = null, bestD = Infinity;
     for (var i = 0; i < lines.length; i++) {
@@ -9434,6 +10291,32 @@
     if (!best && isKnitPart(prt) && !(opts && opts.noCarry)) {
       var carried = knitCarriedSide(prt, proj);
       if (carried) best = { row: 0, side: carried };
+    }
+    // wave L (knit-engine): untagged flat rows where every row of one parity
+    // is a plain purl row ("Row 2: P20 (20 sts).") and the others are worked
+    // (lace): the purl rows are the wrong side. Source 'inferred'.
+    // wave L (knit-engine): "Work from ** to ** as given for Back. Rep last 2
+    // rows ... for 4"" (Patons Front): the stretch repeats the quoted block's
+    // last rows, whose own tags ("1st row: (RS).") give each stretch row's side
+    if (!best && isKnitPart(prt) && prt.refBlock && Array.isArray(prt.refBlock.lines) && ownLine && ownLine.stretch &&
+        ownLine.stretch.start >= 1 && row >= ownLine.stretch.start) {
+      var rbN = /\brep(?:eat)?\s+(?:the\s+)?last\s+(\d+|two|2)\s+rows\b/i.exec(str(ownLine.text, ''));
+      var blk = prt.refBlock.lines.filter(function (s) { return /^\s*(?:\d+(?:st|nd|rd|th)\s+row|row\s+\d+)\b/i.test(str(s, '')); });
+      if (rbN && blk.length) {
+        var nR = /two/i.test(rbN[1]) ? 2 : +rbN[1], tagAt = -1, tagSide = null;
+        for (var bi = 0; bi < blk.length && tagAt < 0; bi++) {
+          var tg = /\(\s*(rs|ws)\s*\)/i.exec(str(blk[bi], ''));
+          if (tg) { tagAt = bi; tagSide = tg[1].toLowerCase(); }
+        }
+        if (nR >= 1 && nR <= blk.length && tagAt >= 0) {
+          var bRow = (blk.length - nR) + ((row - ownLine.stretch.start) % nR);
+          return { side: (bRow - tagAt) % 2 === 0 ? tagSide : otherSide(tagSide), source: 'parity' };
+        }
+      }
+    }
+    if (!best && isKnitPart(prt)) {
+      var ps = knitPurlRowParity(lines);
+      if (ps !== null && row >= 1) return { side: (row % 2) === ps ? 'ws' : 'rs', source: 'inferred' };
     }
     if (!best) return { side: null, source: null };
     return { side: (row - best.row) % 2 === 0 ? best.side : otherSide(best.side), source: 'parity' };
@@ -9469,6 +10352,24 @@
   }
 
   /** Every numbered line of the part speaks of rounds ("Next rnd …", "Rnd 3: …"), none of rows. */
+  /** wave L: 0 / 1 = the parity (row % 2) of a part's plain purl rows, or null. */
+  function knitPurlRowParity(lines) {
+    if (lines.knitPurlParity !== undefined) return lines.knitPurlParity;
+    var plain = [0, 0], other = [0, 0], n = 0;
+    var PURL = /^\s*(?:(?:row|rnd)\s+\d+\s*(?:\([^)]*\))?\s*[:.]\s*)?(?:p\s?\d+|p\s+all\s+sts|purl(?:\s+(?:across|to\s+end|all\s+sts|every\s+st))?|p\s+to\s+end|p\s+across)\s*\.?\s*(?:\(\s*\d+\s*sts?\s*\)\s*\.?)?\s*$/i;
+    lines.forEach(function (l) {
+      if (!l || l.kind !== 'row' || !(l.row >= 1) || (l.rowEnd > l.row) || l.side) return;
+      n++;
+      if (PURL.test(str(l.text, ''))) plain[l.row % 2]++; else other[l.row % 2]++;
+    });
+    var res = null;
+    for (var q = 0; q < 2; q++) if (plain[q] >= 2 && other[q] === 0 && other[1 - q] >= 2 && plain[1 - q] === 0) res = q;
+    // (a part with a tag of its own never gets here; one with too few rows says nothing)
+    if (n < 4) res = null;
+    try { lines.knitPurlParity = res; } catch (e) { /* frozen */ }
+    return res;
+  }
+
   function knitSpeaksRounds(prt) {
     var entry = partLines(prt);
     if (!entry || !entry.lines || !entry.lines.length) return false;
@@ -9655,6 +10556,35 @@
         out.unplaced = true;
       }
     }
+    // wave L (knit-engine): "Markers set on a 48-st row · this row makes 46"
+    // is said once per part - on the first row it is true - then the strip
+    // stays quiet (`quiet: true`) while it stays true
+    if (out.shifted && isKnitPart(prt)) {
+      try {
+        var Wq = repeatInfo(prt).patternRow, bq = typeof out.basisRow === 'number' ? out.basisRow : (prt.markerRow >= 0 ? prt.markerRow : 0);
+        if (Wq - 1 > bq) {
+          var pq = usableCount(targetFor(prt, Wq - 1));
+          // (the row before was also one the markers could not be walked to)
+          if (pq && out.unplaced) {
+            var mvq = null;
+            try { mvq = knitMoveMarkers(prt, out.markers, out.basis, bq, Wq - 1); } catch (eq2) { mvq = null; }
+            if (!(mvq && mvq.total === pq)) out.quiet = true;
+          } else if (pq && pq !== out.basis) out.quiet = true;
+        }
+      } catch (eq) { /* say it */ }
+    }
+    // wave L (tester W16): the row places more markers than were read ("Sl1,
+    // pm, *K14* repeat 8 times, pm, k1" gave 1 | 113 for 1 | 112 | 1): no
+    // numbers (an honest blank), `incomplete: true`
+    if (isKnitPart(prt) && out.source === 'pattern' && typeof out.basisRow === 'number' && out.basisRow >= 1) {
+      try {
+        var bl = lineForRow(prt, out.basisRow);
+        var outer = bl ? str(bl.text, '').replace(/\*[^*]*\*/g, ' ') : '';
+        var pms = bl ? (outer.match(/\bpm\b|\bplace\s+(?:a\s+)?(?:st(?:itch)?\s+)?marker\b/gi) || []).length : 0;
+        var rep = false;
+        if (!rep && pms > out.markers.length) { out.incomplete = true; out.shifted = false; out.markers = out.markers.slice(); out.noBar = true; }
+      } catch (eI) { /* as read */ }
+    }
     var pos = out.markers.filter(function (m) { return m.at > 0; }).map(function (m) { return m.at; });
     var uniq = [];
     pos.forEach(function (a) { if (uniq.indexOf(a) < 0) uniq.push(a); });
@@ -9666,8 +10596,12 @@
         if (m.at > s) { out.next = { marker: m, end: false, in: m.at - s }; break; }
       }
       if (!out.next && total && s < total && uniq.length) out.next = { marker: null, end: true, in: total - s };
-      var lastAt = uniq.length ? uniq[uniq.length - 1] : 0;
       var closes = total || out.basis;
+      // wave L (knit-engine): "*K9, pm; rep from * around" puts its last marker
+      // after the last stitch - in a round that is where the round starts, so
+      // the eight markers make eight segments of 9 (it showed no segments)
+      if (isKnitPart(prt) && closes && uniq.length >= 2 && uniq[uniq.length - 1] === closes) uniq = uniq.slice(0, -1);
+      var lastAt = uniq.length ? uniq[uniq.length - 1] : 0;
       if (uniq.length && (!closes || closes > lastAt)) {
         var segs = [], prev = 0;
         uniq.forEach(function (a) { segs.push(a - prev); prev = a; });
@@ -9685,6 +10619,7 @@
         }
       }
     }
+    if (out.noBar) { out.segments = null; out.segIndex = -1; out.plain = null; out.marked = false; delete out.noBar; }
     return out;
   }
 
@@ -10177,6 +11112,44 @@
    * target: `targetRow` is the row it comes to (≈), `fromRow` the row the
    * length is measured from (0 = the start of the part).
    */
+  var knitUntilGuard = false;
+  /**
+   * wave L: the rows a knitting part's piece had before this part: { rows,
+   * approx, from: [part names] }, null (first part of its piece / no piece) or
+   * false (an earlier part's rows cannot be known).
+   */
+  function knitRowsBeforeInPiece(prt) {
+    var proj = projectOfPart(prt);
+    if (!proj || !prt.knitPiece) return null;
+    var ix = proj.parts.indexOf(prt);
+    var sum = 0, approx = false, from = [];
+    for (var j = 0; j < ix; j++) {
+      var pp = proj.parts[j];
+      if (pp.knitPiece !== prt.knitPiece || (pp.group || null) !== (prt.group || null)) continue;
+      var n = null;
+      if (pp.row >= 1 && (isPartTerminal(pp) || pp.row >= (pp.targetRows || Infinity))) n = pp.row;
+      else if (pp.targetRows >= 1) n = pp.targetRows;
+      else {
+        // its own reading: the numbered rows plus each stretch's rows (ended /
+        // planned, or its estimate)
+        var maxR = 0, extra = 0, okE = true;
+        linesFor(pp).forEach(function (l) { if (l && l.row >= 1 && !l.sizeSkip && !(l.stretch && l.stretch.key)) maxR = Math.max(maxR, l.rowEnd >= l.row ? l.rowEnd : l.row); });
+        (stretchList(pp) || []).forEach(function (s) {
+          if (!okE) return;
+          if (s.end !== null && s.start !== null) { maxR = Math.max(maxR, s.end); return; }
+          var ui = null;
+          try { ui = untilInfo(pp, s.start !== null ? s.start : maxR + 1); } catch (e) { ui = null; }
+          if (ui && ui.rows >= 1) { extra += ui.rows; approx = true; } else okE = false;
+        });
+        if (!okE) return false;
+        n = maxR + extra;
+      }
+      if (!(n >= 1)) return false;
+      sum += n; from.push(pp.name);
+    }
+    return sum ? { rows: sum, approx: approx, from: from } : null;
+  }
+
   function untilInfo(prt, rowNumber) {
     if (!prt) return null;
     var lines = linesFor(prt);
@@ -10248,6 +11221,54 @@
       var mineRows = lengthToRows(g, u.value, u.unit, 'swatch');
       out.rows = mineRows || out.patternRows;
       out.gaugeSource = mineRows ? 'swatch' : out.patternRows ? 'pattern' : null;
+      // wave L (knit-engine): the pattern printed its own rows for the length
+      // ("for 4" = 39 rows"): that, unless the knitter's own swatch says otherwise
+      if (isKnitPart(prt) && typeof u.printedRows === 'number' && u.printedRows >= 1) {
+        out.patternRows = u.printedRows;
+        out.printedRows = u.printedRows;
+        if (!mineRows) { out.rows = u.printedRows; out.gaugeSource = 'printed'; }
+      }
+    }
+    // wave L (knit-engine): "7¼" from tip of toe" in a Foot that follows a Toe
+    // part: the toe's rounds are part of the length (Time Traveler ≈ 83 → 62)
+    if (out.rows && fromRow === 0 && isKnitPart(prt) && /\bfrom\s+(?:the\s+)?tip\s+of\s+(?:the\s+)?toe\b/i.test(text)) {
+      var projT = projectOfPart(prt), before = 0, found = false;
+      if (projT && !/\btoe\b/i.test(str(prt.name, ''))) {
+        var ix = projT.parts.indexOf(prt);
+        for (var pj = ix - 1; pj >= 0 && pj >= ix - 4; pj--) {
+          var pp = projT.parts[pj];
+          if ((pp.group || null) !== (prt.group || null)) break;
+          if (!(pp.targetRows >= 1)) { before = null; break; }
+          before += pp.targetRows;
+          if (/\btoe\b/i.test(str(pp.name, ''))) { found = true; break; }
+        }
+      }
+      if (found && before !== null) {
+        out.rows = Math.max(1, out.rows - before);
+        out.beforeRows = before;
+        out.beforeWhy = 'less the ' + before + ' ' + (prt.rowWord === 'rnd' ? 'rounds' : 'rows') + ' worked before this part';
+      } else if (projT && !/\btoe\b/i.test(str(prt.name, ''))) {
+        // (the toe's rows are not known: no estimate rather than a wrong one)
+        out.rows = null;
+      }
+    }
+    // wave L (tester W6): "until work from beg measures 16½"" in a later part of
+    // the same piece: the rows of its earlier parts (worked, or their own
+    // estimate) are already part of the length (Boyfriend Back (continued) said
+    // ≈ 80 rows in all; about 22 were the rib part's)
+    if (out.rows && fromRow === 0 && isKnitPart(prt) && !knitUntilGuard && FROM_START_RE.test(text) && !/\btip\s+of\s+(?:the\s+)?toe\b/i.test(text)) {
+      var bp = null;
+      knitUntilGuard = true;
+      try { bp = knitRowsBeforeInPiece(prt); } catch (eB) { bp = null; } finally { knitUntilGuard = false; }
+      if (bp && bp.rows >= 1) {
+        out.rows = Math.max(1, out.rows - bp.rows);
+        out.beforeRows = bp.rows;
+        out.beforeApprox = !!bp.approx;
+        out.beforeWhy = 'less the ' + (bp.approx ? '≈ ' : '') + bp.rows + ' ' + (prt.rowWord === 'rnd' ? 'rounds' : 'rows') + ' of ' + bp.from.join(', ');
+      } else if (bp === false) {
+        // (an earlier part of the piece whose rows are not known: no estimate)
+        out.rows = null;
+      }
     }
     if (out.rows && fromRow !== null) {
       var t = fromRow + out.rows;
@@ -10453,7 +11474,7 @@
   }
 
   /** A chart page of exactly this name (no single-page fallback: E3). */
-  function knitChartPageNamed(pages, rawName) {
+  function knitChartPageNamed(pages, rawName, sizeName) {
     var KC = window.KnitChart, i, page = null;
     var name = str(rawName, '').trim();
     var key = chartKey(/^[A-Z0-9]{1,3}$/i.test(name) ? 'Chart ' + name : name);
@@ -10465,7 +11486,27 @@
     }
     for (i = 0; !page && i < pages.length; i++) if (key && chartKey(pages[i].name) === key) page = pages[i];
     for (i = 0; !page && i < pages.length; i++) if (key && pages[i].chart && chartKey(pages[i].chart.name) === key) page = pages[i];
+    // wave L (knit-engine): "work Rows 1-12 of Leg chart for your size" with
+    // charts "Leg, size 7"", "Leg, size 8½"", ...: the one for the knitter's size
+    // (only when exactly one names that size)
+    if (!page && sizeName && key) {
+      var szN = function (s) { return str(s, '').replace(/["”″']|\bin(?:ch(?:es)?)?\b|\s+/gi, '').toLowerCase(); };
+      var sz = szN(sizeName), hits = [];
+      pages.forEach(function (pg) {
+        var nm = str(pg.name || (pg.chart && pg.chart.name), '');
+        var mm = /^(.*?),?\s+size\s+(.+)$/i.exec(nm);
+        if (mm && chartKey(mm[1]) === key && sz && szN(mm[2]) === sz) hits.push(pg);
+      });
+      if (hits.length === 1) page = hits[0];
+    }
     return page;
+  }
+
+  /** wave L: the name of the size a knitting part is read at ("8½"") or ''. */
+  function knitSizeName(prt) {
+    var proj = prt ? projectOfPart(prt) : null;
+    var i = prt ? sizeIndexOf(prt) : null;
+    return proj && Array.isArray(proj.sizes) && typeof i === 'number' && proj.sizes[i] ? String(proj.sizes[i]) : '';
   }
 
   /** How many rows a panel / chart has: its written definition, else its read chart; null = unknown. */
@@ -10477,11 +11518,11 @@
       var pc = panelCrossRows(patternsApi(prt), pdef);
       if (pc && pc.rows) return pc.rows;
     }
-    var page = knitChartPageNamed(pages || chartPagesOf(projectOfPart(prt)), name);
+    var page = knitChartPageNamed(pages || chartPagesOf(projectOfPart(prt)), name, knitSizeName(prt));
     var chart = page && page.chart ? page.chart : null;
     if (chart) {
       var nos = Array.isArray(chart.rowNos) ? chart.rowNos.filter(function (n) { return n > 0; }) : [];
-      if (nos.length) return Math.max.apply(null, nos);
+      if (nos.length && !chart.rowNumbersGuessed) return Math.max.apply(null, nos);   // (wave L: guessed labels - Chart III "of 45" - never its length)
       if (chart.rows > 0) return Math.floor(chart.rows);
     }
     return null;
@@ -10519,6 +11560,18 @@
       if (!best || l.row >= best.row) best = l;
     }
     if (!best) return null;
+    // wave L (knit-engine): a later block that works that chart to a stated
+    // last row ("until 16 rnds of chart are complete") ends it: the plain
+    // rounds after it ("With MC, K in rnds") run no chart
+    if (best.chart.rowEnd >= 1 && /\b(?:are|is|have\s+been)\s+(?:complete|worked)\b/i.test(str(best.text, '')) && r > knitLineEnd(best)) return null;
+    // ("Work Rnds 1-44 of chart once": a block of chart rows the app numbered;
+    // once its rows are done the chart is done - the heel flap runs no chart)
+    if (best.block && best.chart.rowEnd >= 1 && r > knitLineEnd(best) && /\bonce\b/i.test(str(best.text, ''))) return null;
+    var bi0 = lines.indexOf(best), ri0 = lines.indexOf(rowLine);
+    for (var q = bi0 + 1; bi0 >= 0 && q < lines.length && (ri0 < 0 || q < ri0); q++) {
+      var lq = lines[q];
+      if (lq && lq.chart && typeof lq.chart === 'object' && lq.chart.rowEnd >= 1 && chartKey(lq.chart.name) === chartKey(best.chart.name)) return null;
+    }
     var list = [best.chart].concat(Array.isArray(best.chart.also) ? best.chart.also : []);
     var out = [];
     list.forEach(function (c) {
@@ -10535,12 +11588,12 @@
   function knitChartMeta(prt, proj, pages, rawName, row) {
     var name = str(rawName, '').trim() || 'Chart';
     if (/^[A-Z0-9]{1,3}$/i.test(name)) name = 'Chart ' + name;
-    var page = knitChartPageNamed(pages, rawName);
+    var page = knitChartPageNamed(pages, rawName, knitSizeName(prt));
     var chart = page && page.chart ? page.chart : null;
     var of = null;
     if (chart) {
       var nos = Array.isArray(chart.rowNos) ? chart.rowNos.filter(function (n) { return n > 0; }) : [];
-      of = nos.length ? Math.max.apply(null, nos) : (chart.rows > 0 ? Math.floor(chart.rows) : null);
+      of = nos.length && !chart.rowNumbersGuessed ? Math.max.apply(null, nos) : (chart.rows > 0 ? Math.floor(chart.rows) : (nos.length ? Math.max.apply(null, nos) : null));   // (wave L: guessed row labels never stretch the chart)
     }
     var pdefs = linesFor(prt).panelDefs;
     var pdef = !chart && pdefs && typeof pdefs === 'object' ? pdefs[str(name, '').toLowerCase().trim()] : null;
@@ -10574,6 +11627,29 @@
     if (!sr && prow >= 1) {
       var pagesK = chartPagesOf(proj);
       var running = knitPanelsAt(prt, prow, line, pagesK);
+      // wave L (tester #8): "Front (continued) · 1st row: K2. ssk. Pat to last 4
+      // sts" - the panels the piece's earlier part placed keep running here.
+      // The row in each panel is known only when that part's rows are
+      // (its target, once its stretches are ended); else "C row ?"
+      if (!running && line && knitContinuesPattern(line) && !(line.chart && typeof line.chart === 'object') && prt.knitPiece && proj) {
+        var ixP = proj.parts.indexOf(prt), prevP = null;
+        for (var pq = ixP - 1; pq >= 0; pq--) {
+          var cpp = proj.parts[pq];
+          if ((cpp.group || null) !== (prt.group || null)) continue;
+          if (cpp.knitPiece !== prt.knitPiece) break;
+          prevP = cpp; break;
+        }
+        if (prevP) {
+          var prevN = prevP.targetRows >= 1 ? prevP.targetRows : null;
+          var probeRow = prevN ? prevN + prow : 9999;
+          var lp = linesFor(prevP), lastL = null;
+          for (var li2 = lp.length - 1; li2 >= 0; li2--) if (lp[li2] && lp[li2].row >= 1) { lastL = lp[li2]; break; }
+          var carried = lastL ? knitPanelsAt(prevP, probeRow, { text: 'pat', kind: 'row', row: probeRow }, pagesK) : null;
+          if (carried) {
+            running = carried.map(function (p) { return { name: p.name, row: prevN ? p.row : null, of: p.of, origin: null, continued: true, fromPart: prevP.name }; });
+          }
+        }
+      }
       if (running) {
         var panels = running.map(function (p) {
           var m = knitChartMeta(prt, proj, pagesK, p.name, p.row);
@@ -10617,7 +11693,9 @@
     var row = gapRow || clampInt(ch.row, 1, 9999, 0) || null;
     // "Rows 3-16: work rows 3-16 of Chart A": row 7 is chart row 7
     var chEnd = clampInt(ch.rowEnd, 1, 9999, 0) || null;
-    if (!gapRow && row && chEnd && chEnd > row && line.row >= 1 && prow > line.row) row = Math.min(chEnd, row + (prow - line.row));
+    // (wave L, knit-engine: "work Rows 1-12 of Leg chart 5 times" - the block's rows cycle the chart)
+    if (!gapRow && row && chEnd && chEnd > row && line.row >= 1 && prow > line.row && ch.times >= 2 && isKnitPart(prt)) row = row + ((prow - line.row) % (chEnd - row + 1));
+    else if (!gapRow && row && chEnd && chEnd > row && line.row >= 1 && prow > line.row) row = Math.min(chEnd, row + (prow - line.row));
     // wave K (audit): a line covering several rows with ONE chart row named
     // ("Row 15 and all following odd rows", "Rows 38 and 40"): the chart is
     // numbered as the pattern's rows when it names the line's own first row,
@@ -10648,7 +11726,7 @@
     if (chart) {
       // with rowStep 2 only the odd rows are drawn: the last charted row number
       var nos = Array.isArray(chart.rowNos) ? chart.rowNos.filter(function (n) { return n > 0; }) : [];
-      of = nos.length ? Math.max.apply(null, nos) : (chart.rows > 0 ? Math.floor(chart.rows) : null);
+      of = nos.length && !chart.rowNumbersGuessed ? Math.max.apply(null, nos) : (chart.rows > 0 ? Math.floor(chart.rows) : (nos.length ? Math.max.apply(null, nos) : null));
     }
     // wave H (knit-qa-2): a written-out panel ("Panel Pat C (worked over 9
     // sts): 1st row: … These 12 rows form Panel Pat C") is a chart the
@@ -10886,6 +11964,12 @@
     api.glossary = glossaryFor;
     api.chartInfo = chartInfo;
     api.lineInfo = lineInfo;   // wave K (knit-store, P2)
+    api.knitRowKey = knitRowKey;         // wave L (knit-engine): a row key that survives stretch ends
+    api.knitPieces = knitPieces;
+    api.chooseAlternative = chooseAlternative;   // wave L (knit-engine): "use either A or B"
+    // wave L: the word for row `row` of a knitting part ("rnd" where it is worked in the round, else "row")
+    api.rowWordAt = function (prt, row) { if (!prt || !isKnitPart(prt)) return null; var s = null; try { s = patternSideAt(prt, row >= 1 ? row : 1); } catch (e) { s = null; } return s && s.source === 'round' ? 'rnd' : 'row'; };
+    api.knitRowFromKey = knitRowFromKey;
     // wave K (knit-store, P1): stretch phases
     api.stretchInfo = stretchInfo;
     api.stretchList = stretchList;
@@ -10895,6 +11979,9 @@
     api.setRowPhases = setRowPhases;
     api.measureInfo = measureInfo;       // wave K (knit-store, P10)
     api.addMeasurement = addMeasurement;
+    api.partSections = partSections;     // wave L (crochet-engine): sections inside a one-piece part
+    api.sectionAt = sectionAt;
+    api.isPhasePart = isPhasePart;       // wave L (crochet-engine): this part's stretches number on their own
     api.chartPages = function (projOrId) {
       var pr = projOrId && typeof projOrId === 'object' ? projOrId : project(projOrId);
       return pr ? chartPagesOf(pr) : [];
@@ -11335,14 +12422,21 @@
 
   /** writeNow's serialiser: byte-identical to JSON.stringify(state) unless heavy data is in play. */
   function serializeState() {
-    if (!wkNeedsCustom()) return JSON.stringify(state);
+    var tplCustom = tplNeedsCustom();   // wave L: big templates go out as a pointer
+    if (!wkNeedsCustom() && !tplCustom) return JSON.stringify(state);
+    var savedT = state.templates;
+    if (!wkNeedsCustom()) {
+      state.templates = tplDiskList(savedT);
+      try { return JSON.stringify(state); } finally { state.templates = savedT; }
+    }
     var parts = [];
     for (var i = 0; i < state.projects.length; i++) parts.push(projectText(state.projects[i]));
+    if (tplCustom) state.templates = tplDiskList(savedT);
     var TOKEN = '__wk_projects_' + uid() + '__';
     var saved = state.projects;
     var head;
     state.projects = TOKEN;
-    try { head = JSON.stringify(state); } finally { state.projects = saved; }
+    try { head = JSON.stringify(state); } finally { state.projects = saved; state.templates = savedT; }
     var at = head.indexOf('"' + TOKEN + '"');
     return head.slice(0, at) + '[' + parts.join(',') + ']' + head.slice(at + TOKEN.length + 2);
   }
@@ -11395,8 +12489,11 @@
     }
     if (!plan.length) return null;
     var t0 = mono();
+    // wave L: say "nearly full" while there is still room, not after a write fails
+    wlSpaceWarn(writes.reduce(function (s2, w) { return s2 + w.value.length * 2; }, 0));
     rt.inflight = { rev: rev, keys: writes.map(function (w) { return w.key; }) };
     var job = (writes.length ? B.putManyResult(writes) : Promise.resolve({ ok: true, count: 0, error: null }))
+      .then(function (res) { return wlHookAt('afterIdb').then(function () { return res; }); })   // wave L (tests: a crash here)
       .then(function (res) {
         if (!res || !res.ok) return res || { ok: false, error: 'UnknownError' };
         // A field's FIRST move is read back before localStorage lets go of it.
@@ -11409,6 +12506,7 @@
           return res;
         });
       })
+      .then(function (res) { return wlHookAt('afterReadback').then(function () { return res; }); })
       .then(function (res) {
         rt.inflight = null;
         if (hv[id] !== rt || !project(id)) return;
@@ -11513,6 +12611,8 @@
         var list = rt2.scanned ? Promise.resolve(rt2.evict.splice(0, rt2.evict.length))
           : B.keys('p:' + id + ':heavy:');
         rt2.scanned = true;
+        // wave L: a revision a safety copy points at is kept while the copy is
+        list = snapLoadIndex().then(function () { pre += snapHeavyRefText; return list; });
         list.then(function (keys) {
           var doomed = [];
           for (var k = 0; k < keys.length; k++) {
@@ -11646,7 +12746,9 @@
 
   function hydrateAll(ids) {
     var list = Array.isArray(ids) ? ids : projects().map(function (p) { return p.id; });
-    return Promise.all(list.map(function (id) { return whenReady(id); }));
+    var jobs = list.map(function (id) { return whenReady(id); });
+    if (!Array.isArray(ids)) jobs.push(hydrateTemplates());   // wave L: big templates too
+    return Promise.all(jobs);
   }
 
   function heavyInfo(id) {
@@ -11944,7 +13046,7 @@
     if (g) np.goals = g;
     var o = normalizeOverlay(p.overlay);
     if (o) np.overlay = o;
-    return np;
+    return wlProjectOut(np, p);   // wave L: sample flag, journal
   }
 
   function sessionCopy(s) {
@@ -12016,6 +13118,7 @@
     var part = ev.part === undefined || ev.part === null ? '' : safeName(String(ev.part), '').slice(0, 60);
     var at = typeof ev.at === 'number' && isFinite(ev.at) && ev.at > 0 ? ev.at : now();
     var sess = recordCount(proj, n, unit, part, at);
+    journalAdd(proj, n, unit, part, at, 'craft', typeof ev.label === 'string' ? ev.label : null);   // wave L
     save();
     var out = {
       projectId: proj.id, n: n,
@@ -12032,6 +13135,8 @@
   function counterCounted(proj, prt, n, unit, total) {
     if (!proj || !prt) return;
     var sess = recordCount(proj, n, unit, prt.name, now());
+    // wave L: the journal line ("Finished row 14 on Body")
+    journalAdd(proj, n, unit, prt.name, now(), 'counter', null, unit === 'row' ? prt.row : undefined, prt);
     if (!countSubs.length) return;
     emit(countSubs, {
       projectId: proj.id, n: n, total: typeof total === 'number' ? total : null, unit: unit,
@@ -12855,6 +13960,1578 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * Wave L (data; docs/wave-l/api/data.md)
+   *
+   *  L1 safety copies: rolling snapshots of the small state in IndexedDB
+   *  L2 backup facts, persistent storage, restore one project
+   *  L3 storage report and plain words for storage failures
+   *  L5 two tabs: merge project by project; presence
+   *  L6 history in sentences: undo labels, redo, the journal, today
+   *  L8 sample projects
+   *  L9 templates over 256 KB live in IndexedDB
+   *  perf numbers
+   * ------------------------------------------------------------------ */
+
+  /* ---- shared bits ----------------------------------------------------- */
+
+  var wlPerf = { loadMs: 0, parseMs: 0, normalizeMs: 0, projects: 0, bytes: 0, lastWriteMs: 0, writes: 0 };
+  var wlLastGoodWriteAt = 0;
+
+  function wlClock(ts) {
+    var d = new Date(ts);
+    var h = d.getHours(), m = d.getMinutes();
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+
+  var WL_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var WL_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  /** 'Today 14:05' | 'Yesterday 21:40' | 'Tue 12 Nov 09:15' (local time). */
+  function wlWhen(ts) {
+    var k = dayKey(ts);
+    if (k === dayKey(now())) return 'Today ' + wlClock(ts);
+    if (k === dayKey(now() - 86400000)) return 'Yesterday ' + wlClock(ts);
+    var d = new Date(ts);
+    return WL_DAYS[d.getDay()] + ' ' + d.getDate() + ' ' + WL_MONTHS[d.getMonth()] + ' ' + wlClock(ts);
+  }
+
+  /** '12 Nov' */
+  /** 'today at 14:05' | 'yesterday at 21:40' | '12 Nov at 09:15': a date alone hid
+   *  how far back a same-day copy goes (shell-ux). */
+  function wlAt(ts) {
+    var k = dayKey(ts);
+    if (k === dayKey(now())) return 'today at ' + wlClock(ts);
+    if (k === dayKey(now() - 86400000)) return 'yesterday at ' + wlClock(ts);
+    return wlDate(ts) + ' at ' + wlClock(ts);
+  }
+
+  function wlDate(ts) {
+    var d = new Date(ts);
+    return d.getDate() + ' ' + WL_MONTHS[d.getMonth()];
+  }
+
+  function wlPlural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+
+  function wlSettingsIn(out, s) {
+    var a = clampInt(s.persistAskedAt, 0, 1e15, 0);
+    if (a) out.persistAskedAt = a;
+    if (s.lastBackupKind === 'thready' || s.lastBackupKind === 'json') out.lastBackupKind = s.lastBackupKind;
+  }
+
+  /** wkProjectOut's wave L step: the sample flag and the journal, present only when used. */
+  function wlProjectOut(np, p) {
+    var sm = str(p.sample, '').trim();
+    if (sm && /^[A-Za-z0-9_-]{1,40}$/.test(sm)) np.sample = sm;
+    var j = normalizeJournal(p.journal);
+    if (j) np.journal = j;
+    return np;
+  }
+
+  /* ---- L1: safety copies ----------------------------------------------- */
+
+  var SNAP_PREFIX = 'snap:';
+  var SNAP_INDEX = 'snapidx:v1';      // not under snap:, so listing the data keys never sees it
+  var snapKeyFor = null;
+
+  /* Copies belong to one store key: a test page (Store.__setKeyForTests) keeps its own. */
+  function snapNs() { return KEY === 'stitchkeeper.v1' ? '' : 'k' + hash32(KEY) + ':'; }
+  function snapPrefix() { return SNAP_PREFIX + snapNs(); }
+  function snapIndexKey() { return SNAP_INDEX + (snapNs() ? ':' + snapNs() : ''); }
+  var SNAP_EVERY_MS = 5 * 60 * 1000;
+  var SNAP_KEEP_NEWEST = 10;
+  var SNAP_KEEP_DAYS = 7;
+  var snapIndex = null;               // [{ id, at, reason, label?, projects, bytes, names, ids, heavyKeys, hash }]
+  var snapIndexJob = null;
+  var snapLastAt = 0;
+  var snapLastHash = '';
+  var snapQueue = null;
+  var snapBootText = null;
+  var snapHeavyRefText = '';
+  var wlImportReason = 'import';
+
+  /** importJSON's first step: a copy of what is on disk, before anything is replaced. */
+  function snapBeforeImport() {
+    var txt = lsGet(KEY);
+    if (txt) snapWrite(txt, wlImportReason);
+  }
+
+  function snapStore() {
+    var B = blobStore();
+    return B && typeof B.getText === 'function' ? B : null;
+  }
+
+  function snapRefresh() {
+    var keys = [];
+    (snapIndex || []).forEach(function (m) { (m.heavyKeys || []).forEach(function (k) { keys.push('"' + k + '"'); }); });
+    snapHeavyRefText = keys.join(',');
+  }
+
+  function snapLoadIndex() {
+    if (snapKeyFor !== KEY) {
+      snapKeyFor = KEY;
+      snapIndex = null;
+      snapIndexJob = null;
+      snapLastAt = 0;
+      snapLastHash = '';
+      snapHeavyRefText = '';
+    }
+    if (snapIndex) return Promise.resolve(snapIndex);
+    if (snapIndexJob) return snapIndexJob;
+    var B = snapStore();
+    if (!B || typeof Promise !== 'function') { snapIndex = []; return Promise.resolve(snapIndex); }
+    var forKey = KEY;
+    snapIndexJob = B.getText(snapIndexKey()).then(function (txt) {
+      if (forKey !== KEY) return snapLoadIndex();
+      var list = [];
+      try { list = JSON.parse(txt || '[]'); } catch (e) { list = []; }
+      if (!Array.isArray(list)) list = [];
+      snapIndex = list.filter(function (m) { return m && typeof m.id === 'string' && typeof m.at === 'number'; });
+      snapIndex.sort(function (a, b) { return b.at - a.at; });
+      if (snapIndex[0]) { snapLastHash = snapIndex[0].hash || ''; }
+      snapRefresh();
+      snapIndexJob = null;
+      return snapIndex;
+    }, function () { snapIndex = []; snapIndexJob = null; return snapIndex; });
+    return snapIndexJob;
+  }
+
+  function snapMeta(id, text, reason, at, label) {
+    var raw = null;
+    try { raw = JSON.parse(text); } catch (e) { raw = null; }
+    var list = raw && Array.isArray(raw.projects) ? raw.projects : [];
+    var heavyKeys = [];
+    var m = text.match(/"p:[^"]{1,300}:heavy:[^"]{1,300}"/g) || [];
+    for (var i = 0; i < m.length; i++) heavyKeys.push(m[i].slice(1, -1));
+    var out = {
+      id: id, at: at, reason: reason,
+      projects: list.length,
+      bytes: text.length,
+      names: list.slice(0, 5).map(function (p) { return safeName(p && p.name, 'Untitled project'); }),
+      ids: list.map(function (p) { return str(p && p.id, ''); }).filter(Boolean),
+      heavyKeys: heavyKeys,
+      hash: hash32(text)
+    };
+    if (label) out.label = String(label).slice(0, 160);
+    return out;
+  }
+
+  /** Which copies survive: the newest 10, the newest of each of the last 7 days, other-tab copies for 7 days. */
+  function snapKeep(list) {
+    var keep = Object.create(null);
+    var byDay = Object.create(null);
+    var since = now() - SNAP_KEEP_DAYS * 86400000;
+    var others = 0;
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i];
+      if (i < SNAP_KEEP_NEWEST) keep[m.id] = true;
+      if (m.at >= since) {
+        var d = dayKey(m.at);
+        if (!byDay[d]) { byDay[d] = true; keep[m.id] = true; }
+        if (m.reason === 'otherTab' && others < 10) { keep[m.id] = true; others++; }
+      }
+    }
+    return keep;
+  }
+
+  /** Write one copy (text = a localStorage state text). Serialised; never throws. */
+  function snapWrite(text, reason, label) {
+    if (typeof Promise !== 'function') return null;
+    var B = snapStore();
+    if (!B || typeof text !== 'string' || !text) return Promise.resolve(null);
+    var at = now();
+    var job = (snapQueue || Promise.resolve()).then(function () {
+      return snapLoadIndex();
+    }).then(function (idx) {
+      var h = hash32(text);
+      // the same state twice is one copy (a copy taken for another tab always counts)
+      if (reason !== 'otherTab' && idx[0] && idx[0].hash === h) return idx[0];
+      var id = 's' + at.toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+      var meta = snapMeta(id, text, reason, at, label);
+      var next = [meta].concat(idx);
+      var keep = snapKeep(next);
+      var doomed = next.filter(function (m) { return !keep[m.id]; });
+      next = next.filter(function (m) { return keep[m.id]; });
+      return B.putManyResult([
+        { key: snapPrefix() + id, value: text },
+        { key: snapIndexKey(), value: JSON.stringify(next) }
+      ]).then(function (res) {
+        if (!res || !res.ok) return null;
+        snapIndex = next;
+        snapLastAt = at;
+        snapLastHash = h;
+        snapRefresh();
+        if (doomed.length) B.deleteKeys(doomed.map(function (m) { return snapPrefix() + m.id; }));
+        return meta;
+      });
+    }).then(null, function () { return null; });
+    snapQueue = job.then(noop, noop);
+    return job;
+  }
+
+  /** After every good write: a copy at most every 5 minutes, and the state we booted with first. */
+  function snapAfterWrite(text) {
+    var t = now();
+    if (snapBootText !== null) {
+      var boot = snapBootText;
+      snapBootText = null;
+      if (boot && boot !== text) snapWrite(boot, 'auto');
+    }
+    if (t - snapLastAt < SNAP_EVERY_MS) return;
+    snapLastAt = t;   // claimed now, so a burst of writes asks once
+    snapWrite(text, 'auto');
+  }
+
+  function snapRow(m) {
+    return {
+      id: m.id, at: m.at, reason: m.reason, label: m.label || wlWhen(m.at),
+      when: wlWhen(m.at), projects: m.projects, bytes: m.bytes, names: (m.names || []).slice()
+    };
+  }
+
+  function listSnapshots() {
+    if (typeof Promise !== 'function') return null;
+    return (snapQueue || Promise.resolve()).then(snapLoadIndex).then(function (idx) {
+      return idx.map(snapRow);
+    });
+  }
+
+  function takeSnapshot(reason) {
+    if (typeof Promise !== 'function') return null;
+    try { if (dirty || saveTimer) flush(); } catch (e) { /* the copy is of what is on disk */ }
+    var txt = lsGet(KEY);
+    var why = /^(auto|hide|import|restore|otherTab|manual)$/.test(str(reason, '')) ? reason : 'manual';
+    return snapWrite(txt, why).then(function (m) { return m ? snapRow(m) : null; });
+  }
+
+  function snapRead(id) {
+    var B = snapStore();
+    if (!B) return Promise.resolve(null);
+    return snapLoadIndex().then(function (idx) {
+      var meta = null;
+      for (var i = 0; i < idx.length; i++) if (idx[i].id === id) meta = idx[i];
+      if (!meta) return null;
+      return B.getText(snapPrefix() + id).then(function (txt) {
+        if (!txt) return null;
+        var raw;
+        try { raw = JSON.parse(txt); } catch (e) { return null; }
+        if (!raw || !Array.isArray(raw.projects)) return null;
+        return { meta: meta, raw: raw, text: txt };
+      });
+    });
+  }
+
+  /** The words a preview row uses for a project going back. */
+  function wlProgressWords(p) {
+    if (!p || !Array.isArray(p.parts) || !p.parts.length) return '';
+    var prt = null;
+    for (var i = 0; i < p.parts.length; i++) if (p.parts[i] && p.parts[i].id === p.activePartId) prt = p.parts[i];
+    prt = prt || p.parts[0];
+    if (!prt) return '';
+    return (p.countMode === 'rounds' ? 'Round ' : 'Row ') + clampInt(prt.row, 0, 999999, 0);
+  }
+
+  /** Which heavy keys a raw project's side table points at, and which of them are still in IndexedDB. */
+  function snapHeavyCheck(B, rawP) {
+    var t = normalizeHeavyTable(rawP && rawP.heavy);
+    if (!t) return Promise.resolve(null);
+    var keys = tablePaths(t).map(function (pth) { return t.fields[pth].key; });
+    return B.keys('p:' + rawP.id + ':heavy:').then(function (have) {
+      var ok = keys.every(function (k) { return have.indexOf(k) >= 0; });
+      return ok ? 'asThen' : 'gone';
+    });
+  }
+
+  function previewSnapshot(id) {
+    if (typeof Promise !== 'function') return null;
+    var B = snapStore();
+    return snapRead(id).then(function (snap) {
+      if (!snap) return null;
+      var raw = snap.raw;
+      var rows = [];
+      var counts = { restore: 0, bringBack: 0, same: 0, keep: 0 };
+      var jobs = [];
+      var inSnap = Object.create(null);
+      raw.projects.forEach(function (rp) {
+        if (!rp || typeof rp !== 'object' || !rp.id) return;
+        inSnap[rp.id] = true;
+        var live = project(rp.id);
+        var row = {
+          id: rp.id, name: safeName(rp.name, 'Untitled project'), craft: str(rp.craft, '') || DEFAULT_CRAFT,
+          updatedAt: clampInt(rp.updatedAt, 0, 1e15, 0), localUpdatedAt: live ? clampInt(live.updatedAt, 0, 1e15, 0) : null,
+          change: 'restore', words: '', chart: null
+        };
+        if (!live) {
+          row.change = 'bringBack';
+          row.words = 'Deleted since: comes back';
+        } else {
+          var liveText = JSON.stringify(exportProjectView(live));
+          var same = clampInt(rp.updatedAt, 0, 1e15, 0) === clampInt(live.updatedAt, 0, 1e15, 0) &&
+            (rp.heavy ? true : liveText === JSON.stringify(rp));
+          if (same) {
+            row.change = 'same';
+            row.words = 'No change';
+          } else {
+            var a = wlProgressWords(live), b = wlProgressWords(rp);
+            row.words = 'Goes back to how it was' + (a && b && a !== b ? ' (' + a + ' → ' + b + ')' : '');
+          }
+        }
+        if (rp.heavy && B && row.change !== 'same') {
+          jobs.push(snapHeavyCheck(B, rp).then(function (v) {
+            if (v === 'gone') {
+              row.chart = live ? 'asNow' : 'missing';
+              row.words += live ? ' · chart stays as it is now' : ' · its chart is no longer on this device';
+            } else if (v) {
+              row.chart = 'asThen';
+            }
+          }));
+        }
+        rows.push(row);
+      });
+      projects().forEach(function (p) {
+        if (inSnap[p.id] || p.sample) return;
+        rows.push({
+          id: p.id, name: p.name, craft: p.craft, updatedAt: null, localUpdatedAt: p.updatedAt,
+          change: 'keep', words: 'Made after this copy: kept as it is', chart: null
+        });
+      });
+      return Promise.all(jobs).then(function () {
+        rows.forEach(function (r) { counts[r.change]++; });
+        return { id: snap.meta.id, at: snap.meta.at, label: snap.meta.label || wlWhen(snap.meta.at), projects: rows, counts: counts };
+      });
+    });
+  }
+
+  /**
+   * Put a safety copy back. Goes through importJSON, so Undo import takes it
+   * back out; never deletes a project; never restores settings.
+   */
+  function restoreSnapshot(id, opts) {
+    if (typeof Promise !== 'function') return null;
+    opts = opts || {};
+    var B = snapStore();
+    var only = str(opts.projectId, '');
+    var choice = opts.projects && typeof opts.projects === 'object' ? opts.projects : {};
+    return snapRead(id).then(function (snap) {
+      if (!snap) throw backupError('That safety copy is no longer on this device.', 'noSnapshot');
+      var raw = snap.raw;
+      var jobs = [];
+      raw.projects.forEach(function (rp, i) {
+        if (!rp || !rp.heavy || !B) return;
+        jobs.push(snapHeavyCheck(B, rp).then(function (v) {
+          if (v !== 'gone') return;
+          // the chart revision this copy points at was cleaned up: keep the live chart
+          var live = project(rp.id);
+          if (!live) return;
+          var rt = hv[live.id];
+          var D = heavyDef(live.craft);
+          if (rt && !rtReady(rt) && rt.table) { rp.heavy = rt.table; return; }
+          delete rp.heavy;
+          if (!D) return;
+          var cd = rp.craftData && typeof rp.craftData === 'object' ? rp.craftData : (rp.craftData = {});
+          D.fields.forEach(function (pth) {
+            var v2 = getPath(live.craftData, pth);
+            if (v2 !== undefined) setPath(cd, pth, v2);
+          });
+          raw.projects[i] = rp;
+        }));
+      });
+      return Promise.all(jobs).then(function () { return raw; });
+    }).then(function (raw) {
+      var pc = {};
+      var n = 0;
+      raw.projects.forEach(function (rp) {
+        if (!rp || !rp.id) return;
+        var want = only ? (rp.id === only ? 'restore' : 'skip') : (choice[rp.id] || 'restore');
+        var live = project(rp.id);
+        if (want === 'restore' && live && clampInt(rp.updatedAt, 0, 1e15, 0) === clampInt(live.updatedAt, 0, 1e15, 0) && !rp.heavy &&
+            JSON.stringify(exportProjectView(live)) === JSON.stringify(rp)) want = 'skip';
+        pc[rp.id] = want === 'restore' ? 'replace' : 'skip';
+        if (want === 'restore') n++;
+      });
+      var tc = {};
+      (Array.isArray(raw.templates) ? raw.templates : []).forEach(function (t) {
+        if (t && t.id) tc[t.id] = !only && !template(t.id) ? 'replace' : 'skip';
+      });
+      // keys this reader does not understand stay as they are now
+      var clean = { version: raw.version, projects: raw.projects, templates: raw.templates };
+      wlImportReason = 'restore';
+      try {
+        importJSON(JSON.stringify(clean), { projects: pc, templates: tc, settings: 'skip' });
+      } finally { wlImportReason = 'import'; }
+      return { restored: n };
+    });
+  }
+
+  function deleteSnapshot(id) {
+    if (typeof Promise !== 'function') return null;
+    var B = snapStore();
+    if (!B) return Promise.resolve(false);
+    snapQueue = (snapQueue || Promise.resolve()).then(snapLoadIndex).then(function (idx) {
+      var next = idx.filter(function (m) { return m.id !== id; });
+      if (next.length === idx.length) return false;
+      return B.putManyResult([{ key: snapIndexKey(), value: JSON.stringify(next) }]).then(function (res) {
+        if (!res || !res.ok) return false;
+        snapIndex = next;
+        snapRefresh();
+        return B['delete'](snapPrefix() + id).then(function () { return true; });
+      });
+    });
+    var job = snapQueue;
+    snapQueue = job.then(noop, noop);
+    return job;
+  }
+
+  /** Ids a safety copy could bring back (their page pictures must not be swept). */
+  function snapProjectIds() {
+    var out = [];
+    (snapIndex || []).forEach(function (m) { (m.ids || []).forEach(function (id) { if (out.indexOf(id) < 0) out.push(id); }); });
+    return out;
+  }
+
+  /* ---- L2: backup facts, persistent storage ---------------------------- */
+
+  function backupFacts() {
+    var s = settings();
+    var last = clampInt(s.lastBackupAt, 0, 1e15, 0);
+    var changed = projects().filter(function (p) { return !p.sample && clampInt(p.updatedAt, 0, 1e15, 0) > last; });
+    var days = daysSinceBackup();
+    var daysAgo = last ? Math.max(0, Math.round((dayStart(now()) - dayStart(last)) / 86400000)) : null;
+    var words;
+    if (!last) {
+      words = changed.length ? 'Never backed up' : 'Nothing to back up yet';
+    } else {
+      var ago = daysAgo === 0 ? 'today' : daysAgo === 1 ? 'yesterday' : daysAgo + ' days ago';
+      words = 'Last backed up ' + ago + (changed.length ? ' · ' + wlPlural(changed.length, 'project') + ' changed since' : ' · nothing changed since');
+    }
+    return {
+      lastBackupAt: last, never: !last, daysAgo: daysAgo, kind: s.lastBackupKind || null,
+      changedSince: changed.length,
+      changedNames: changed.slice(0, 5).map(function (p) { return p.name; }),
+      daysWorkedSince: days,
+      words: words
+    };
+  }
+
+  function dayStart(ts) {
+    var d = new Date(ts);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+
+  function persistInfo() {
+    if (typeof Promise !== 'function') return null;
+    var out = { supported: false, persisted: null, askedAt: clampInt(settings().persistAskedAt, 0, 1e15, 0), granted: !!settings().persistGranted };
+    try {
+      var st = window.navigator && window.navigator.storage;
+      if (st && typeof st.persist === 'function') out.supported = true;
+      if (st && typeof st.persisted === 'function') {
+        return Promise.resolve(st.persisted()).then(function (p) { out.persisted = !!p; return out; }, function () { return out; });
+      }
+    } catch (e) { /* unsupported */ }
+    return Promise.resolve(out);
+  }
+
+  /** Ask for persistent storage, but only once there is real work and at most once a week. */
+  function askPersistIfSensible() {
+    if (typeof Promise !== 'function') return null;
+    var s = settings();
+    if (s.persistGranted) return Promise.resolve(true);
+    var real = projects().some(function (p) {
+      if (p.sample) return false;
+      if (p.activity || (p.history && p.history.length)) return true;
+      return p.parts.some(function (x) { return x.row > 0 || x.stitch > 0 || !!x.patternText; });
+    });
+    if (!real) return Promise.resolve(null);
+    if (now() - clampInt(s.persistAskedAt, 0, 1e15, 0) < 7 * 86400000) return Promise.resolve(null);
+    s.persistAskedAt = now();
+    save();
+    return requestPersist();
+  }
+
+  /* ---- L3: storage report ---------------------------------------------- */
+
+  var WL_KIND = {
+    chartpage: 'pages', page: 'pages', fig: 'pages', pages: 'pages',
+    heavy: 'charts', quiltmodel: 'charts', swatchinfo: 'charts',
+    photo: 'photos', fitphoto: 'photos', fit: 'photos', stepphoto: 'photos', made: 'photos', swatch: 'photos',
+    marks: 'history'
+  };
+  var WL_PAGE_KINDS = { chartpage: 1, page: 1, fig: 1 };
+
+  function wlKeyKind(key) {
+    if (key.indexOf(SNAP_PREFIX) === 0 || key.indexOf('snapidx:') === 0) return { kind: 'safety', pid: null };
+    if (key.indexOf('t:') === 0) return { kind: 'charts', pid: null };
+    if (key.indexOf(PAGE_SNAPSHOT_PREFIX) === 0) return { kind: 'other', pid: null, importUndo: true };
+    var m = /^p:([^:]+):([A-Za-z]+)/.exec(key);
+    if (!m) return { kind: 'other', pid: null };
+    return { kind: WL_KIND[m[2]] || 'other', pid: m[1], sub: m[2] };
+  }
+
+  function blobSize(v) {
+    if (!v) return 0;
+    if (typeof v.size === 'number') return v.size;
+    if (typeof v.byteLength === 'number') return v.byteLength;
+    if (typeof v === 'string') return v.length;
+    return 0;
+  }
+
+  var wlEstimate = { at: 0, quota: null, usage: null };
+
+  function refreshEstimate() {
+    if (typeof Promise !== 'function') return null;
+    try {
+      var st = window.navigator && window.navigator.storage;
+      if (st && typeof st.estimate === 'function') {
+        return Promise.resolve(st.estimate()).then(function (e) {
+          wlEstimate = { at: now(), quota: e && typeof e.quota === 'number' ? e.quota : null, usage: e && typeof e.usage === 'number' ? e.usage : null };
+          return wlEstimate;
+        }, function () { return wlEstimate; });
+      }
+    } catch (e) { /* unknown */ }
+    return Promise.resolve(wlEstimate);
+  }
+
+  function nearlyFull(est, extra) {
+    if (!est || typeof est.quota !== 'number' || typeof est.usage !== 'number' || est.quota <= 0) return false;
+    var free = est.quota - est.usage - (extra || 0);
+    return free < Math.max(20 * 1024 * 1024, est.quota * 0.05);
+  }
+
+  function storageReport() {
+    if (typeof Promise !== 'function') return null;
+    var B = blobStore();
+    var health = storageHealth();
+    var out = {
+      total: 0, quota: null, usage: null, persisted: null, nearlyFull: false,
+      local: health.bytesUsed * 2,   // UTF-16 code units are two bytes
+      kinds: { pages: 0, charts: 0, photos: 0, history: 0, safety: 0, other: 0 },
+      projects: [], free: []
+    };
+    var byId = Object.create(null);
+    projects().forEach(function (p) {
+      byId[p.id] = { id: p.id, name: p.name, status: p.status, sample: !!p.sample, bytes: 0, kinds: { pages: 0, charts: 0, photos: 0, history: 0, other: 0 } };
+    });
+    var orphan = { bytes: 0, keys: [] }, finished = { bytes: 0, keys: [], ids: [] }, importUndo = { bytes: 0, keys: [] };
+    var live = Object.create(null);
+    referencedProjectIds().concat(snapProjectIds()).forEach(function (id) { live[id] = true; });
+    var list = B ? B.entries('') : Promise.resolve([]);
+    return Promise.all([list, refreshEstimate(), persistInfo()]).then(function (r) {
+      var entries = r[0] || [];
+      var est = r[1] || {};
+      out.persisted = r[2] ? r[2].persisted : null;
+      out.quota = est.quota;
+      out.usage = est.usage;
+      entries.forEach(function (e) {
+        var n = blobSize(e.blob);
+        var k = wlKeyKind(e.key);
+        out.kinds[k.kind] = (out.kinds[k.kind] || 0) + n;
+        out.total += n;
+        if (k.importUndo) { importUndo.bytes += n; importUndo.keys.push(e.key); return; }
+        if (!k.pid) return;
+        var row = byId[k.pid];
+        if (!row) {
+          if (!live[k.pid]) { orphan.bytes += n; orphan.keys.push(e.key); }
+          return;
+        }
+        row.bytes += n;
+        row.kinds[k.kind === 'safety' ? 'other' : k.kind] += n;
+        if (row.status === 'finished' && WL_PAGE_KINDS[k.sub]) {
+          finished.bytes += n;
+          finished.keys.push(e.key);
+          if (finished.ids.indexOf(k.pid) < 0) finished.ids.push(k.pid);
+        }
+      });
+      out.total += out.local;
+      Object.keys(byId).forEach(function (id) { out.projects.push(byId[id]); });
+      out.projects.sort(function (a, b) { return b.bytes - a.bytes; });
+      out.nearlyFull = nearlyFull(est, 0);
+      var snaps = (snapIndex || []).slice(3);
+      var oldSafety = snaps.reduce(function (s2, m) { return s2 + (m.bytes || 0) * 2; }, 0);
+      if (finished.bytes) {
+        out.free.push({ id: 'finishedPages', label: 'Remove the page pictures of finished projects: ' + sizeText(finished.bytes),
+          bytes: finished.bytes, count: finished.keys.length, safe: true,
+          note: 'Their counts, notes and charts stay. Import the PDF again if you want the pages back.' });
+      }
+      if (orphan.bytes) {
+        out.free.push({ id: 'orphans', label: 'Remove pictures left behind by deleted projects: ' + sizeText(orphan.bytes),
+          bytes: orphan.bytes, count: orphan.keys.length, safe: true, note: 'Nothing on this phone uses them.' });
+      }
+      if (importUndo.bytes) {
+        out.free.push({ id: 'importUndo', label: 'Forget the pictures kept to undo the last import: ' + sizeText(importUndo.bytes),
+          bytes: importUndo.bytes, count: importUndo.keys.length, safe: true,
+          note: 'After this, Undo import puts the projects back but not those page pictures.' });
+      }
+      if (snaps.length) {
+        out.free.push({ id: 'oldSafety', label: 'Keep only the 3 newest safety copies: ' + sizeText(oldSafety),
+          bytes: oldSafety, count: snaps.length, safe: true, note: 'Older copies of your projects go; new ones keep being made.' });
+      }
+      wlFreeCache = { orphans: orphan.keys, finishedPages: finished.keys, importUndo: importUndo.keys, oldSafety: snaps.map(function (m) { return m.id; }) };
+      return out;
+    });
+  }
+
+  var wlFreeCache = null;
+
+  function freeSpace(id) {
+    if (typeof Promise !== 'function') return null;
+    var B = blobStore();
+    if (!B) return Promise.resolve({ freed: 0, count: 0 });
+    var ready = wlFreeCache ? Promise.resolve() : storageReport();
+    return ready.then(function () {
+      return storageReport();   // fresh, so nothing that changed meanwhile is deleted by an old list
+    }).then(function (rep) {
+      var item = null;
+      rep.free.forEach(function (f) { if (f.id === id) item = f; });
+      if (!item) return { freed: 0, count: 0 };
+      if (id === 'oldSafety') {
+        var ids = wlFreeCache.oldSafety.slice();
+        var chain = Promise.resolve();
+        ids.forEach(function (sid) { chain = chain.then(function () { return deleteSnapshot(sid); }); });
+        return chain.then(function () { return { freed: item.bytes, count: ids.length }; });
+      }
+      var keys = (wlFreeCache[id] || []).slice();
+      if (!keys.length) return { freed: 0, count: 0 };
+      return B.deleteKeys(keys).then(function (n) { return { freed: n ? item.bytes : 0, count: n }; });
+    });
+  }
+
+  function spaceCheck(bytes) {
+    if (typeof Promise !== 'function') return null;
+    var n = Math.max(0, Number(bytes) || 0);
+    return refreshEstimate().then(function (est) {
+      if (typeof est.quota !== 'number' || typeof est.usage !== 'number') return { ok: true, free: null, words: '' };
+      var free = est.quota - est.usage;
+      var ok = free - n > 5 * 1024 * 1024;
+      return {
+        ok: ok, free: free,
+        words: ok ? '' : 'There is not enough space on this phone for that (' + sizeText(n) + ' needed, ' +
+          sizeText(Math.max(0, free)) + ' free). Free some space in Settings → Storage, then try again. Nothing was changed.'
+      };
+    });
+  }
+
+  /** The sentence for a storage failure: what happened, what was kept, what to do. */
+  function storageWords(kind, where) {
+    var kept = wlLastGoodWriteAt ? ' Everything up to ' + wlClock(wlLastGoodWriteAt) + ' is saved.' : '';
+    if (kind === 'private') {
+      return 'This browser is not keeping anything (a private window?). Your work is on screen but will be gone when you close it. Back up now, or open the app in a normal window.';
+    }
+    if (kind === 'quota') {
+      return 'Your phone\'s space for this app is full, so your last change is on screen but not saved yet.' + kept +
+        ' Free some space (Settings → Storage), or back up and remove a finished project.';
+    }
+    if (kind === 'nearlyFull') {
+      return 'Your phone\'s space for this app is nearly full. Everything is saved for now; free some space (Settings → Storage) before importing more.';
+    }
+    return 'Your last change could not be saved' + (where === 'indexeddb' ? ' (the chart storage refused it)' : '') + '.' + kept +
+      ' Keep the app open and try again, or back up now.';
+  }
+
+  /* ---- L5: two tabs ----------------------------------------------------- */
+
+  var conflictPolicy = 'merge';
+  var wlDirtyIds = Object.create(null);
+  var wlDirtyGlobal = false;
+  var wlInTouch = false;
+  var wlBase = Object.create(null);     // project id -> updatedAt as last written / adopted
+  var mergeSubs = [];
+
+  function setConflictPolicy(p) {
+    conflictPolicy = p === 'ask' ? 'ask' : 'merge';
+    return conflictPolicy;
+  }
+
+  function wlSyncBase() {
+    wlBase = Object.create(null);
+    var list = state && Array.isArray(state.projects) ? state.projects : [];
+    for (var i = 0; i < list.length; i++) wlBase[list[i].id] = list[i].updatedAt;
+    wlDirtyIds = Object.create(null);
+    wlDirtyGlobal = false;
+  }
+
+  function wlMarkDirty() {
+    if (!wlInTouch) wlDirtyGlobal = true;
+  }
+
+  /** Merge another tab's state with ours, project by project. */
+  function wlMerge(raw, newText) {
+    var mineList = state.projects;
+    var mineById = Object.create(null);
+    mineList.forEach(function (p) { mineById[p.id] = p; });
+    var theirs = raw.projects.filter(function (p) { return p && typeof p === 'object' && p.id; });
+    var theirById = Object.create(null);
+    theirs.forEach(function (p) { theirById[p.id] = p; });
+    var keepMine = Object.create(null);
+    var kept = [];
+    var offered = [];
+    var lostTheirs = [];   // their version of a project we kept
+    var lostMine = [];     // our version of a project they kept
+    var out = [];
+    theirs.forEach(function (tp) {
+      var id = tp.id;
+      var mp = mineById[id];
+      var tAt = clampInt(tp.updatedAt, 0, 1e15, 0);
+      if (mp && wlDirtyIds[id]) {
+        if (tAt === wlBase[id]) { keepMine[id] = true; out.push(mp); return; }
+        // both tabs changed it: the newer change wins, the other is offered back
+        if (clampInt(mp.updatedAt, 0, 1e15, 0) >= tAt) {
+          keepMine[id] = true; out.push(mp);
+          lostTheirs.push(tp);
+          kept.push({ projectId: id, name: mp.name, from: 'thisTab' });
+        } else {
+          out.push(tp);
+          lostMine.push(mp);
+          kept.push({ projectId: id, name: tp.name, from: 'otherTab' });
+        }
+        return;
+      }
+      if (!mp && (id in wlBase)) {
+        // we deleted it; they did not touch it since: it stays deleted
+        if (tAt === wlBase[id]) return;
+      }
+      out.push(tp);
+    });
+    mineList.forEach(function (mp) {
+      if (theirById[mp.id]) return;
+      if (!(mp.id in wlBase) || wlDirtyIds[mp.id]) { keepMine[mp.id] = true; out.push(mp); }
+    });
+    // safety copies of whatever lost, so nothing is gone for good
+    var snapText = null;
+    if (lostMine.length) {
+      try { snapText = serializeState(); } catch (e) { snapText = null; }
+      if (snapText) snapWrite(snapText, 'otherTab', 'This tab\'s ' + lostMine.map(function (p) { return p.name; }).join(', ') + ' before the other tab\'s change');
+    }
+    if (lostTheirs.length && newText) {
+      snapWrite(newText, 'otherTab', 'The other tab\'s ' + lostTheirs.map(function (p) { return p.name; }).join(', '));
+    }
+    var merged = {};
+    for (var k in raw) if (Object.prototype.hasOwnProperty.call(raw, k)) merged[k] = raw[k];
+    merged.projects = out.map(function (p) { return keepMine[p.id] ? exportProjectView(p) : p; });
+    if (wlDirtyGlobal) {
+      merged.settings = state.settings;
+      merged.templates = state.templates;
+      merged.activeProjectId = state.activeProjectId;
+    }
+    var myRt = Object.create(null);
+    Object.keys(keepMine).forEach(function (id) { if (hv[id]) myRt[id] = hv[id]; });
+    var changedByThem = theirs.filter(function (tp) { return !keepMine[tp.id] && mineById[tp.id]; }).map(function (tp) { return tp.id; });
+    adoptForeign(merged);
+    // our own objects (and their loaded heavy values) stay exactly as they were
+    for (var i = 0; i < state.projects.length; i++) {
+      var id2 = state.projects[i].id;
+      if (keepMine[id2] && mineById[id2]) {
+        state.projects[i] = mineById[id2];
+        if (myRt[id2]) hv[id2] = myRt[id2];
+      }
+    }
+    changedByThem.forEach(function (id3) { dropUndoFor(id3); });
+    redoStack.length = 0;
+    var info = {
+      kept: kept,
+      offered: offered,
+      words: kept.length
+        ? kept.map(function (x) { return x.name; }).join(', ') + ' was changed in another tab too. This tab kept the newer change; the other one is in Safety copies.'
+        : 'Changes from another tab were added.'
+    };
+    // the snapshot ids land a moment later; the list is what Safety copies shows
+    dirty = true;
+    flush();
+    emit(externalSubs, { revision: revision(), writerId: str(raw.writerId, ''), merged: true });
+    emit(mergeSubs, info);
+    return info;
+  }
+
+  function onMerge(fn) { return subscribe(mergeSubs, fn); }
+
+  var OPEN_SUFFIX = '.open';
+  var openTimer = null;
+  var openMine = null;
+
+  function readOpen() {
+    var o = null;
+    try { o = JSON.parse(lsGet(KEY + OPEN_SUFFIX) || '{}'); } catch (e) { o = {}; }
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  }
+
+  function writeOpen() {
+    var o = readOpen();
+    var t = now();
+    Object.keys(o).forEach(function (w) { if (!o[w] || t - (o[w].at || 0) > 60000) delete o[w]; });
+    if (openMine) o[WRITER_ID] = { p: openMine, at: t };
+    else delete o[WRITER_ID];
+    try { ls().setItem(KEY + OPEN_SUFFIX, JSON.stringify(o)); } catch (e) { /* presence is a nicety */ }
+  }
+
+  function markOpen(projectId) {
+    if (!WRITER_ID) WRITER_ID = uid();
+    openMine = str(projectId, '') || null;
+    writeOpen();
+    if (openMine && !openTimer) {
+      openTimer = setInterval(function () { if (!document.hidden) writeOpen(); }, 15000);
+    } else if (!openMine && openTimer) {
+      clearInterval(openTimer);
+      openTimer = null;
+    }
+    return !!openMine;
+  }
+
+  function openElsewhere(projectId) {
+    var id = str(projectId, '');
+    if (!id) return false;
+    var o = readOpen();
+    var t = now();
+    return Object.keys(o).some(function (w) {
+      return w !== WRITER_ID && o[w] && o[w].p === id && t - (o[w].at || 0) < 40000;
+    });
+  }
+
+  /* ---- L6: history in sentences, redo, journal ------------------------- */
+
+  var JOURNAL_MAX = 200;
+  var JOURNAL_MERGE_MS = 10 * 60 * 1000;
+  var redoStack = [];
+  var redoing = false;
+  var lastUndoneInfo = null;
+
+  function normalizeJournal(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    for (var i = Math.max(0, raw.length - JOURNAL_MAX); i < raw.length; i++) {
+      var e = raw[i];
+      if (!e || typeof e !== 'object') continue;
+      var at = clampInt(e.at, 0, 1e15, 0);
+      var label = safeName(e.label, '').slice(0, 160);
+      if (!at || !label) continue;
+      var o = { at: at, label: label };
+      if (typeof e.n === 'number' && isFinite(e.n)) o.n = clampInt(e.n, -1e7, 1e7, 0);
+      if (e.unit) o.unit = unitName(e.unit);
+      if (e.part) o.part = safeName(e.part, '').slice(0, 60);
+      if (e.k) o.k = str(e.k, '').slice(0, 120);
+      if (typeof e.e === 'number') o.e = clampInt(e.e, 0, 1e15, at);
+      if (typeof e.r0 === 'number') o.r0 = clampInt(e.r0, 0, 999999, 0);
+      if (typeof e.r1 === 'number') o.r1 = clampInt(e.r1, 0, 999999, 0);
+      out.push(o);
+    }
+    return out.length ? out : null;
+  }
+
+  var UNIT_WORDS = {
+    stitch: ['stitch', 'stitches'], row: ['row', 'rows'], step: ['step', 'steps'], cut: ['piece cut', 'pieces cut'],
+    unit: ['unit', 'units'], block: ['block', 'blocks'], round: ['round', 'rounds']
+  };
+
+  function unitWords(unit, n) {
+    var w = UNIT_WORDS[unit] || [unit, unit + 's'];
+    return Math.abs(n) === 1 ? w[0] : w[1];
+  }
+
+  function journalLabel(e, origin, rowWord) {
+    if (e.unit === 'row' && origin === 'counter') {
+      var rw = rowWord || 'row';
+      if (e.r0 !== undefined && e.r1 !== undefined && e.r1 > e.r0) {
+        return 'Finished ' + rw + 's ' + e.r0 + '–' + e.r1 + (e.part ? ' on ' + e.part : '');
+      }
+      return 'Finished ' + rw + ' ' + (e.r1 !== undefined ? e.r1 : e.n) + (e.part ? ' on ' + e.part : '');
+    }
+    var n = e.n;
+    if (e.unit === 'stitch') {
+      if (origin === 'counter') return 'Counted ' + n + ' ' + unitWords('stitch', n) + (e.part ? ' on ' + e.part : '');
+      return 'Marked ' + n + ' ' + unitWords('stitch', n) + (e.part ? ' of ' + e.part : '');
+    }
+    if (e.unit === 'step') return n === 1 ? 'Finished a step' + (e.part ? ' of ' + e.part : '') : 'Finished ' + n + ' steps' + (e.part ? ' of ' + e.part : '');
+    return 'Counted ' + n + ' ' + unitWords(e.unit, n) + (e.part ? ' of ' + e.part : '');
+  }
+
+  /**
+   * The part's own word for a row (counter-ux): 'round' for a part worked in
+   * rounds (knitting's `rowWord: 'rnd'`, the part's chip or its pattern text),
+   * else the project's count mode. Memoised per parse by partWorkMode.
+   */
+  function rowWordFor(proj, prt) {
+    if (prt && typeof prt === 'object') {
+      if (prt.rowWord === 'rnd') return 'round';
+      try { return partWorkMode(prt, proj || undefined) === 'rounds' ? 'round' : 'row'; } catch (e) { /* fall back */ }
+    }
+    return proj && proj.countMode === 'rounds' ? 'round' : 'row';
+  }
+
+  /** One line per counted action, merged while the same kind of work goes on. Cheap: the tap path. */
+  function journalAdd(proj, n, unit, part, at, origin, label, rowNo, prt) {
+    if (!proj || !n) return;
+    var j = proj.journal;
+    if (!Array.isArray(j)) j = proj.journal = [];
+    var key = (origin || 'craft') + '|' + unit + '|' + (part || '');
+    var last = j.length ? j[j.length - 1] : null;
+    // the part's own word, only where a row line is written (stitch taps never pay for it)
+    var rowWord = unit === 'row' && origin === 'counter' ? rowWordFor(proj, prt) : 'row';
+    if (last && last.k === key && !label && at - (last.e || last.at) < JOURNAL_MERGE_MS && at >= last.at - 60000) {
+      if (unit === 'row' && origin === 'counter') {
+        if (n > 0 && typeof rowNo === 'number' && last.r1 === rowNo - 1) { last.r1 = rowNo; last.n += 1; }
+        else if (n < 0 && last.n > 1) { last.r1 -= 1; last.n -= 1; }
+        else if (n < 0) { j.pop(); return; }
+        else { last = null; }
+      } else {
+        last.n += n;
+        if (last.n <= 0) { j.pop(); return; }
+      }
+      if (last) {
+        last.e = at;
+        last.label = journalLabel(last, origin, rowWord);
+        return;
+      }
+    }
+    if (n < 0) return;   // an undo of something from another session: the log stays as it was
+    var e = { at: at, n: n, unit: unit, k: key };
+    if (part) e.part = part;
+    if (unit === 'row' && origin === 'counter' && typeof rowNo === 'number') { e.r0 = rowNo; e.r1 = rowNo; }
+    e.label = label ? safeName(label, '').slice(0, 160) : journalLabel(e, origin, rowWord);
+    j.push(e);
+    if (j.length > JOURNAL_MAX) j.splice(0, j.length - JOURNAL_MAX);
+  }
+
+  function journal(id, opts) {
+    var p = project(id);
+    if (!p || !Array.isArray(p.journal)) return [];
+    opts = opts || {};
+    var since = clampInt(opts.since, 0, 1e15, 0);
+    var limit = clampInt(opts.limit, 1, JOURNAL_MAX, 50);
+    var out = [];
+    for (var i = p.journal.length - 1; i >= 0 && out.length < limit; i--) {
+      var e = p.journal[i];
+      if ((e.e || e.at) < since) break;
+      out.push({ at: e.at, end: e.e || e.at, label: e.label, n: e.n, unit: e.unit, part: e.part || null });
+    }
+    return out;
+  }
+
+  function today(id) {
+    var p = project(id);
+    var out = { counts: {}, labels: [], words: 'Nothing yet today' };
+    if (!p) return out;
+    var k = dayKeyNow();
+    var day = p.activity && p.activity.days && p.activity.days[k];
+    if (day) for (var u in day) out.counts[u] = day[u];
+    out.labels = journal(id, { since: dayStart(now()), limit: 50 }).map(function (e) { return e.label; });
+    var bits = [];
+    ['row', 'stitch', 'step', 'cut', 'unit'].forEach(function (u) {
+      if (out.counts[u]) bits.push(out.counts[u] + ' ' + unitWords(u === 'row' && rowWordFor(p, activePart(p)) === 'round' ? 'round' : u, out.counts[u]));
+    });
+    Object.keys(out.counts).forEach(function (u) {
+      if (['row', 'stitch', 'step', 'cut', 'unit'].indexOf(u) < 0) bits.push(out.counts[u] + ' ' + unitWords(u, out.counts[u]));
+    });
+    if (bits.length) out.words = 'Today: ' + bits.join(', ');
+    return out;
+  }
+
+  function partByIdIn(list, id) {
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].id === id) return list[i];
+    return null;
+  }
+
+  /** What changed between `before` (an undo snapshot) and `after` (live), in a maker's words. */
+  function describeChange(before, after) {
+    if (!before) return null;
+    if (!after) return 'Deleted ' + before.name;
+    var rw = after.countMode === 'rounds' ? 'round' : 'row';
+    if (before.status !== after.status) {
+      if (after.status === 'finished') return 'Marked ' + after.name + ' as finished';
+      return 'Changed ' + after.name + ' to ' + after.status;
+    }
+    var bs = before.size && before.size.label, as = after.size && after.size.label;
+    if (bs !== as) return as ? 'Changed size to ' + as : 'Cleared the size';
+    if (before.name !== after.name) return 'Renamed to ' + after.name;
+    var bp = before.parts || [], ap = after.parts || [];
+    if (ap.length > bp.length) {
+      for (var a = 0; a < ap.length; a++) if (!partByIdIn(bp, ap[a].id)) return 'Added the part ' + ap[a].name;
+    }
+    if (ap.length < bp.length) {
+      for (var b = 0; b < bp.length; b++) if (!partByIdIn(ap, bp[b].id)) return 'Removed the part ' + bp[b].name;
+    }
+    for (var i = 0; i < ap.length; i++) {
+      var x = ap[i], y = partByIdIn(bp, x.id);
+      if (!y) continue;
+      rw = rowWordFor(after, x);   // the part's own word: 'round' for a part worked in rounds
+      if (x.piecesDone > y.piecesDone) return 'Finished piece ' + x.piecesDone + ' of ' + x.makeCount + ' of ' + x.name;
+      if (x.piecesDone < y.piecesDone) return 'Went back a piece on ' + x.name;
+      if (x.row > y.row) return x.row - y.row === 1 ? 'Finished ' + rw + ' ' + x.row + ' on ' + x.name : 'Moved to ' + rw + ' ' + (x.row + 1) + ' on ' + x.name;
+      if (x.row < y.row) return 'Went back to ' + rw + ' ' + (x.row + 1) + ' on ' + x.name;
+      if (x.stitch !== y.stitch) {
+        if (x.stitch === 0) return 'Cleared the stitches on ' + x.name;
+        var d = x.stitch - y.stitch;
+        if (d > 0) return (d === 1 ? 'Stitch ' + x.stitch : 'Counted ' + d + ' stitches (to ' + x.stitch + ')') + ' on ' + x.name;
+        return 'Took back ' + (-d === 1 ? 'a stitch' : -d + ' stitches') + ' on ' + x.name;
+      }
+      if (x.targetRows !== y.targetRows) return 'Changed the ' + rw + ' target of ' + x.name;
+      if (x.patternText !== y.patternText) return 'Changed the pattern of ' + x.name;
+      if (x.makeCount !== y.makeCount) return 'Changed how many ' + x.name + ' to make';
+      var xn = (x.rowNotes || []).length, yn = (y.rowNotes || []).length;
+      if (xn > yn) return 'Added a note to ' + rw + ' ' + x.rowNotes[xn - 1].row + ' of ' + x.name;
+      if (xn < yn) return 'Removed a note from ' + x.name;
+      if (JSON.stringify(x.rowNotes || null) !== JSON.stringify(y.rowNotes || null)) return 'Edited a note on ' + x.name;
+      if (x.name !== y.name) return 'Renamed ' + y.name + ' to ' + x.name;
+    }
+    if (before.activePartId !== after.activePartId) {
+      var act = partByIdIn(ap, after.activePartId);
+      if (act) return 'Switched to ' + act.name;
+    }
+    var bc = before.checklist || [], ac = after.checklist || [];
+    if (ac.length > bc.length) return 'Added a checklist item';
+    if (ac.length < bc.length) return 'Removed a checklist item';
+    for (var c = 0; c < ac.length; c++) {
+      var oc = partByIdIn(bc, ac[c].id);
+      if (oc && oc.done !== ac[c].done) return (ac[c].done ? 'Ticked ' : 'Unticked ') + '“' + ac[c].text.slice(0, 40) + '”';
+      if (oc && oc.text !== ac[c].text) return 'Edited a checklist item';
+    }
+    if (before.notes !== after.notes) return 'Edited the notes';
+    if (JSON.stringify(before.goals || null) !== JSON.stringify(after.goals || null)) return 'Changed a goal';
+    if (JSON.stringify(before.overlay || null) !== JSON.stringify(after.overlay || null)) return 'Edited a step';
+    return 'Changed ' + after.name;
+  }
+
+  /** The newest journal line written after an undo entry was taken. */
+  function journalSince(proj, at) {
+    var j = proj && proj.journal;
+    if (!Array.isArray(j) || !j.length || !at) return null;
+    var e = j[j.length - 1];
+    return (e.e || e.at) >= at ? e : null;
+  }
+
+  function undoLabel() {
+    var entry = undoStack[undoStack.length - 1];
+    if (!entry) return null;
+    if (entry.label) return entry.label;
+    var live = project(entry.id);
+    if (!live) return 'Deleted ' + safeName(entry.data && entry.data.name, 'a project');
+    if (live.craft !== DEFAULT_CRAFT && live.craft !== 'knitting') {
+      // a craft's own change: the journal line its count event wrote says it best
+      var je = journalSince(live, entry.at);
+      if (je && je.unit !== 'row') {
+        var bj = entry.data && Array.isArray(entry.data.journal) ? entry.data.journal : [];
+        var prev = bj.length ? bj[bj.length - 1] : null;
+        var nDiff = je.n - (prev && prev.k === je.k && prev.at === je.at ? prev.n : 0);
+        if (nDiff > 0) return journalLabel({ n: nDiff, unit: je.unit, part: je.part }, 'craft');
+      }
+    }
+    return describeChange(entry.data, live);
+  }
+
+  function lastUndone() { return lastUndoneInfo; }
+  function canRedo() { return redoStack.length > 0; }
+  function redoLabel() { var r = redoStack[redoStack.length - 1]; return r ? r.label || null : null; }
+
+  /** undo()'s first step: what it is about to undo, and what redo will need. */
+  function wlBeforeUndo(entry, live) {
+    var label = null;
+    try { label = undoLabel(); } catch (e) { label = null; }
+    lastUndoneInfo = { label: label, projectId: entry.id };
+    // a redo is only offered where it is safe: the live copy is whole
+    if ((live && !isHeavyReady(live)) || entry.notReady) return null;
+    return { id: entry.id, obj: live || null, index: entry.index, label: label, activeProjectId: getState().activeProjectId };
+  }
+
+  function redo() {
+    var r = redoStack.pop();
+    if (!r) return false;
+    var list = projects();
+    var cur = project(r.id);
+    if (r.after && cur !== r.after) { redoStack.length = 0; return false; }
+    redoing = true;
+    try {
+      if (cur) {
+        snapshot(cur);
+        if (undoStack.length) undoStack[undoStack.length - 1].label = r.label;
+      }
+    } finally { redoing = false; }
+    if (r.obj) {
+      var at = cur ? list.indexOf(cur) : -1;
+      if (at >= 0) list[at] = r.obj;
+      else list.splice(Math.min(Math.max(0, r.index), list.length), 0, r.obj);
+    } else if (cur) {
+      list.splice(list.indexOf(cur), 1);
+      if (getState().activeProjectId === r.id) getState().activeProjectId = null;
+    }
+    if (r.activeProjectId !== undefined && (!r.activeProjectId || project(r.activeProjectId))) getState().activeProjectId = r.activeProjectId;
+    lineCache = Object.create(null);
+    diagramCache = Object.create(null);
+    lastUndoneInfo = null;
+    save();
+    return true;
+  }
+
+  /* ---- counter-ux ask 3: the 3D model after a row tap (see buildDiagramModel) */
+
+  var expandMemos = Object.create(null);   // part id -> { lines, api, colSig, init, rows: [], hits }
+
+  /* expand's state, as of one row: a shallow copy (its colour, side, row …) and,
+     for each map in it, the map itself and how many keys it had. Cheap where a
+     JSON copy of every row's state cost a 1,500-row walk 140 ms. */
+  function memoStateKey(s) {
+    if (s === null || s === undefined || typeof s !== 'object') return { v: s };
+    var o = {}, n = Object.create(null);
+    for (var k in s) {
+      if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
+      var v = s[k];
+      o[k] = v;
+      if (v && typeof v === 'object') n[k] = Object.keys(v).length;
+    }
+    return { o: o, n: n };
+  }
+
+  function memoStateEq(a, b) {
+    if (!a || !b) return false;
+    if ('v' in a || 'v' in b) return ('v' in a) && ('v' in b) && a.v === b.v;
+    var ka = Object.keys(a.o), kb = Object.keys(b.o);
+    if (ka.length !== kb.length) return false;
+    for (var i = 0; i < ka.length; i++) {
+      var k = ka[i];
+      if (a.o[k] !== b.o[k]) return false;
+      if (a.n[k] !== b.n[k]) return false;
+    }
+    return true;
+  }
+
+  function memoStateObj(key) {
+    if (!key || 'v' in key) return key ? key.v : null;
+    var o = {};
+    for (var k in key.o) o[k] = key.o[k];
+    return o;
+  }
+
+  /** The per-row expand memo of a part, reset whenever what it depends on moved. */
+  var expandMemoOn = true;   // TEST ONLY switch (Store.__diagram.memo), to measure a full rebuild
+
+  /** Everything of a parse an expand can read, as one hash (lines are plain JSON). */
+  function linesSig(lines) {
+    // knitting hangs the document's panel definitions on the array itself
+    try { return lines.length + ':' + hash32(JSON.stringify(lines) + '|' + JSON.stringify(lines.panelDefs || null)); } catch (e) { return String(Math.random()); }
+  }
+
+  function expandMemoFor(prt, lines, api, state, proj, main, cableDefs) {
+    var colSig = '';
+    try {
+      colSig = JSON.stringify((proj && proj.yarnColors) || null) + '|' + main +
+        (cableDefs ? '|' + JSON.stringify(cableDefs) : '');
+    } catch (e) { colSig = String(Math.random()); }
+    var m = expandMemos[prt.id];
+    // knitting re-derives its lines (row phases) on a row change: a new array with
+    // the same content keeps the memo; only crochet's stable array skips the check
+    var sameLines = m && m.lines === lines;
+    var sig = null;
+    // a part whose parse moves on every build (knitting's open "work until"
+    // stretch carries the working row as its end) gains nothing from the memo:
+    // after three such builds in a row it stops paying for the check
+    if (m && !sameLines && m.lineResets >= 3) { m.lines = lines; m.builds = (m.builds || 0) + 1; return null; }
+    if (m && !sameLines) {
+      sig = linesSig(lines);
+      if (m.sig === null) m.sig = linesSig(m.lines);   // worked out only once it is needed
+      if (sig === m.sig) { sameLines = true; m.lines = lines; }
+    }
+    if (!m || !sameLines || m.api !== api || m.colSig !== colSig) {
+      var reset = !m ? 'first' : !sameLines ? 'lines' : m.api !== api ? 'api' : 'colours';
+      var builds = m ? m.builds : 0;
+      var lineResets = reset === 'lines' ? ((m && m.lineResets) || 0) + 1 : 0;
+      m = expandMemos[prt.id] = { lines: lines, sig: sig, api: api, colSig: colSig, init: null, rows: [], hits: 0, reset: reset, builds: builds, lineResets: lineResets };
+    } else if (sameLines) {
+      m.lineResets = 0;
+    }
+    m.hits = 0;
+    m.why = '';
+    m.builds = (m.builds || 0) + 1;
+    return m;
+  }
+
+  /* ---- counter-ux asks: where a target came from; notes on a round ------ */
+
+  /** { rows, source: 'pattern'|'estimate'|'user'|'unknown'|null, words } for a part's row target. */
+  function targetInfo(prt) {
+    if (!prt || !prt.targetRows) return { rows: null, source: null, words: '' };
+    var src = prt.targetSource === 'user' ? 'user'
+      : (targetApprox(prt) ? 'estimate'
+      : (prt.targetSource === 'pattern' || prt.phaseTargetAuto ? 'pattern' : 'unknown'));
+    var words = { pattern: 'from the pattern', estimate: '≈ worked out by the app', user: 'you set this', unknown: '' }[src];
+    return { rows: prt.targetRows, source: src, words: words };
+  }
+
+  var ROW_NOTES_MAX = 300;
+
+  function normalizeRowNotes(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    for (var i = 0; i < raw.length && out.length < ROW_NOTES_MAX; i++) {
+      var n = raw[i];
+      if (!n || typeof n !== 'object') continue;
+      var text = typeof n.text === 'string' ? n.text.replace(BIDI_RE, '').replace(CONTROL_RE, '').trim().slice(0, 2000) : '';
+      var row = clampInt(n.row, 1, 999999, 0);
+      if (!text || !row) continue;
+      var o = { id: str(n.id, '') || uid(), row: row, text: text, at: clampInt(n.at, 0, 1e15, 0) };
+      var k = str(n.key, '');
+      if (k && k.length <= 120) o.key = k;
+      if (n.keep) o.keep = true;
+      out.push(o);
+    }
+    return out.length ? out : null;
+  }
+
+  /**
+   * The notes on one round / row. `opts.key` (knitting's stable row id) is
+   * matched first, so stretch renumbering never strands a note; a note made
+   * with a key is found by its key only. Cheap: a scan of a short list.
+   */
+  function rowNotes(prt, row, opts) {
+    var list = prt && Array.isArray(prt.rowNotes) ? prt.rowNotes : null;
+    if (!list) return [];
+    var key = opts && opts.key ? String(opts.key) : '';
+    var r = clampInt(row, 1, 999999, 0);
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      if (n.key ? (key && n.key === key) : n.row === r) out.push(n);
+    }
+    return out;
+  }
+
+  function addRowNote(projectId, partId, row, text, opts) {
+    var proj = project(projectId);
+    var prt = part(proj, partId);
+    var t = typeof text === 'string' ? text.replace(BIDI_RE, '').trim().slice(0, 2000) : '';
+    var r = clampInt(row, 1, 999999, 0);
+    if (!prt || !t || !r) return null;
+    snapshot(proj);
+    var n = { id: uid(), row: r, text: t, at: now() };
+    if (opts && opts.key) n.key = String(opts.key).slice(0, 120);
+    if (opts && opts.keep) n.keep = true;
+    if (!Array.isArray(prt.rowNotes)) prt.rowNotes = [];
+    prt.rowNotes.push(n);
+    if (prt.rowNotes.length > ROW_NOTES_MAX) prt.rowNotes.splice(0, prt.rowNotes.length - ROW_NOTES_MAX);
+    touch(proj);
+    return n;
+  }
+
+  function findRowNote(proj, noteId) {
+    for (var i = 0; proj && i < proj.parts.length; i++) {
+      var l = proj.parts[i].rowNotes;
+      if (!Array.isArray(l)) continue;
+      for (var j = 0; j < l.length; j++) if (l[j].id === noteId) return { part: proj.parts[i], index: j, note: l[j] };
+    }
+    return null;
+  }
+
+  /** patch: { text?, keep?, row? }. An empty text removes the note. One undo step. */
+  function editRowNote(projectId, noteId, patch) {
+    var proj = project(projectId);
+    var hit = findRowNote(proj, noteId);
+    if (!hit || !patch) return null;
+    if (typeof patch.text === 'string' && !patch.text.trim()) return removeRowNote(projectId, noteId) ? null : null;
+    snapshot(proj);
+    var n = hit.part.rowNotes[hit.index];
+    if (typeof patch.text === 'string') n.text = patch.text.replace(BIDI_RE, '').trim().slice(0, 2000);
+    if (patch.keep !== undefined) { if (patch.keep) n.keep = true; else delete n.keep; }
+    if (patch.row !== undefined) n.row = clampInt(patch.row, 1, 999999, n.row);
+    n.at = now();
+    touch(proj);
+    return n;
+  }
+
+  function removeRowNote(projectId, noteId) {
+    var proj = project(projectId);
+    var hit = findRowNote(proj, noteId);
+    if (!hit) return false;
+    snapshot(proj);
+    hit.part.rowNotes.splice(hit.index, 1);
+    if (!hit.part.rowNotes.length) delete hit.part.rowNotes;
+    touch(proj);
+    return true;
+  }
+
+  /* ---- L8: sample projects --------------------------------------------- */
+
+  function sampleFor(craftId) {
+    var c = str(craftId, '').trim() || DEFAULT_CRAFT;
+    var list = projects();
+    for (var i = 0; i < list.length; i++) if (list[i].sample === c) return list[i];
+    return null;
+  }
+
+  function isSample(p) {
+    var proj = p && typeof p === 'object' ? p : project(p);
+    return !!(proj && proj.sample);
+  }
+
+  function createSample(craftId, def) {
+    var c = str(craftId, '').trim() || DEFAULT_CRAFT;
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(c)) return null;
+    var have = sampleFor(c);
+    if (have) return have;
+    def = def && typeof def === 'object' ? def : {};
+    var proj = createProject({
+      craft: c, name: def.name || 'Sample project', emoji: def.emoji, craftData: def.craftData,
+      countMode: def.countMode, templateId: def.templateId
+    });
+    if (!proj) return null;
+    proj.sample = c;
+    if (Array.isArray(def.checklist)) {
+      proj.checklist = def.checklist.map(function (t) { return { id: uid(), text: str(t, '').trim(), done: false }; })
+        .filter(function (x) { return x.text; });
+    }
+    if (Array.isArray(def.parts) && def.parts.length) {
+      var parts = def.parts.map(function (dp) {
+        var m = makePart(safeName(dp && dp.name, 'Main'), dp && dp.makeCount);
+        m.patternText = str(dp && dp.patternText, '');
+        if (m.patternText) m.targetRows = targetRowsFromText(m.patternText, 0, 0, c);
+        if (m.targetRows) m.targetSource = 'pattern';
+        if (dp && typeof dp.row === 'number') m.row = clampInt(dp.row, 0, 9999, 0);
+        if (dp && typeof dp.stitch === 'number') m.stitch = clampInt(dp.stitch, 0, 9999, 0);
+        return m;
+      });
+      proj.parts = parts;
+      proj.activePartId = parts[0].id;
+    }
+    // a sample is not "work since the last backup"
+    proj.updatedAt = proj.createdAt;
+    save();
+    return proj;
+  }
+
+  function removeSample(which) {
+    if (typeof Promise !== 'function') return null;
+    var proj = project(which);
+    if (!proj || !proj.sample) proj = sampleFor(which);
+    if (!proj || !proj.sample) return Promise.resolve(false);
+    var id = proj.id;
+    var list = projects();
+    list.splice(list.indexOf(proj), 1);
+    if (getState().activeProjectId === id) getState().activeProjectId = null;
+    dropUndoFor(id);
+    redoStack = redoStack.filter(function (r) { return r.id !== id; });
+    delete hv[id];
+    if (markBuf[id]) { if (markBuf[id].timer) clearTimeout(markBuf[id].timer); delete markBuf[id]; }
+    if (state.settings.focusProjects) state.settings.focusProjects = state.settings.focusProjects.filter(function (x) { return x !== id; });
+    save();
+    var B = blobStore();
+    if (!B) return Promise.resolve(true);
+    return B.deletePrefix('p:' + id + ':').then(function () { return true; }, function () { return true; });
+  }
+
+  function removeSamples() {
+    if (typeof Promise !== 'function') return null;
+    var ids = projects().filter(function (p) { return p.sample; }).map(function (p) { return p.id; });
+    return Promise.all(ids.map(removeSample)).then(function () { return ids.length; });
+  }
+
+  /* ---- L9: templates over 256 KB live in IndexedDB --------------------- */
+
+  var tplRt = Object.create(null);   // template id -> { state, key, bytes, ref, pending, loading }
+
+  function tplBlobRef(raw) {
+    var r = raw && raw.craftDataBlob;
+    if (!r || typeof r !== 'object') return null;
+    var k = str(r.key, '');
+    if (!/^t:[^:]+:craftData:/.test(k) || k.length > 300) return null;
+    return { key: k, bytes: clampInt(r.bytes, 0, 1e10, 0) };
+  }
+
+  /** After a state was built: templates whose craftData is in IndexedDB load in the background. */
+  function tplIngest(list) {
+    var next = Object.create(null);
+    (list || []).forEach(function (t) {
+      var ref = t.craftDataBlob ? tplBlobRef(t) : null;
+      if ('craftDataBlob' in t) delete t.craftDataBlob;
+      if (!ref) {
+        if (tplRt[t.id] && tplRt[t.id].ref === t.craftData) next[t.id] = tplRt[t.id];
+        return;
+      }
+      var old = tplRt[t.id];
+      if (old && old.key === ref.key && old.state === 'ready' && old.ref) {
+        t.craftData = old.ref;
+        next[t.id] = old;
+        return;
+      }
+      next[t.id] = { state: 'loading', key: ref.key, bytes: ref.bytes, ref: null, pending: false, loading: null };
+    });
+    tplRt = next;
+    Object.keys(tplRt).forEach(function (id) { if (tplRt[id].state === 'loading') whenTemplateReady(id); });
+  }
+
+  function whenTemplateReady(id) {
+    if (typeof Promise !== 'function') return null;
+    var rt = tplRt[id];
+    if (!rt) return Promise.resolve(template(id) ? 'ready' : 'missing');
+    if (rt.state !== 'loading') return Promise.resolve(rt.state);
+    if (rt.loading) return rt.loading;
+    var B = blobStore();
+    if (!B || typeof B.getText !== 'function') { rt.state = 'missing'; return Promise.resolve('missing'); }
+    rt.loading = B.getText(rt.key).then(function (txt) {
+      rt.loading = null;
+      if (tplRt[id] !== rt) return templateState(id);
+      var cd = null;
+      try { cd = txt ? JSON.parse(txt) : null; } catch (e) { cd = null; }
+      var t = template(id);
+      if (!cd || typeof cd !== 'object' || !t) { rt.state = 'missing'; return 'missing'; }
+      t.craftData = cd;
+      rt.ref = cd;
+      rt.state = 'ready';
+      return 'ready';
+    }, function () { rt.loading = null; rt.state = 'missing'; return 'missing'; });
+    return rt.loading;
+  }
+
+  function templateState(id) {
+    var rt = tplRt[id];
+    if (rt) return rt.state;
+    return template(id) ? 'ready' : 'missing';
+  }
+
+  function tplCraftDataBytes(t) {
+    if (!t.craftData) return 0;
+    var rt = tplRt[t.id];
+    if (rt && rt.ref === t.craftData && rt.bytes) return rt.bytes;
+    try { return JSON.stringify(t.craftData).length; } catch (e) { return 0; }
+  }
+
+  /** saveTemplate's size step: too big for localStorage goes to IndexedDB instead of being refused. */
+  function tplAfterSave(t) {
+    if (!t || !t.craftData) { if (t && tplRt[t.id]) delete tplRt[t.id]; return; }
+    var text;
+    try { text = JSON.stringify(t.craftData); } catch (e) { return; }
+    if (text.length <= TEMPLATE_CRAFTDATA_MAX) { delete tplRt[t.id]; return; }
+    var B = blobStore();
+    if (!B || typeof B.putManyResult !== 'function') return;
+    var key = 't:' + t.id + ':craftData:' + uid();
+    var old = tplRt[t.id];
+    var rt = { state: 'ready', key: key, bytes: text.length, ref: t.craftData, pending: true, loading: null };
+    tplRt[t.id] = rt;
+    B.putManyResult([{ key: key, value: text }]).then(function (res) {
+      if (tplRt[t.id] !== rt) return;
+      if (res && res.ok) {
+        rt.pending = false;
+        save();
+        if (old && old.key && old.key !== key) setTimeout(function () { B['delete'](old.key); }, 2000);
+      } else {
+        rt.failed = (res && res.error) || 'UnknownError';
+        reportStorageError(rt.failed === 'QuotaExceededError' ? 'quota' : 'unknown', null, 'indexeddb');
+      }
+    });
+  }
+
+  function tplNeedsCustom() {
+    for (var id in tplRt) if (tplRt[id]) return true;
+    return false;
+  }
+
+  /** The templates array as it goes to localStorage: big craftData replaced by a pointer. */
+  function tplDiskList(list) {
+    return list.filter(function (t) {
+      var rt = tplRt[t.id];
+      return !(rt && rt.pending);   // not on disk until its data is (never half a template)
+    }).map(function (t) {
+      var rt = tplRt[t.id];
+      if (!rt || (rt.state === 'ready' && rt.ref !== t.craftData)) return t;
+      var o = withExtra(t, 'craftDataBlob', { key: rt.key, bytes: rt.bytes });
+      o.craftData = null;
+      return o;
+    });
+  }
+
+  function tplDelete(id) {
+    var rt = tplRt[id];
+    if (!rt) return;
+    delete tplRt[id];
+    var B = blobStore();
+    if (B) B.deletePrefix('t:' + id + ':');
+  }
+
+  function hydrateTemplates() {
+    return Promise.all(Object.keys(tplRt).map(whenTemplateReady));
+  }
+
+  /* ---- export that never leaves a chart behind -------------------------- */
+
+  function exportJSONComplete() {
+    if (typeof Promise !== 'function') return null;
+    return hydrateAll().then(function () { return exportJSON(); });
+  }
+
+  function exportProjectJSONComplete(id) {
+    if (typeof Promise !== 'function') return null;
+    return hydrateAll([id]).then(function () { return exportProjectJSON(id); });
+  }
+
+  /* ---- writeNow's success step ------------------------------------------ */
+
+  var wlWarnedFull = false;
+
+  function wlAfterGoodWrite(text, t0) {
+    wlLastGoodWriteAt = now();
+    wlPerf.lastWriteMs = Math.round((mono() - t0) * 100) / 100;
+    wlPerf.writes++;
+    wlPerf.bytes = text.length;
+    wlSyncBase();
+    try { snapAfterWrite(text); } catch (e) { /* a copy is a nicety, never a failure */ }
+  }
+
+  /** Before a heavy write: a "nearly full" warning while there is still room (once a session). */
+  function wlSpaceWarn(bytes) {
+    if (wlWarnedFull || typeof Promise !== 'function') return;
+    var go = function (est) {
+      if (!wlWarnedFull && nearlyFull(est, bytes)) {
+        wlWarnedFull = true;
+        emit(storageErrorSubs, { kind: 'nearlyFull', error: null, where: 'indexeddb', words: storageWords('nearlyFull', 'indexeddb'), warning: true });
+      }
+    };
+    if (now() - wlEstimate.at < 30000) go(wlEstimate);
+    else { var j = refreshEstimate(); if (j) j.then(go); }
+  }
+
+  /* ---- TEST ONLY: hold the heavy commit at a step (a crash there) ------- */
+
+  var wlHook = null;
+
+  function wlHookAt(step) {
+    if (!wlHook || wlHook.step !== step || typeof Promise !== 'function') return Promise.resolve();
+    var h = wlHook;
+    wlHook = null;
+    return new Promise(function (resolve) {
+      h.resume = resolve;
+      try { h.reached(); } catch (e) { /* the test's problem */ }
+    });
+  }
+
+  /** Resolves when the next heavy commit reaches `step`; it is held there until `.resume()`. */
+  function pauseHeavyAt(step) {
+    return new Promise(function (resolve) {
+      var h = { step: step, resume: null };
+      h.reached = function () { resolve(h); };
+      wlHook = h;
+    });
+  }
+
+  /* ---- perf ------------------------------------------------------------ */
+
+  function perf() {
+    var o = {};
+    for (var k in wlPerf) o[k] = wlPerf[k];
+    return o;
+  }
+
+  /* store-level flush on the way out (the shell has its own; both are cheap) */
+  try {
+    if (window.addEventListener) {
+      window.addEventListener('pagehide', function () {
+        try { if (state && (dirty || saveTimer)) flush(); } catch (e) { /* nothing more to do */ }
+        if (openMine) { openMine = null; writeOpen(); }
+      }, false);
+      window.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'hidden' || !state) return;
+        try { if (dirty || saveTimer) flush(); } catch (e) { /* nothing more to do */ }
+        if (now() - snapLastAt > 60000 && snapStore()) {
+          var txt = lsGet(KEY);
+          if (txt && hash32(txt) !== snapLastHash) { snapLastAt = now(); snapWrite(txt, 'hide'); }
+        }
+      }, false);
+    }
+  } catch (e) { /* no window events */ }
+
+  /* ------------------------------------------------------------------ *
    * Public API
    * ------------------------------------------------------------------ */
 
@@ -13105,7 +15782,73 @@
       strDiff: strDiff, strPatch: strPatch,
       encodeMarks: encodeMarks, decodeMarks: decodeMarks,
       serializeState: function () { return serializeState(); },
-      undoEntries: function () { return undoStack; }
+      undoEntries: function () { return undoStack; },
+      pauseAt: pauseHeavyAt   // wave L: hold the next commit at 'afterIdb' | 'afterReadback'
+    },
+
+    // wave L (data; docs/wave-l/api/data.md)
+    listSnapshots: listSnapshots,
+    takeSnapshot: takeSnapshot,
+    previewSnapshot: previewSnapshot,
+    restoreSnapshot: restoreSnapshot,
+    deleteSnapshot: deleteSnapshot,
+    backupFacts: backupFacts,
+    persistInfo: persistInfo,
+    askPersistIfSensible: askPersistIfSensible,
+    exportJSONComplete: exportJSONComplete,
+    exportProjectJSONComplete: exportProjectJSONComplete,
+    storageReport: storageReport,
+    freeSpace: freeSpace,
+    spaceCheck: spaceCheck,
+    storageWords: storageWords,
+    setConflictPolicy: setConflictPolicy,
+    conflictPolicy: function () { return conflictPolicy; },
+    onMerge: onMerge,
+    markOpen: markOpen,
+    openElsewhere: openElsewhere,
+    undoLabel: undoLabel,
+    lastUndone: lastUndone,
+    canRedo: canRedo,
+    redo: redo,
+    redoLabel: redoLabel,
+    journal: journal,
+    today: today,
+    createSample: createSample,
+    sampleFor: sampleFor,
+    isSample: isSample,
+    removeSample: removeSample,
+    removeSamples: removeSamples,
+    whenTemplateReady: whenTemplateReady,
+    templateState: templateState,
+    perf: perf,
+    // counter-ux asks (wave L)
+    targetInfo: targetInfo,
+    rowNotes: rowNotes,
+    addRowNote: addRowNote,
+    editRowNote: editRowNote,
+    removeRowNote: removeRowNote,
+    /** TEST ONLY: turn the per-row 3D model memo off / on (a full rebuild, for comparison). */
+    __diagram: {
+      memo: function (on) { expandMemoOn = !!on; expandMemos = Object.create(null); diagramCache = Object.create(null); return expandMemoOn; },
+      // how many rows of the last build of a part reused their expand answer
+      hits: function (partId) { var m = expandMemos[partId]; return m ? { hits: m.hits, rows: m.rows.length - 1, firstMiss: m.why || null, builds: m.builds, reset: m.reset || null } : null; }
+    },
+    /** TEST ONLY: the safety-copy index, freshly read. */
+    __snap: {
+      reload: function () { snapIndex = null; return snapLoadIndex(); },
+      lastAt: function () { return snapLastAt; },
+      resetClock: function () { snapLastAt = 0; snapLastHash = ''; },
+      refs: function () { return snapHeavyRefText; },
+      // a test key's copies only (never the app's own)
+      wipe: function () {
+        var B = blobStore();
+        if (!B || !snapNs()) return Promise.resolve(0);
+        snapIndex = [];
+        snapRefresh();
+        return (snapQueue || Promise.resolve()).then(function () {
+          return Promise.all([B.deletePrefix(snapPrefix()), B['delete'](snapIndexKey())]);
+        });
+      }
     },
 
     // misc
@@ -13127,6 +15870,9 @@
       preimportText = null;
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
       Object.keys(hv).forEach(function (id) { if (hv[id].commitTimer) clearTimeout(hv[id].commitTimer); });
+      wlHook = null;
+      heavyJobs.length = 0;   // a reload has no writes in flight (the old runtime's are orphaned)
+      expandMemos = Object.create(null);
       load();
       return KEY;
     }

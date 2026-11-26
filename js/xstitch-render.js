@@ -37,8 +37,28 @@
     restored: '',
     fallback: 'Showing a simple stitched view: this device has no 3D graphics.',
     unavailable: 'Showing a simple stitched view: 3D graphics are not available right now.',
-    lost: 'The stitched view stopped and had to be released.'
+    lost: 'The stitched view stopped and had to be released.',
+    /* wave L */
+    slow: 'The stitched view is slow on this device, so the simple view will be used from next time. Settings can change this back.',
+    chosen: 'Showing the simple stitched view (chosen for this device).'
   };
+
+  /* Wave L: the device's view preference ('auto' | 'simple' | 'stitched').
+     'simple' is set by benchmark({ remember: true }) or by the automatic
+     slow-frame check; Settings can set any of the three. Per device, in
+     localStorage; a blocked store just means 'auto'. */
+  var PREF_KEY = 'thready.xsRenderPref';
+  function getPreference() {
+    try { var v = global.localStorage && global.localStorage.getItem(PREF_KEY); return v === 'simple' || v === 'stitched' ? v : 'auto'; }
+    catch (e) { return 'auto'; }
+  }
+  function setPreference(v) {
+    v = v === 'simple' || v === 'stitched' ? v : 'auto';
+    try { if (global.localStorage) { if (v === 'auto') global.localStorage.removeItem(PREF_KEY); else global.localStorage.setItem(PREF_KEY, v); } }
+    catch (e) { /* storage blocked: the choice lasts this visit only */ }
+    return getPreference();
+  }
+  var SLOW_FRAME_MS = 50;      // a sustained frame time above this (under 20 frames a second) is "slow"
 
   /* ================================================================ utils */
 
@@ -1326,7 +1346,7 @@
       rafId: 0, lastT: 0,
       g2d: null, thumb: null, thumbImg: null, sprites: null, spriteSize: 0,
       stats: { frameMs: 0, cpuMs: 0, mountMs: 0, lastUpdateMs: 0, uploadMs: 0, frames: 0, textureBytes: 0 },
-      deltaAcc: 0, deltaN: 0, prevFrameT: 0
+      deltaAcc: 0, deltaN: 0, deltaMax: 0, prevFrameT: 0, slowWins: 0, dprCap: 2, autoSlow: o.autoSlow !== false, slowReported: false
     };
     var tl0 = now();
     st.theme = readTheme(st.themeOverride);
@@ -1335,11 +1355,11 @@
     var handle = null;
     var liveRec = { canvas: canvas, dead: false, offscreen: st.offscreen, release: releaseContext };
 
-    function report(status) {
+    function report(status, msgKey) {
       if (st.status === status) return;
       st.status = status;
       if (st.onStatus) {
-        try { st.onStatus({ webgl: !!st.gl, status: status, message: STATUS_MSG[status] || '' }); }
+        try { st.onStatus({ webgl: !!st.gl, status: status, message: STATUS_MSG[msgKey || status] || '', chosen: msgKey === 'chosen' }); }
         catch (e) { /* a host that throws must not stop the renderer */ }
       }
     }
@@ -2238,13 +2258,39 @@
       if (st.destroyed) return;
       var t = now();
       var dt = st.lastT ? Math.min((t - st.lastT) / 1000, 0.1) : 0;
-      if (st.lastT) { st.deltaAcc += t - st.lastT; st.deltaN++; if (st.deltaN >= 20) { st.stats.frameMs = st.deltaAcc / st.deltaN; st.deltaAcc = 0; st.deltaN = 0; } }
+      if (st.lastT) {
+        var dl = t - st.lastT;
+        st.deltaAcc += dl; st.deltaN++; if (dl > st.deltaMax) st.deltaMax = dl;
+        if (st.deltaN >= 20) {
+          st.stats.frameMs = st.deltaAcc / st.deltaN;
+          checkSlow(st.stats.frameMs, st.deltaMax);
+          st.deltaAcc = 0; st.deltaN = 0; st.deltaMax = 0;
+        }
+      }
       st.lastT = t;
       stepAnim(t, dt);
       var drew = renderNow(t);
       if (drew !== false && st.gl && !st.lost) report(st.status === 'lost' ? 'restored' : 'ok');
       if (needsFrame(t)) schedule();
       else st.lastT = 0;
+    }
+
+    /* Wave L: frames that stay slow (not one hiccup, not a hidden or
+       throttled tab) first drop the drawing resolution to 1x; if they stay
+       slow, the device is remembered for the simple view and the host is
+       told (status 'slow'). Never switches mid-stitch: the next open does. */
+    function checkSlow(ms, maxGap) {
+      if (!st.gl || st.lost || st.autoSlow === false || st.slowReported) return;
+      var hidden = global.document && global.document.visibilityState && global.document.visibilityState !== 'visible';
+      if (hidden || maxGap > 250) return;
+      if (ms <= SLOW_FRAME_MS) { st.slowWins = 0; return; }
+      st.slowWins = (st.slowWins || 0) + 1;
+      if (st.slowWins === 1 && (st.dprCap || 2) > 1) { st.dprCap = 1; resize(); return; }
+      if (st.slowWins >= 3) {
+        st.slowReported = true;
+        if (getPreference() === 'auto') setPreference('simple');
+        report('slow');
+      }
     }
 
     function schedule() {
@@ -2257,7 +2303,7 @@
     /* ---------------------------------------------------------- resize */
     function resize() {
       if (st.destroyed) return;
-      var dpr = Math.min(global.devicePixelRatio || 1, 2);
+      var dpr = Math.min(global.devicePixelRatio || 1, st.dprCap || 2);
       var w, h;
       if (st.fixedSize) { w = st.fixedSize.w; h = st.fixedSize.h; dpr = 1; }
       else {
@@ -2543,7 +2589,8 @@
 
     /* --------------------------------------------------------- start */
     var glOk = false;
-    if (!o.force2d) {
+    var chosenSimple = !o.force2d && !o.force3d && getPreference() === 'simple';
+    if (!o.force2d && !chosenSimple) {
       reap(null);
       glOk = initGL();
       if (glOk) { LIVE.push(liveRec); reap(liveRec); }
@@ -2561,7 +2608,7 @@
       getView: getView, snapshot: snapshot, benchmark: benchmark, getStats: getStats,
       setInteractive: setInteractive, renderNow: function () { renderNow(now(), true); },
       resize: resize, isLive: function () { return !!st.gl && !st.lost; }, destroy: destroy,
-      canvas: canvas,
+      canvas: canvas, _checkSlow: checkSlow,
       _state: st
     };
 
@@ -2572,7 +2619,7 @@
     if (o.model) setModel(o.model);
     st.stats.mountMs = now() - t0;
     if (!glOk) {
-      global.setTimeout(function () { if (!st.destroyed) report(o.force2d ? 'fallback' : 'fallback'); }, 0);
+      global.setTimeout(function () { if (!st.destroyed) report('fallback', chosenSimple ? 'chosen' : null); }, 0);
     }
     return handle;
   }
@@ -2679,6 +2726,138 @@
     });
   }
 
+  /* ============================================= wave L: warm-up, benchmark */
+
+  /** A synthetic chart for the benchmark: n × n, 12 colours, a third stitched, backstitch. */
+  function benchModel(n) {
+    n = clamp(n | 0, 20, 400);
+    var cells = new Int16Array(n * n), done = new Uint8Array(Math.ceil(n * n / 8)), seed = 11, i;
+    function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    for (i = 0; i < cells.length; i++) {
+      var x = i % n, y = (i / n) | 0;
+      cells[i] = rnd() < 0.12 ? -1 : ((x >> 3) + (y >> 3) * 3 + (rnd() < 0.1 ? 5 : 0)) % 12;
+      if (cells[i] >= 0 && y < n / 3) done[i >> 3] |= 1 << (i & 7);
+    }
+    var palette = [];
+    for (i = 0; i < 12; i++) {
+      var h = (i * 47) % 360, c = 'hsl(' + h + ',60%,50%)';
+      var rgb = [Math.round(128 + 100 * Math.cos(h * Math.PI / 180)), Math.round(128 + 100 * Math.cos((h - 120) * Math.PI / 180)), Math.round(128 + 100 * Math.cos((h + 120) * Math.PI / 180))];
+      palette.push({ hex: rgb.map(function (v) { var s = clamp(v, 0, 255).toString(16); return s.length < 2 ? '0' + s : s; }).join(''), symbol: String.fromCharCode(65 + i), strands: 2, kind: 'cross', brand: 'DMC', code: String(100 + i), name: c });
+    }
+    palette.push({ hex: '222222', kind: 'back', strands: 1, bsStrands: 1, brand: 'DMC', code: '310' });
+    var back = [];
+    for (i = 0; i < n - 1; i += 2) back.push({ x1: i, y1: n / 2, x2: i + 1, y2: n / 2 + 1, i: 12 });
+    return { w: n, h: n, cells: cells, done: done, palette: palette, back: back, knots: [], part: [], fabric: { color: 'White', count: 14, kind: 'aida' } };
+  }
+
+  /**
+   * XSRender.warmUp() -> Promise<{ ms, parallel, webgl }>
+   * Compiles the stitched view's shaders once in a throwaway 1 × 1 context,
+   * at idle, so the first real open does not pay the ~1–2 s first compile
+   * (the GPU process keeps compiled programs). With
+   * KHR_parallel_shader_compile the driver compiles off the main thread and
+   * this only polls; without it, the compile runs inside an idle callback.
+   * Safe to call more than once (later calls resolve at once).
+   */
+  var warmed = null;
+  function warmUp(opt) {
+    if (warmed) return warmed;
+    opt = opt || {};
+    warmed = new Promise(function (resolve) {
+      var idle = global.requestIdleCallback || function (f) { return global.setTimeout(function () { f({ timeRemaining: function () { return 10; } }); }, opt.delayMs == null ? 200 : opt.delayMs); };
+      idle(function () {
+        var t0 = now(), c, gl = null;
+        try { c = global.document.createElement('canvas'); c.width = 1; c.height = 1; gl = createGL(c, false); } catch (e) { gl = null; }
+        if (!gl) { resolve({ ms: 0, parallel: false, webgl: false }); return; }
+        var par = null;
+        try { par = gl.getExtension('KHR_parallel_shader_compile'); } catch (e1) { par = null; }
+        var progs = [programStart(gl, VERT_QUAD, FRAG_MAIN, ['aPos'], MAIN_UNIFORMS),
+          programStart(gl, VERT_QUAD, FRAG_LOD, ['aPos'], LOD_UNIFORMS),
+          programStart(gl, VERT_OVER, FRAG_OVER, ['aSeg', 'aCorner', 'aInfo'], OVER_UNIFORMS)];
+        var tries = 0;
+        (function poll() {
+          var ready = !par || progs.every(function (p) { return programReady(gl, p, par); });
+          if (!ready && tries++ < 300) { global.setTimeout(poll, 50); return; }
+          try { progs.forEach(function (p) { gl.getProgramParameter(p.p, gl.LINK_STATUS); gl.deleteProgram(p.p); gl.deleteShader(p.vs); gl.deleteShader(p.fs); }); } catch (e2) { /* ignore */ }
+          try { var lx = gl.getExtension('WEBGL_lose_context'); if (lx) lx.loseContext(); } catch (e3) { /* ignore */ }
+          resolve({ ms: Math.round(now() - t0), parallel: !!par, webgl: true });
+        })();
+      });
+    });
+    return warmed;
+  }
+
+  var BENCH_WORDS = {
+    smooth: { title: 'Smooth', text: 'The stitched view runs smoothly on this device.' },
+    ok: { title: 'OK', text: 'The stitched view works here; moving around a big chart may stutter a little.' },
+    simple: { title: 'Use the simple view', text: 'This device draws the stitched view slowly, so the simple view is the better choice here.' },
+    none: { title: 'Use the simple view', text: 'This device has no 3D graphics, so the simple view is used.' }
+  };
+
+  /**
+   * XSRender.benchmark({ size: 160, frames: 40, remember: false }) -> Promise<Result>
+   * A test a non-developer can run from Settings and read: it opens the
+   * stitched view off-screen on a synthetic size × size chart at phone size
+   * (360 × 640), times the first open (shader compile), 40 frames while
+   * panning (GPU included), and 200 taps.
+   * Result = { verdict: 'smooth'|'ok'|'simple', title, text, detail, frameMs,
+   *   p95, firstOpenMs, tapMs, webgl, remembered }
+   * smooth: p95 ≤ 20 ms a frame; ok: ≤ 45 ms; else simple. remember: true
+   * stores 'simple' (or clears it) as this device's preference.
+   */
+  function deviceBenchmark(opt) {
+    opt = opt || {};
+    return new Promise(function (resolve) {
+      var doc = global.document;
+      function done(r) {
+        r.title = BENCH_WORDS[r.webgl ? r.verdict : 'none'].title;
+        r.text = BENCH_WORDS[r.webgl ? r.verdict : 'none'].text;
+        r.remembered = false;
+        if (opt.remember) { setPreference(r.verdict === 'simple' ? 'simple' : 'auto'); r.remembered = true; }
+        resolve(r);
+      }
+      if (!doc || !doc.body) { done({ verdict: 'simple', webgl: false, detail: '', frameMs: 0, p95: 0, firstOpenMs: 0, tapMs: 0 }); return; }
+      var canvas = doc.createElement('canvas');
+      canvas.setAttribute('aria-hidden', 'true');
+      canvas.setAttribute('data-xsrender-benchmark', '1');
+      canvas.style.cssText = 'position:fixed;left:-10000px;top:0;width:360px;height:640px;pointer-events:none;opacity:0';
+      doc.body.appendChild(canvas);
+      var size = clamp(num(opt.size, 160) | 0, 20, 400);
+      var t0 = now(), h = null;
+      try { h = mount(canvas, { size: { w: 360, h: 640 }, force3d: true, autoSlow: false, symbols: true, model: benchModel(size) }); }
+      catch (e) { h = null; }
+      if (!h || !h.webgl) {
+        try { if (h) h.destroy({ release: true }); } catch (e1) { /* ignore */ }
+        canvas.parentNode && canvas.parentNode.removeChild(canvas);
+        done({ verdict: 'simple', webgl: false, detail: 'No 3D graphics on this device.', frameMs: 0, p95: 0, firstOpenMs: 0, tapMs: 0 });
+        return;
+      }
+      global.setTimeout(function () {
+        var r = null, tapMs = 0;
+        try {
+          h.renderNow();                              // waits for the compile: the first open
+          var firstOpenMs = now() - t0;
+          h.setView({ mode: 'free', cx: size / 2, cy: size / 2, scale: 6 });
+          r = h.benchmark({ frames: clamp(num(opt.frames, 40) | 0, 5, 400) });
+          var n = size * size, ta = now(), taps = 200;
+          for (var k = 0; k < taps; k++) h.setDone((k * 7919) % n, k % 2 === 0);
+          h.renderNow();
+          tapMs = (now() - ta) / taps;
+          r.firstOpenMs = firstOpenMs;
+        } catch (e2) { r = null; }
+        try { h.destroy({ release: true }); } catch (e3) { /* ignore */ }
+        canvas.parentNode && canvas.parentNode.removeChild(canvas);
+        if (!r) { done({ verdict: 'simple', webgl: false, detail: 'The stitched view could not start.', frameMs: 0, p95: 0, firstOpenMs: 0, tapMs: 0 }); return; }
+        var p95 = r.p95, verdict = p95 <= 20 ? 'smooth' : p95 <= 45 ? 'ok' : 'simple';
+        done({ verdict: verdict, webgl: true, frameMs: Math.round(r.msPerFrame * 10) / 10, p95: Math.round(p95 * 10) / 10,
+          firstOpenMs: Math.round(r.firstOpenMs), tapMs: Math.round(tapMs * 100) / 100,
+          detail: '≈ ' + Math.round(r.msPerFrame) + ' ms a frame (slowest ' + Math.round(p95) + ' ms) · first open ≈ ' +
+            (r.firstOpenMs >= 1000 ? (Math.round(r.firstOpenMs / 100) / 10) + ' s' : Math.round(r.firstOpenMs) + ' ms') +
+            ' · a tap ≈ ' + (tapMs < 1 ? 'under 1 ms' : Math.round(tapMs) + ' ms') });
+      }, 0);
+    });
+  }
+
   /* ============================================================ exports */
 
   global.XSRender = {
@@ -2719,6 +2898,15 @@
     hoopFor: hoopFor,
     canRecordVideo: canRecordVideo,
     parseColor: parseColor,
-    liveContexts: function () { return LIVE.length; }
+    liveContexts: function () { return LIVE.length; },
+    /* wave L */
+    WAVE_L: 1,
+    warmUp: warmUp,
+    benchmark: deviceBenchmark,
+    preference: getPreference,
+    setPreference: setPreference,
+    STATUS_MSG: STATUS_MSG,
+    SLOW_FRAME_MS: SLOW_FRAME_MS,
+    _benchModel: benchModel
   };
 })(typeof window !== 'undefined' ? window : this);

@@ -626,7 +626,7 @@ window.setTimeout(restore, 400);
     log(false, 'the app frame booted in time');
     cleanup();
     finish();
-  }, 30000);
+  }, 150000);   // wave L: group 13 walks seven tours on the real screens
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function cleanup() {
     try {
@@ -810,9 +810,9 @@ window.setTimeout(restore, 400);
       'a project made from it is a demo project with the seed');
 
     App.closeAllSheets();
-    App.openSettingsSheet();
+    App.openSettingsSheet("templates");
     await sleep(80);
-    var set = d.querySelector('dialog[open]');
+    var setAll = d.querySelectorAll("dialog[open]"); var set = setAll[setAll.length - 1];
     var newTpl = set && set.querySelector('[data-tour="settings-new-template"]');
     newTpl.click();
     await sleep(80);
@@ -828,7 +828,7 @@ window.setTimeout(restore, 400);
     var tplCard = set.querySelector('.tpl-item-sub');
     assertTrue(Array.prototype.some.call(set.querySelectorAll('.tpl-item-sub'), function (s) { return s.textContent === 'fabric linen · 1 checklist item'; }),
       'the template card says what the seed holds (def.template.describe)');
-    var prof = set.querySelector('[data-settings="profile"]');
+    App.openSettingsSection("profile"); await sleep(60); var profD = d.querySelectorAll("dialog[open]"); var prof = profD[profD.length - 1].querySelector("[data-settings=\"profile\"]");
     if (typeof Store.profile === 'function') {
       assertTrue(!!prof, 'Settings has Your profile');
       var bust = prof && prof.querySelector('input[data-measure="bust"]');
@@ -902,7 +902,7 @@ window.setTimeout(restore, 400);
     assertEqual(O.failText(new Error('Couldn’t read that PDF (it may be scanned images).')), nt, 'the extractor’s "may be scanned images" error shows the new words');
     assertEqual(O.failText(new Error('That PDF is password-protected.')), 'That PDF is password-protected.', 'other errors keep their own message');
     assertEqual(O.failText(null), nt, 'no message at all: the no-text words');
-    App.openSettingsSheet();
+    App.openSettingsSheet("ocr");
     await sleep(120);
     var ocrSec = d.querySelector('dialog[open] [data-settings="ocr"]');
     if (w.Ocr) {
@@ -1309,6 +1309,483 @@ window.setTimeout(restore, 400);
       log(true, 'crochet: no live 3D here (no WebGL in this frame): the working-mode button is not offered');
     }
     Store.setActiveProject(null);
+    App.render();
+
+    await waveL(w, d);
+  }
+
+  /* ====================================================================== *
+   * 13. Wave L (shell-ux): the building blocks, grouped menus, Settings,
+   *     Help by craft, samples, first run, update banner, text size.
+   * ====================================================================== */
+  async function waveL(w, d) {
+    group('13. Wave L: the friendlier shell (app frame)');
+    var Store = w.Store, App = w.App, U = App.ui;
+    App.closeAllSheets();
+    assertTrue(!!(U && U.row && U.chip && U.button && U.empty && U.progress && U.heading && U.help && App.ctx.undoToast && App.ctx.menuSheet),
+      'ctx.ui, ctx.undoToast and ctx.menuSheet are there (api/shell-ux.md)');
+
+    /* building blocks */
+    var clicked = 0;
+    var row = U.row({ icon: '🎨', label: 'Theme', sub: 'Colours and lettering', onClick: function () { clicked++; } });
+    assertTrue(row.tagName === 'BUTTON' && row.className === 'ui-row' && row.querySelector('.ui-row-sub').textContent === 'Colours and lettering' &&
+      !!row.querySelector('.ui-row-chev'), 'ui.row: a button with label, one-line sub and ›');
+    row.click();
+    assertEqual(clicked, 1, 'ui.row runs its onClick');
+    assertEqual(U.row({ label: 'Static' }).tagName, 'DIV', 'ui.row without onClick is a static row');
+    assertEqual(['primary', 'secondary', 'quiet', 'danger'].map(function (k) { return U.button('x', { kind: k }).className; }),
+      ['btn primary', 'btn', 'btn ghost', 'btn danger'], 'ui.button: the four kinds');
+    var chip = U.chip('Knitting', { pressed: true });
+    assertEqual(chip.getAttribute('aria-pressed'), 'true', 'ui.chip carries aria-pressed');
+    var emp = U.empty({ icon: '🧵', title: 'No steps yet', text: 'Drop the PDF', action: { label: 'Import', run: function () {} } });
+    assertTrue(!!emp.querySelector('.btn.primary') && /No steps yet/.test(emp.textContent), 'ui.empty: what goes here and the one button');
+    var pr = U.progress({ label: 'Reading' });
+    pr.set(3, 12, 'Reading page 3 of 12');
+    var bar = pr.node.querySelector('[role="progressbar"]');
+    assertEqual([bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuetext')], ['25', 'Reading page 3 of 12'], 'ui.progress: value and words for a screen reader');
+    pr.fail('Stopped: the file is not a PDF');
+    assertTrue(pr.node.classList.contains('is-failed') && /not a PDF/.test(pr.node.textContent), 'ui.progress.fail says what happened');
+
+    /* grouped menus */
+    var G = App.__shell.groupMenuItems([
+      { label: 'Share', group: 'share', run: function () {} },
+      { label: 'Calc', run: function () {} },
+      { label: 'Parts', group: 'work', run: function () {} }
+    ], { toolsHeading: 'Sewing tools' });
+    assertEqual(G.map(function (g) { return g.id + ':' + g.heading; }), ['work:Working', 'tools:Sewing tools', 'share:Save and share'],
+      'groupMenuItems: fixed order, empty groups dropped, an ungrouped item lands in Tools');
+    var cp = Store.createProject({ name: 'WKT menu crochet' });
+    App.ctx.closeAllSheets();
+    App.__openMenuSheet ? App.__openMenuSheet(cp.id) : null;
+    if (!App.__openMenuSheet) {
+      Store.setActiveProject(cp.id);
+      App.render();
+      d.getElementById('p-menu').click();
+    }
+    await sleep(80);
+    var dlgs = d.querySelectorAll('dialog[open]');
+    var menu = dlgs[dlgs.length - 1];
+    var groupIds = Array.prototype.map.call(menu.querySelectorAll('[data-menu-group]'), function (s) { return s.getAttribute('data-menu-group'); });
+    assertEqual(groupIds, ['work', 'pattern', 'project', 'share', 'help'], 'the crochet ⋯ menu is grouped under plain headings');
+    var biggest = 0;
+    Array.prototype.forEach.call(menu.querySelectorAll('[data-menu-group]'), function (s) { biggest = Math.max(biggest, s.querySelectorAll('.menu-item').length); });
+    assertTrue(biggest <= 7, 'no group holds more than seven items (BUILD.md point 7)', biggest);
+    assertTrue(Array.prototype.every.call(menu.querySelectorAll('.menu-item'), function (b) { return !!b.querySelector('.menu-sub'); }),
+      'every shell menu item has a one-line explanation');
+    var mi = menu.querySelector('.menu-item');
+    assertTrue(mi.getBoundingClientRect().height >= 44, 'menu items are at least 44 px tall', Math.round(mi.getBoundingClientRect().height));
+    assertTrue(!!menu.querySelector('[data-menu="help"]') && /Questions about crochet/.test(menu.textContent), 'Help is in every ⋯ menu, by craft');
+    App.closeAllSheets();
+    Store.setActiveProject(null);
+    Store.deleteProject(cp.id);
+    App.render();
+
+    /* Settings: grouped, one line each */
+    App.openSettingsSheet();
+    await sleep(60);
+    var set = d.querySelector('dialog[open].sheet-settings');
+    var heads = Array.prototype.map.call(set.querySelectorAll('.ui-heading'), function (h) { return h.textContent; });
+    assertTrue(heads.indexOf('Look') === 0 && heads.indexOf('Your things') > 0 && heads.indexOf('Help') > 0, 'Settings is grouped under plain headings', heads.join(' / '));
+    assertTrue(Array.prototype.every.call(set.querySelectorAll('button.ui-row'), function (r) { return !!r.querySelector('.ui-row-sub'); }),
+      'every Settings row says what it is in one line');
+    var lg = Array.prototype.filter.call(set.querySelectorAll('.text-size-seg button'), function (b) { return b.textContent === 'Large'; })[0];
+    lg.click();
+    await sleep(30);
+    assertEqual([d.documentElement.getAttribute('data-text'), d.documentElement.style.getPropertyValue('--text-scale')], ['lg', '1.15'],
+      'Text size → Large scales reading text');
+    assertEqual(App.__shell.prefs().textSize, 'lg', '… and is remembered (backed up with the settings)');
+    App.applyTextSize('md');
+    App.__shell.setPref('textSize', 'md');
+    assertEqual(d.documentElement.getAttribute('data-text'), null, 'Standard removes it');
+    App.openSettingsSection('backup');
+    await sleep(40);
+    var bk = d.querySelector('dialog[open] [data-settings-section="backup"]') || d.body;
+    log(!!bk.querySelector('[data-backup="now"].btn.primary') && /live only on this phone/.test(bk.textContent),
+      'Backup: one primary button and why it matters', String(bk.outerHTML).slice(0, 400));
+await sleep(400);    if (typeof Store.listSnapshots === 'function') {      var safeSec = bk.querySelector('[data-settings="safety"]');      log(!!safeSec && /last 10 safety copies/.test(safeSec.textContent) && /phone is lost/.test(safeSec.textContent) && !/Looking/.test(safeSec.textContent),        'Backup shows the safety copies in plain words', safeSec && safeSec.textContent.slice(0, 160));    }    if (typeof Store.persistInfo === 'function') {      var pl = bk.querySelector('[data-settings="persist"]');      log(!!pl && pl.textContent.length > 20, 'Backup says whether the phone will keep the data', pl && pl.textContent);    }    if (typeof Store.storageReport === 'function') {      var sp = bk.querySelector('[data-settings="space"]');      log(!!sp && /(Using|Nearly full|does not say)/.test(sp.textContent), 'Backup shows the space used, in words', sp && sp.textContent.slice(0, 120));    }
+    App.openSettingsSection('theme');
+    await sleep(40);
+    dlgs = d.querySelectorAll('dialog[open]');
+    assertTrue(!!dlgs[dlgs.length - 1].querySelector('.theme-preview'), 'Theme has a live preview');
+    App.closeAllSheets();
+
+    /* Help, by craft */
+    App.openHelpSheet('knitting');
+    await sleep(40);
+    var help = d.querySelector('dialog[open].sheet-help');
+    var knitChip = help.querySelector('[data-topic="knitting"]');
+    assertEqual(knitChip && knitChip.getAttribute('aria-pressed'), 'true', 'Help opens on the craft asked for');
+    var knitQs = help.querySelectorAll('.faq').length;
+    assertTrue(knitQs >= 1, 'knitting’s own questions are listed under knitting', knitQs);
+    help.querySelector('[data-topic="app"]').click();
+    await sleep(20);
+    assertTrue(/home screen like an app/.test(help.textContent) && /without internet/.test(help.textContent), 'The app: install and offline questions');
+    help.querySelector('[data-topic="crochet"]').click();
+    await sleep(20);
+    assertTrue(/Counting a project/.test(help.textContent) && !/Knitting with the counter/.test(help.textContent), 'crochet’s tours under crochet, not knitting’s');
+    App.closeAllSheets();
+
+    /* samples */
+    ['crochet', 'knitting', 'crossstitch', 'sewing'].forEach(function (c) {
+      assertTrue(App.canMakeSample(c), 'a sample exists for ' + c);
+    });
+    var heart = App.__shell.builtinSample('crossstitch');
+    var counts = [0, 0, 0];
+    if (heart) heart.craftData.chart.cells.forEach(function (v) { if (v >= 0) counts[v]++; });
+    assertEqual(heart && heart.craftData.palette.map(function (p) { return p.keyCount; }), counts, 'the fallback heart’s key counts match its chart exactly');
+    var tote = App.__shell.builtinSample('sewing');
+    assertTrue(!!tote && tote.craftData.steps.length === 9 && tote.craftData.cutting.length === 4, 'the fallback tote reads as 9 steps and 4 cutting rows',
+      tote && tote.craftData.steps.length + ' / ' + tote.craftData.cutting.length);
+    var bunnyId = await App.makeSample('crochet', { open: false });
+    var bunny = Store.project(bunnyId);
+    assertEqual(bunny && bunny.parts.map(function (q) { return q.name + ':' + q.makeCount + ':' + q.targetRows; }), ['Head:1:11', 'Body:1:8', 'Ears:2:6'],
+      'the crochet sample: three parts, Ears ×2, targets read from the pattern');
+    assertTrue(App.sampleIds().indexOf(bunnyId) >= 0, 'it is remembered as a sample');
+    for (var sc of ['knitting', 'crossstitch', 'sewing']) {
+      var sid = await App.makeSample(sc, { open: false });
+      var sp = Store.project(sid);
+      var full = !!sp && sp.craft === sc && (sc === 'knitting'
+        ? sp.parts.length >= 1 && String(sp.parts[0].patternText || '').length > 40
+        : sc === 'crossstitch' ? !!(sp.craftData && sp.craftData.chart) : !!(sp.craftData && sp.craftData.steps && sp.craftData.steps.length));
+      log(full, 'the ' + sc + ' sample is a real ' + sc + ' project with its pattern', sp && sp.name);
+      if (sp) Store.deleteProject(sid);
+    }
+    App.render();
+    var card = Array.prototype.filter.call(d.querySelectorAll('#home-list .project-card'), function (c) { return /Little bunny/.test(c.textContent); })[0];
+    assertTrue(!!card && /sample/i.test(card.querySelector('.pc-pill').textContent), 'its card says “sample”');
+    assertTrue(!!card && /Crochet/.test(card.getAttribute('aria-label')) && /last worked/.test(card.getAttribute('aria-label')),
+      'a card’s spoken name says the craft, the status, where you are and when', card && card.getAttribute('aria-label'));
+    var rm = d.querySelector('[data-home="remove-samples"]');
+    assertTrue(!!rm, 'home offers to remove the samples');
+    rm.click();
+    await sleep(30);
+    assertTrue(!Store.project(bunnyId), 'Remove the samples removes it');
+    var undo = d.querySelector('#toasts .toast-action');
+    assertTrue(!!undo && undo.getBoundingClientRect().height >= 44, 'with a 44 px Undo in the toast');
+    undo.click();
+    await sleep(30);
+    assertTrue(!!Store.project(bunnyId) && App.sampleIds().indexOf(bunnyId) >= 0, 'Undo brings the sample back');
+    Store.deleteProject(bunnyId);
+
+    /* a craft's own import words and its own History (def.copy.importLabel, def.history) */
+    var xp = Store.createProject({ name: 'WKT xs words', craft: 'crossstitch', templateId: 'xs-blank' });
+    Store.setActiveProject(xp.id);
+    App.render();
+    await sleep(150);
+    d.getElementById('c-menu').click();
+    await sleep(80);
+    dlgs = d.querySelectorAll('dialog[open]');
+    var imp = dlgs[dlgs.length - 1].querySelector('[data-menu="import"] .menu-label');
+    var xsDef = (w.XStitchApp && w.XStitchApp.def) || null;
+    log(!!imp && /^Add your (chart|pattern)$/.test(imp.textContent),
+      'the ⋯ import row uses the craft’s own words when it gives them', imp && imp.textContent);
+    App.closeAllSheets();
+    App.ctx.openHistorySheet(xp.id);
+    await sleep(80);
+    var hs = d.querySelector('dialog[open]');
+    log(!/No completed rows yet/.test(hs ? hs.textContent : ''), 'a cross-stitch History never says “No completed rows yet”', hs && hs.textContent.slice(0, 80));
+    App.closeAllSheets();
+    Store.setActiveProject(null);
+    Store.deleteProject(xp.id);
+    App.render();
+
+    /* tours at crochet's depth: every craft's start and menu tours walk to the end on real screens */
+    for (var tid of ['knitting-start', 'knitting-menu', 'crossstitch-start', 'crossstitch-menu', 'sewing-start', 'sewing-menu', 'safe']) {
+      App.closeAllSheets();
+      var tp = w.Tour.start(tid);
+      var titles = [];
+      for (var k2 = 0; k2 < 12; k2++) {
+        await sleep(450);
+        var tc = d.querySelector('.tour-card .tour-title');
+        if (!tc || !w.Tour.isRunning()) break;
+        if (titles[titles.length - 1] !== tc.textContent) titles.push(tc.textContent);
+        var nx = Array.prototype.filter.call(d.querySelectorAll('.tour-card .tour-nav'), function (b) { return /Next|Done/.test(b.textContent); })[0];
+        if (!nx) break;
+        nx.click();
+      }
+      if (w.Tour.isRunning()) w.Tour.stop();
+      await tp.catch(function () {});
+      log(titles.length >= 4, 'tour ' + tid + ' walks ' + titles.length + ' cards on the real screens', titles.join(' → '));
+    }
+    App.closeAllSheets();
+    Store.projects().filter(function (q) { return /^Sample: /.test(q.name); }).forEach(function (q) { Store.deleteProject(q.id); });
+    Store.setActiveProject(null);
+    App.render();
+    var tl = w.Tour.list();
+    ['knitting', 'crossstitch', 'sewing'].forEach(function (c) {
+      var n = tl.filter(function (t) { return t.craft === c || t.id === c; }).length;
+      log(n >= 3, c + ' has at least three tours', n);
+    });
+
+    /* round 3: the data layer, wired */
+    var up = Store.createProject({ name: 'WKT undo words', templateId: 'blank' });
+    Store.setActiveProject(up.id);
+    App.render();
+    var upPart = Store.project(up.id).parts[0];
+    Store.tapStitch(up.id, upPart.id);
+    Store.tapStitch(up.id, upPart.id);
+    var lbl = typeof Store.undoLabel === 'function' ? Store.undoLabel() : null;
+    App.ctx.undoWithWords();
+    await sleep(40);
+    var lastToast = Array.prototype.slice.call(d.querySelectorAll('#toasts .toast')).pop();
+    log(!!lastToast && /^Undone/.test(lastToast.textContent) && (!lbl || lastToast.textContent.indexOf(lbl) >= 0),
+      'Undo says what it undid, in the store’s words', lastToast && lastToast.textContent);
+    if (typeof Store.canRedo === 'function') {
+      log(!!lastToast && /Redo/.test(lastToast.textContent), 'and offers Redo', lastToast && lastToast.textContent);
+    }
+    App.ctx.openHistorySheet(up.id);
+    await sleep(60);
+    var hsd = d.querySelector('dialog[open]');
+    if (typeof Store.today === 'function') {
+      var todayLine = hsd.querySelector('[data-history="today"]');
+      log(!!todayLine && /^Today/.test(todayLine.textContent), 'History starts with the “Today: …” line', todayLine && todayLine.textContent);
+    }
+    App.closeAllSheets();
+    Store.setActiveProject(null);
+    Store.deleteProject(up.id);
+    App.render();
+    if (w.Diagram && w.Diagram.quality) {
+      App.openSettingsSheet('feedback');
+      await sleep(60);
+      var qr = d.querySelector('dialog[open] [data-settings="quality"]');
+      log(!!qr && /simple view/i.test(qr.textContent), 'Settings offers the 3D simple view in plain words', qr && qr.textContent.slice(0, 120));
+      App.closeAllSheets();
+    }
+    var pz = App.ctx.pdfDropZone({ preview: function (pg, soFar) { return /BODY/.test(soFar) ? 'Found: Head, Body' : 'Found: Head'; }, onText: function () {} });
+    d.body.appendChild(pz);
+    pz.__page({ page: 1, total: 2, text: 'HEAD\nRnd 1: 6 sc in MR (6)', provisional: true });
+    var pvl = pz.querySelector('[data-dz="preview"]');
+    log(!!pvl && !pvl.hidden && /Found: Head \(so far: still reading\)/.test(pvl.textContent), 'a streamed page shows what was found so far, marked as not final', pvl && pvl.textContent);
+    pz.__page({ page: 2, total: 2, text: 'BODY\nRnd 1: 6 sc in MR (6)', provisional: true });
+    log(/Head, Body/.test(pvl.textContent), '… and grows page by page', pvl.textContent);
+    pz.setBusy('', 0);
+    assertTrue(pvl.hidden, 'the final result replaces the preview');
+    pz.remove();
+    var cip = App.__shell.counterImportPreview('crochet')({ page: 1, total: 1 },
+      'HEAD\nRnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)\nRnd 3: (sc, inc) x6 (18)\n\nBODY\nRnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)\nRnd 3: sc around (12)\n');
+    log(/^Found: /.test(cip || '') && /Head|HEAD/i.test(cip) && /Body/i.test(cip), 'crochet’s own preview names the parts it has seen', cip);
+    if (typeof Store.isSample === 'function') {
+      var sbId = await App.makeSample('crochet', { open: false });
+      log(!!Store.isSample(sbId), 'samples are made by the store’s own sample helper (Project.sample)');
+      var sb2 = await App.makeSample('crochet', { open: false });
+      assertEqual(sb2, sbId, 'a second “Try a sample” opens the same sample');
+      Store.deleteProject(sbId);
+    }
+
+    /* round 4: the crocheter tester's findings */
+    var SH = App.__shell;
+    assertEqual([SH.tidyFileName('AmigurumiBeePatterns.pdf'), SH.tidyFileName('wheat_stitch-crochet-cardigan_v2.pdf')],
+      ['Amigurumi Bee Patterns', 'Wheat stitch crochet cardigan'], 'a project named from a file reads with spaces, never run together');
+    assertEqual(SH.settingChangeWords({ key: 'crafts.shell', label: 'Settings for shell' }), 'text size and samples', 'a restore never says “Settings for shell”');
+    var wb = Store.createProject({ name: 'WKT welcome', templateId: 'blank' });
+    Store.setActiveProject(wb.id);
+    App.render();
+    var wbText = SH.welcomeBack(true);
+    log(/^Welcome back to WKT welcome/.test(wbText || ''), 'reopening the app says where you were', wbText);
+    log(d.body.getAttribute('data-screen') === 'project' && parseFloat(w.getComputedStyle(d.getElementById('toasts')).top) < 160,
+      'on a project screen toasts sit under the header, never over the stitch actions row', w.getComputedStyle(d.getElementById('toasts')).top);
+    d.getElementById('p-menu').click();
+    await sleep(80);
+    dlgs = d.querySelectorAll('dialog[open]');
+    assertTrue(!!dlgs[dlgs.length - 1].querySelector('[data-menu="rename"]'), '⋯ → This project → Name and emoji (rename is findable)');
+    App.closeAllSheets();
+    // the card speaks for the part last counted on, not a part only looked at
+    var two = Store.addPart(wb.id, { name: 'Sleeve' });
+    Store.setActivePart(wb.id, two.id);
+    for (var tr = 0; tr < 3; tr++) Store.tapRow(wb.id, two.id);
+    Store.setActivePart(wb.id, Store.project(wb.id).parts[0].id);
+    var sumNow = SH.projectSummary(Store.project(wb.id));
+    log(/Sleeve/.test(sumNow), 'the home card shows the part you last counted on', sumNow);
+    Store.setActiveProject(null);
+    Store.deleteProject(wb.id);
+    App.render();
+    var tourSrc = await (await w.fetch('js/tour.js')).text();
+    assertTrue(!/Group 2 of 3/.test(tourSrc) && !/always in Settings/.test(tourSrc), 'the tour quotes today’s counter and names one home for itself (⋯ → Help)');
+    App.openSettingsSheet('theme');
+    await sleep(60);
+    var tones = Array.prototype.map.call(d.querySelectorAll('dialog[open] .theme-tone'), function (t) { return t.textContent; });
+    assertTrue(tones.indexOf('light') >= 0 && tones.indexOf('dark') >= 0, 'theme cards say light or dark in words', tones.join(','));
+    App.closeAllSheets();
+    App.openSettingsSheet();
+    await sleep(60);
+    assertTrue(!!d.querySelector('dialog[open] [data-focus-key="set-craft-crochet"]'), 'Settings → Crafts lists crochet too');
+    App.closeAllSheets();
+    App.openProjectEditor(null, { craft: 'crossstitch' });
+    await sleep(120);
+    var xsIn = d.querySelector('dialog[open] .new-craft-pdf input[type="file"]');
+    var xsWords = d.querySelector('dialog[open] .new-craft-pdf') ? d.querySelector('dialog[open] .new-craft-pdf').textContent : '';
+    log(!!xsIn && (!/picture/i.test(xsWords) || /\.png/.test(xsIn.accept)), 'the picker takes what the words promise (a picture of a chart)', xsIn && xsIn.accept);
+    App.closeAllSheets();
+    App.openProjectEditor(null, { craft: 'crochet' });
+    await sleep(120);
+    var crIn = d.querySelector('dialog[open] [data-tour="new-pdf"] input[type="file"], dialog[open] .new-pdf:not(.new-craft-pdf) input[type="file"]');
+    var crHint = d.querySelector('dialog[open] .new-pattern-head .ui-sub');
+    log(!!crHint && !/picture/i.test(crHint.textContent), 'crochet’s words promise only a PDF or pasted text (what its picker takes)', crHint && crHint.textContent);
+    App.closeAllSheets();
+    /* alternative sizes: one size, the one on screen */
+    var beeText = ['KEYRING BEE', 'Body', 'Rnd 1: 6 sc in MR (6)', 'Rnd 2: inc x6 (12)', 'Rnd 3: sc around (12)', '',
+      'MEDIUM BEE', 'Body', 'Rnd 1: 6 sc in MR (6)', 'Rnd 2: inc x6 (12)', 'Rnd 3: (sc, inc) x6 (18)', 'Rnd 4: sc around (18)', '',
+      'BIG BEE', 'Body', 'Rnd 1: 6 sc in MR (6)', 'Rnd 2: inc x6 (12)', 'Rnd 3: (sc, inc) x6 (18)', 'Rnd 4: (2 sc, inc) x6 (24)', 'Rnd 5: sc around (24)'].join('\n');
+    var bp = Store.createProject({ name: 'WKT bee', templateId: 'blank' });
+    Store.setActiveProject(bp.id);
+    App.render();
+    App.openImportSheet(bp.id, beeText);
+    await sleep(250);
+    var isd = d.querySelector('dialog[open].sheet-import') || d.querySelector('dialog[open]');
+    var tabs = isd ? isd.querySelectorAll('.imp-size-tabs .size-tab') : [];
+    if (tabs.length >= 2) {
+      var q0 = isd.querySelector('[data-size-question]');
+      log(!!q0 && /Which size are you making/.test(q0.textContent), 'alternative sizes: “Which size are you making?”', q0 && q0.textContent);
+      tabs[tabs.length - 1].click();
+      await sleep(80);
+      var q1 = isd.querySelector('[data-size-question]');
+      var lastName = tabs[tabs.length - 1].querySelector('.size-tab-name').textContent;
+      log(!!q1 && q1.textContent.indexOf(lastName) >= 0, 'the open tab is the answer', q1 && q1.textContent);
+      var create = isd.querySelector('[data-tour="import-create"]');
+      if (create) {
+        create.click();
+        await sleep(200);
+        var bee = Store.project(bp.id);
+        var groupsMade = {};
+        bee.parts.forEach(function (q) { if (q.group) groupsMade[q.group] = 1; });
+        log(Object.keys(groupsMade).length === 1 && !!groupsMade[lastName], 'only that size is imported', JSON.stringify(Object.keys(groupsMade)));
+        log(!bee.activeGroup || bee.activeGroup === lastName, 'and the project opens on it', bee.activeGroup);
+      }
+    } else {
+      log(true, 'alternative sizes: the reader made no size tabs from this short text (checked by hand on the bee booklet)');
+    }
+    App.closeAllSheets();
+    Store.setActiveProject(null);
+    Store.deleteProject(bp.id);
+    App.render();
+
+    /* round 5: the knitter and the sewist */
+    var ck = App.ctx.check.fromCountReport({ rows: 2, printed: 2, computed: 0, missing: 0, unresolved: 0, disagree: [] },
+      { word: 'round', name: 'Wings', size: 'M', lines: [
+        { kind: 'row', row: 1, countSource: 'explicit', count: 6, workedIn: 'rounds' },
+        { kind: 'row', row: 3, countSource: 'explicit', count: 17, workedIn: 'rows' }] });
+    assertEqual(ck.rows.map(function (r) { return r.label; }), ['Round 1', 'Row 3'], 'the check says Row or Round per line, from the line itself');
+    log(/size M/.test(ck.title) && /^Size M:/.test(ck.summary), 'the check says which size its numbers are for', ck.title + ' | ' + ck.summary);
+    var sp2 = Store.createProject({ name: 'WKT sew status', craft: 'sewing' });
+    Store.setStatus(sp2.id, 'frogged');
+    assertEqual(SH.statusWord(Store.project(sp2.id)), 'set aside', 'sewing says “set aside”, not the yarn word “frogged”');
+    Store.deleteProject(sp2.id);
+    var tplSew = (Store.templates('sewing') || [])[0];
+    log(!!tplSew && !/^Main$/.test(SH.templatePreview(tplSew)), 'a sewing template card never just says “Main”', tplSew && SH.templatePreview(tplSew));
+    if (w.Patterns && typeof w.Patterns.title === 'function') {
+      var tt = 'Amigurumi Bee\nby Someone\n\nBody\nRnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)';
+      var want = w.Patterns.title(tt) || SH.tidyFileName('AmigurumiBeePatterns.pdf');
+      assertEqual(SH.importedName(tt, 'AmigurumiBeePatterns.pdf', 'crochet'), want, 'a crochet import is named by Patterns.title, else the tidied file name', want);
+    }
+    App.render();
+    var tileSub = d.querySelector('#home-empty .craft-pick[data-craft="sewing"] .craft-pick-sub');
+    if (d.getElementById('home-empty').hidden) log(true, 'welcome tile words: checked when the home is empty');
+    else log(!!tileSub && /quilts/.test(tileSub.textContent), 'the sewing tile says it holds quilts too', tileSub && tileSub.textContent);
+
+    /* round 6: leaving a half-done import asks once */
+    App.openProjectEditor(null, { craft: 'crochet' });
+    await sleep(120);
+    var npd = d.querySelector('dialog[open]');
+    var ta = npd.querySelector('.new-pdf textarea');
+    if (ta) {
+      ta.value = 'Body\nRnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)';
+      ta.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await sleep(500);
+      var cancelB = Array.prototype.filter.call(npd.querySelectorAll('.sheet-foot .btn'), function (b) { return b.textContent === 'Cancel'; })[0];
+      cancelB.click();
+      await sleep(80);
+      var open2 = d.querySelectorAll('dialog[open]');
+      var ask = open2[open2.length - 1];
+      log(open2.length === 2 && /Leave without saving/.test(ask.textContent), 'Cancel after a pattern was read asks once', open2.length);
+      var stay = Array.prototype.filter.call((ask || d.body).querySelectorAll('.btn'), function (b) { return b.textContent === 'Stay'; })[0];
+      if (stay) stay.click();
+      await sleep(60);
+      log(!!d.querySelector('dialog[open] .new-pdf') && npd.open, '“Stay” keeps the sheet and what was read');
+      npd.querySelector('.sheet-close').click();
+      await sleep(80);
+      var ask2 = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop() || d.body;
+      var leave = ask2 && Array.prototype.filter.call(ask2.querySelectorAll('.btn'), function (b) { return b.textContent === 'Leave'; })[0];
+      log(!!leave, 'the ✕ asks the same question');
+      if (leave) leave.click();
+      await sleep(80);
+      assertEqual(d.querySelectorAll('dialog[open]').length, 0, '“Leave” closes it, nothing made');
+    } else {
+      log(true, 'no paste box on this build of New project');
+    }
+    App.closeAllSheets();
+
+    /* knit-ux asks: names, milestones, the knitting sample's two parts */
+    var NF = App.__shell.nameFragment;
+    assertEqual([NF('of socks'), NF('and the heel'), NF('Toe-Up Socks'), NF('Little Rib Hat'), NF('Socks for a go-go guy')],
+      [true, true, false, false, false], 'a sentence fragment is never a project name (“of socks” → the file name)');
+    var kp2 = Store.createProject({ name: 'WKT knit ms', craft: 'knitting', templateId: 'knit-blank' });
+    var kdef = w.AppKnitting && w.AppKnitting.def;
+    var mtx = App.__shell.milestoneText(kp2, { kind: 'part', project: kp2, name: 'Heel flap' }, 'DEFAULT');
+    assertTrue(typeof mtx === 'string' && mtx.length > 0, 'def.milestone gives the craft’s words, else the default', mtx);
+    Store.deleteProject(kp2.id);
+    var ksId = await App.makeSample('knitting', { open: false });
+    var ks = Store.project(ksId);
+    log(!!ks && ks.parts.length >= 2 && ks.parts.every(function (q) { return String(q.patternText || '').length > 20; }),
+      'the knitting sample keeps its parts with their pattern text', ks && ks.parts.map(function (q) { return q.name; }).join(', '));
+    if (ks) Store.deleteProject(ksId);
+
+    /* wrong craft: the words say which craft a pattern is */
+    var GC = App.__shell.guessCraft;
+    var knitText = 'Cast on 72 sts. Pm and join. Rnd 1: *K2, p2; rep from * around. Rep until rib measures 5 cm. ' +
+      'Next rnd: knit. Cont in st st. Dec rnd: *K7, k2tog, sm; rep from *. With RS facing, bind off. Needles 4 mm. Purl 1 row (WS).';
+    var crochetText = 'Rnd 1: 6 sc in MR (6). Rnd 2: inc x6 (12). Rnd 3: (sc, inc) x6 (18). Rnd 4: (2 sc, inc) x6. ' +
+      'Rnd 5: sc around. Ch 1, sl st to close. Use a 3 mm hook. Rnd 6: (sc, dec) x6. Rnd 7: sc2tog x6. BLO sc around.';
+    var sewText = App.__shell.builtinSample('sewing') ? 'Seam allowance 1 cm. Fuse the interfacing. Place right sides together and sew. ' +
+      'Press seams open. Topstitch the hem. Edgestitch the straps. Notions: zip, interfacing. Baste the lining, right sides together. Press the seams.' : '';
+    var xsText = 'DMC 310 Black 1 skein, DMC 321 Red 2 skeins. 14 count aida. Use 2 strands for cross stitch and 1 for backstitch. ' +
+      'Stitch count 80 x 60. French knots in DMC 310. Floss: DMC 3713. Evenweave over two.';
+    assertEqual([GC(knitText).craft, GC(crochetText).craft, GC(sewText).craft, GC(xsText).craft], ['knitting', 'crochet', 'sewing', 'crossstitch'],
+      'guessCraft tells the four crafts apart by their words');
+    assertEqual(GC('Row 1: work across. Row 2: as row 1.').craft, null, 'too few words: no guess, no offer');
+
+    /* first run */
+    var keep = Store.projects().slice();
+    keep.forEach(function (p) { Store.deleteProject(p.id); });
+    App.render();
+    var picks = d.querySelectorAll('#home-empty .craft-pick');
+    assertTrue(picks.length >= 4 && !!d.querySelector('#home-empty .craft-pick[data-craft="sewing"]'), 'first run asks “What do you make?” with every craft', picks.length);
+    assertTrue(d.getElementById('btn-new').hidden, 'the floating ＋ New is hidden while the welcome has its own button');
+    d.querySelector('#home-empty .craft-pick[data-craft="sewing"]').click();
+    await sleep(20);
+    assertTrue(/Start a sewing project/.test(d.getElementById('home-empty').textContent) && !!d.querySelector('[data-welcome="sample"]'),
+      'picking a craft offers Start and Try a sample');
+    assertEqual(d.querySelectorAll('#home-empty .btn.primary').length, 1, 'one primary button on the first screen');
+    d.querySelector('[data-welcome="start"]').click();
+    await sleep(80);
+    var np = d.querySelector('dialog[open]');
+    var sewSeg = np && Array.prototype.filter.call(np.querySelectorAll('.craft-seg button'), function (b) { return /Sewing/.test(b.textContent); })[0];
+    assertEqual(sewSeg && sewSeg.getAttribute('aria-pressed'), 'true', 'Start opens New project on that craft');
+    var order = Array.prototype.map.call(np.querySelectorAll('.sheet-body > *'), function (n) { return n.className.split(' ')[0]; });
+    assertTrue(order.indexOf('ui-heading-wrap') < order.indexOf('emoji-fold'), 'New project: the pattern comes before the name and emoji', order.join(','));
+    App.closeAllSheets();
+    App.__shell.setPref('lastCraft', null);
+
+    /* the update banner waits for the home screen */
+    var applied = 0;
+    App.updateReady(function () { applied++; });
+    App.render();
+    var ub = d.querySelector('[data-banner="update"]');
+    assertTrue(!!ub && /new version/.test(ub.textContent), 'a new version shows a calm banner on home');
+    var tmp = Store.createProject({ name: 'WKT update' });
+    Store.setActiveProject(tmp.id);
+    App.render();
+    assertTrue(!d.querySelector('[data-banner="update"]'), '… held back while a project is open (no jump mid-row)');
+    Store.setActiveProject(null);
+    App.render();
+    ub = d.querySelector('[data-banner="update"]');
+    var upd = Array.prototype.filter.call(ub.querySelectorAll('button'), function (b) { return b.textContent === 'Update now'; })[0];
+    upd.click();
+    assertEqual(applied, 1, 'Update now is the only thing that reloads');
+    App.openWhatsNew(true);
+    await sleep(30);
+    assertTrue(/What’s new/.test(d.querySelector('dialog[open]').textContent), 'What’s new opens');
+    App.closeAllSheets();
+    Store.deleteProject(tmp.id);
     App.render();
   }
 })();

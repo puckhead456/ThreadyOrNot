@@ -52,6 +52,25 @@
 
   function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
+  /* round 3: the app never speaks as "I". A reader's message that does is
+     shown in the app's own voice ("…more than the 60 the app can sort out"). */
+  function itVoice(msg) {
+    if (!msg) return msg;
+    return String(msg)
+      .replace(/\bI couldn['’]t\b/g, 'the app couldn’t').replace(/\bI could not\b/g, 'the app could not')
+      .replace(/\bI can['’]t\b/g, 'the app can’t').replace(/\bI cannot\b/g, 'the app cannot')
+      .replace(/\bI can\b/g, 'the app can').replace(/\bI am\b/g, 'the app is').replace(/\bI['’]m\b/g, 'the app is')
+      .replace(/\bI found\b/g, 'the app found').replace(/\bI read\b/g, 'the app read')
+      .replace(/(^|[.!?]\s+)the app/g, function (m, a) { return a + 'The app'; });
+  }
+
+  function reducedMotion() {
+    try {
+      if (C && typeof C.prefersReducedMotion === 'function') return !!C.prefersReducedMotion();
+      return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (e) { return false; }
+  }
+
   function clampInt(v, lo, hi, dflt) {
     var n = typeof v === 'number' ? v : parseInt(v, 10);
     if (!isFinite(n)) return dflt;
@@ -79,13 +98,84 @@
     return p.craftData;
   }
 
+  /* round 6 (release blocker, tester #3): the strands a row is worked in, by
+     its kind: backstitch rows take the key's backstitch strands (bsStrands,
+     "Backstitch in one strand"), knot rows the knot strands; never the cross
+     stitch default shown for a line or a knot. */
+  /* round 7 (xs-core round 4, `qty` / `qtyUnit`): the pattern's own quantity
+     in its own unit ("1 spool"); a printed number is a skein count only when
+     its unit is skein (or the key gave no unit, as before) */
+  var QTY_WORD = { spool: 'spool', skein: 'skein', card: 'card', m: 'm' };
+  function printedSkeins(e) {
+    if (!e) return 0;
+    if (e.qtyUnit && e.qtyUnit !== 'skein') return 0;
+    return e.skeins || (e.qtyUnit === 'skein' ? e.qty || 0 : 0);
+  }
+  function qtyText(e) {
+    if (!e) return '';
+    if (e.qtyUnit && e.qty) {
+      var u = QTY_WORD[e.qtyUnit] || e.qtyUnit;
+      return (u === 'm' ? e.qty + ' m' : plural(e.qty, u)) + ' (from the pattern)';
+    }
+    if (e.skeins) return plural(e.skeins, 'skein') + ' (from the pattern)';
+    return '';
+  }
+
+  function strandsOf(e, data) {
+    if (!e) return null;
+    if (e.kind === 'back') return e.bsStrands || e.strands || 1;
+    return e.strands || (data && data.strandsDefault) || null;
+  }
+
   function paletteLabel(e) {
     if (!e) return '';
-    var code = (e.brand ? e.brand + ' ' : '') + e.code;
+    var code = brandCode(e);
     return e.name ? code + ' · ' + e.name : code;
   }
 
   function swatchHex(e) { return '#' + ((e && e.hex) || '808080'); }
+
+  /* wave L (xs-ux, xs-core §1): every brand as printed. A key row's brand is
+     kept ('Anchor', 'AuriFloss', …); an unknown printed brand lives in
+     `brandPrinted` with brand ''; only a row with neither is the DMC default. */
+  function brandOf(e) {
+    if (!e) return 'DMC';
+    if (e.brand) return String(e.brand);
+    return e.brandPrinted ? '' : 'DMC';
+  }
+  /** Copy the key's own facts (where the colour came from, the pattern's other brands) onto a palette entry. */
+  function carryKeyMeta(out, e) {
+    if (!out || !e) return out;
+    if (e.hexFrom !== undefined) out.hexFrom = e.hexFrom === null ? 'none' : e.hexFrom;
+    else if (!e.hex && e.brand && e.brand !== 'DMC') out.hexFrom = 'none';
+    if (Array.isArray(e.alt) && e.alt.length) { out.alt = e.alt.slice(0, 6); out.altFrom = 'pattern'; }
+    if (e.fromMaterials) out.fromMaterials = true;
+    if (e.brandPrinted) out.brandPrinted = String(e.brandPrinted).slice(0, 24);
+    if (e.qty && e.qtyUnit) { out.qty = e.qty; out.qtyUnit = e.qtyUnit; }
+    return out;
+  }
+  /** "Anchor 0400", "DMC 310", "Classic Colorworks Ribbon Red": what the key prints. */
+  function brandCode(e) {
+    if (!e) return '';
+    var b = e.brand || e.brandPrinted || '';
+    return (b ? b + ' ' : '') + (e.code || '');
+  }
+  /** Where the swatch colour comes from, in words; '' for the plain DMC list. */
+  function colourSource(e) {
+    if (!e) return '';
+    if (e.hexFrom === 'none') return 'colour not known';
+    if (e.hexFrom === 'pattern-key') return 'colour from the pattern’s own key';
+    if (e.hexFrom === 'pattern-dmc') return '≈ colour of the DMC thread the pattern names for it';
+    if (e.hexFrom === 'dmc-table' && e.brand && e.brand !== 'DMC') return '≈ colour from the DMC list';
+    return '';
+  }
+  /** "Also: Anchor 2 · Madeira 2402" from the pattern's own cross-brand columns. */
+  function altLine(e) {
+    if (!e || !Array.isArray(e.alt) || !e.alt.length) return '';
+    return 'Also: ' + e.alt.map(function (a) {
+      return [a.brand, a.code || a.name].filter(Boolean).join(' ');
+    }).filter(Boolean).join(' · ');
+  }
 
   var KIND_LABEL = {
     cross: '', back: 'backstitch', knot: 'French knot',
@@ -339,7 +429,8 @@
   function buildImages(data) {
     var w = view.w, h = view.h, n = w * h;
     if (!n) return;
-    var ground = fabricRgb(data);
+    var hc = highContrast();
+    var ground = hc ? [255, 255, 255] : fabricRgb(data);
     var pal = data.palette;
     var cur = clampInt(data.current.paletteIndex, 0, Math.max(0, pal.length - 1), 0);
 
@@ -355,6 +446,14 @@
         doneR[k] = faded[0]; doneG[k] = faded[1]; doneB[k] = faded[2];
       }
       paleR[k] = pale[0]; paleG[k] = pale[1]; paleB[k] = pale[2];
+      /* wave L: high contrast reads by symbol alone, never by colour: white
+         squares to do (the current colour a pale tint, a second cue beside its
+         symbol), done squares one mid grey */
+      if (hc) {
+        doneR[k] = doneG[k] = doneB[k] = 96;
+        if (k === cur) { paleR[k] = 255; paleG[k] = 240; paleB[k] = 170; }
+        else { paleR[k] = paleG[k] = paleB[k] = 255; }
+      }
     }
 
     var img = new ImageData(w, h);
@@ -486,6 +585,12 @@
      bitmap, and a vector path for PDF charts). It is drawn instead of the
      app's symbol only when `glyph.clean`; a half-read symbol never is (BUILD
      decision). Settings → Cross-stitch "Symbols" switches back to the app's set. */
+  /** wave L (xs-ux): the high-contrast chart (Settings → Cross-stitch): black symbols on white, done squares grey. */
+  function highContrast() {
+    var s = Store.craftSettings ? Store.craftSettings(CRAFT) : null;
+    return !!(s && s.highContrast === true);
+  }
+
   function patternSymbols() {
     var s = Store.craftSettings ? Store.craftSettings(CRAFT) : null;
     return !(s && s.appSymbols === true);
@@ -529,8 +634,28 @@
         ok = true;
       }
     } catch (err) { ok = false; }
+    /* round 6 (tester #9): a glyph that draws nothing (a path outside its box)
+       must never leave an empty swatch: fall back to the symbol letter */
+    if (ok) {
+      try {
+        var px = g.getImageData(0, 0, size, size).data, inked = 0;
+        for (var a = 3; a < px.length; a += 4) if (px[a] > 40) { inked++; if (inked > 2) break; }
+        if (inked <= 2) ok = false;
+      } catch (e3) { /* a tainted canvas cannot be checked: keep it */ }
+    }
     spriteCache.map[k] = ok ? c : null;
     return spriteCache.map[k];
+  }
+
+  /** "col 12 · row 40, DMC 310 Black, done": what the keyboard path says about a stitch. */
+  function keyCellWords(x, y) {
+    if (!view || !view.w) return '';
+    var lab = X.positionLabel(x, y, view.w, view.h);
+    var i = y * view.w + x, v = view.cells ? view.cells[i] : -1;
+    var pal = view.data ? view.data.palette : [];
+    if (v < 0 || !pal[v]) return lab.grid + ', no stitch';
+    var done = view.bits && ((view.bits.bytes[i >> 3] >> (i & 7)) & 1);
+    return lab.grid + ', ' + paletteLabel(pal[v]) + (done ? ', done' : ', to do');
   }
 
   function makeChartView(opts) {
@@ -568,6 +693,7 @@
     var destroyed = false;
     var hover = null;
     var coordKey = '';
+    var kbHelp = '';   // wave L: the keyboard path's instructions, in the canvas's name
 
     function cssSize() {
       var r = canvas.getBoundingClientRect();
@@ -746,7 +872,7 @@
       coordCentre.textContent = lab.centre;
       coord.title = lab.text + ' · ' + lab.block;
       canvas.setAttribute('aria-label', 'Chart, ' + view.w + ' by ' + view.h + ' stitches. Current stitch ' +
-        lab.text + '.');
+        lab.text + '.' + kbHelp);
     }
 
     /**
@@ -1082,6 +1208,7 @@
       g.font = Math.floor(z * 0.78) + 'px ' + 'ui-monospace, Menlo, Consolas, monospace';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
+      var hcInk = highContrast();
       for (var y = y0; y < y1; y++) {
         for (var x = x0; x < x1; x++) {
           var i = y * view.w + x;
@@ -1090,7 +1217,7 @@
           var e = pal[v];
           if (!e.symbol) continue;
           var doneBit = (view.bits.bytes[i >> 3] >> (i & 7)) & 1;
-          var ink = doneBit
+          var ink = hcInk ? (doneBit ? 'rgba(255,255,255,1)' : 'rgba(0,0,0,1)') : doneBit
             ? (X.symbolInk(e.hex) === 'light' ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.7)')
             : 'rgba(0,0,0,0.78)';
           var spr = patternSymbols() ? glyphSprite(v, e, Math.max(6, Math.floor(z * 0.8)), ink) : null;
@@ -1141,9 +1268,36 @@
       return out;
     }
 
+    /* wave L (xs-ux): a flicked pan keeps gliding and slows to a stop, the way
+       a phone's own lists do (never under reduced motion); any touch stops it. */
+    var glide = null;
+    function stopGlide() { if (glide) { glide.stop = true; glide = null; } }
+    function startGlide(vx, vy) {
+      if (reducedMotion() || !(Math.abs(vx) + Math.abs(vy) > 0.25)) return false;
+      stopGlide();
+      var g = glide = { stop: false, vx: Math.max(-4, Math.min(4, vx)), vy: Math.max(-4, Math.min(4, vy)), t: 0 };
+      function step(now) {
+        if (g.stop || destroyed) return;
+        var dt = g.t ? Math.min(40, now - g.t) : 16;
+        g.t = now;
+        var ox = st.ox, oy = st.oy;
+        st.ox += g.vx * dt; st.oy += g.vy * dt;
+        clampPan();
+        var decay = Math.pow(0.94, dt / 16);
+        g.vx *= decay; g.vy *= decay;
+        /* stopped by an edge, or slow enough */
+        if ((st.ox === ox && st.oy === oy) || Math.abs(g.vx) + Math.abs(g.vy) < 0.02) { glide = null; invalidate(); userMoved(); return; }
+        invalidate();
+        window.requestAnimationFrame(step);
+      }
+      window.requestAnimationFrame(step);
+      return true;
+    }
+
     on(canvas, 'pointerdown', function (e) {
       if (!view.w) return;
-      pointers[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
+      stopGlide();
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, vx: 0, vy: 0, t: Date.now() };
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
       var list = ptrList();
       if (list.length === 2) {
@@ -1212,6 +1366,11 @@
       st.oy += dy;
       clampPan();
       if (p.moved) gestured = true;
+      /* the pan's speed (px / ms), smoothed, for the glide on release */
+      var tnow = Date.now(), dtm = Math.max(1, tnow - (p.t || tnow));
+      p.t = tnow;
+      p.vx = p.vx * 0.6 + (dx / dtm) * 0.4;
+      p.vy = p.vy * 0.6 + (dy / dtm) * 0.4;
       invalidate();
       e.preventDefault();
     });
@@ -1220,17 +1379,38 @@
 
     function endPointer(e) {
       var p = pointers[e.pointerId];
+      var wasPinch = !!pinch, wasPaint = !!painting;
       delete pointers[e.pointerId];
       if (ptrList().length < 2) pinch = null;
       if (painting && !ptrList().length) { painting = null; showCoord(null); }
-      if (gestured && !ptrList().length) { gestured = false; userMoved(); }
+      if (gestured && !ptrList().length) {
+        gestured = false;
+        /* a one-finger pan released while still moving glides on */
+        var fresh = p && Date.now() - (p.t || 0) < 80;
+        if (!(p && p.moved && !wasPinch && !wasPaint && e.type === 'pointerup' && fresh && startGlide(p.vx, p.vy))) userMoved();
+      }
       if (!p) return;
       if (p.moved) return;
 
       var now = Date.now();
       if (now - lastTapAt < 320) {
         lastTapAt = 0;
-        fit();
+        /* wave L: double-tap zooms in where you tapped (×3, like a photo);
+           double-tap on a zoomed-in chart fits the whole design again */
+        var sNow = cssSize();
+        if (!st.userView || st.z <= fitZ(sNow) * 1.05) {
+          var rr = canvas.getBoundingClientRect();
+          var mx = e.clientX - rr.left, my = e.clientY - rr.top;
+          var fcx = (mx - st.ox) / st.z, fcy = (my - st.oy) / st.z;
+          st.z = Math.min(X.VIEW_MAX_Z, Math.max(st.z * 3, 12));
+          st.ox = mx - fcx * st.z;
+          st.oy = my - fcy * st.z;
+          clampPan();
+          invalidate();
+          userMoved();
+        } else {
+          fit();
+        }
         return;
       }
       lastTapAt = now;
@@ -1242,7 +1422,8 @@
       else if (opts.onMove) opts.onMove(c);
     }
     on(canvas, 'pointerup', endPointer);
-    on(canvas, 'pointercancel', endPointer);
+    /* a cancelled pointer (the page took an up / down swipe) is never a tap */
+    on(canvas, 'pointercancel', function (e) { var pc = pointers[e.pointerId]; if (pc) pc.moved = true; endPointer(e); });
 
     on(canvas, 'wheel', function (e) {
       if (!view.w) return;
@@ -1258,6 +1439,50 @@
       invalidate();
       userMoved();
     });
+
+    /* wave L (xs-ux, UX sweep D1): the keyboard path. The chart takes focus;
+       arrows move the red square one stitch (Shift: ten), Enter or Space uses
+       the tool on it (marks it, in the chart sheet), + and − zoom, 0 fits.
+       Each move says where it is and what is there. Stitch mode keeps its
+       own keys (the shell's pedal map), so it passes keyboard: false. */
+    if (opts.keyboard !== false && (opts.interactive || opts.onMove)) {
+      canvas.tabIndex = 0;
+      canvas.setAttribute('role', 'application');
+      canvas.setAttribute('aria-roledescription', 'chart');
+      kbHelp = ' Arrow keys move the red square' +
+        (opts.interactive ? ', Enter marks the stitch' : '') + ', plus and minus zoom.';
+      canvas.setAttribute('aria-label', 'Chart, ' + view.w + ' by ' + view.h + ' stitches.' + kbHelp);
+      on(canvas, 'keydown', function (e) {
+        if (!view.w || e.altKey || e.ctrlKey || e.metaKey) return;
+        var k = e.key, step = e.shiftKey ? 10 : 1, mx = 0, my = 0;
+        if (k === 'ArrowLeft') mx = -step;
+        else if (k === 'ArrowRight') mx = step;
+        else if (k === 'ArrowUp') my = -step;
+        else if (k === 'ArrowDown') my = step;
+        else if (k === '+' || k === '=') { api.zoomBy(1.4); e.preventDefault(); return; }
+        else if (k === '-' || k === '_') { api.zoomBy(1 / 1.4); e.preventDefault(); return; }
+        else if (k === '0') { fit(); e.preventDefault(); return; }
+        else if ((k === 'Enter' || k === ' ') && opts.interactive && opts.onTap) {
+          e.preventDefault();
+          var tx = clampInt(view.cx, 0, view.w - 1, 0), ty = clampInt(view.cy, 0, view.h - 1, 0);
+          opts.onTap({ x: tx, y: ty, i: ty * view.w + tx, fx: tx + 0.5, fy: ty + 0.5 });
+          if (C && C.announce) C.announce(keyCellWords(tx, ty));
+          return;
+        } else return;
+        e.preventDefault();
+        var nx = clampInt(view.cx + mx, 0, view.w - 1, 0), ny = clampInt(view.cy + my, 0, view.h - 1, 0);
+        var cell = { x: nx, y: ny, i: ny * view.w + nx, fx: nx + 0.5, fy: ny + 0.5 };
+        if (opts.onMove) opts.onMove(cell); else setCrosshair(nx, ny);
+        /* keep the square in the free part of the view */
+        var s = cssSize(), ins = insets();
+        var px = st.ox + (nx + 0.5) * st.z, py = st.oy + (ny + 0.5) * st.z;
+        if (px < ins.l + st.z || py < ins.t + st.z || px > s.w - ins.r - st.z || py > s.h - ins.b - st.z) {
+          placeCentre(s, nx + 0.5, ny + 0.5);
+          invalidate();
+        }
+        if (C && C.announce) C.announce(keyCellWords(nx, ny));
+      });
+    }
 
     if (window.ResizeObserver) {
       // draw() notices the new size itself (st.cw / st.ch) and relayouts.
@@ -1321,6 +1546,7 @@
    * 4. The project screen
    * ================================================================== */
 
+  var warmedUp = false;
   function renderProject(project, main, ctx) {
     useCtx(ctx);
     var data = dataOf(project);
@@ -1352,6 +1578,28 @@
         if (view.live) view.live.invalidate();
         if (view.nodes && view.nodes.stitchCanvas && view.data) syncStitched(view.data);
       });
+      /* round 7 (tester #22): the sample says why some stitches are already marked, once */
+      if (data.source && data.source.kind === 'sample') {
+        window.setTimeout(function () {
+          if (!view || view.destroyed || view.projectId !== project.id) return;
+          firstUseOnce('sample-marked', 'This sample has a few stitches marked already, so you can see the picture fill in. Tap the big button to mark the next one.');
+        }, 900);
+      }
+      /* round 4: compile the stitched view's shaders at idle, once (xs-core §7) */
+      if (!warmedUp && window.XSRender && typeof window.XSRender.warmUp === 'function') {
+        warmedUp = true;
+        try { Promise.resolve(window.XSRender.warmUp({})).then(null, function () {}); } catch (e) { /* optional */ }
+      }
+      /* wave L: the big button introduces itself once (the stitched fabric and the loupe) */
+      if (hasChart(data) && data.progress.mode === 'cells') {
+        var introFor = project.id;
+        window.setTimeout(function () {
+          if (!view || view.destroyed || view.projectId !== introFor) return;
+          if (C.workMode && C.workMode.isOn && C.workMode.isOn()) return;
+          firstUseOnce('tapbutton', 'The big button: each tap marks the next stitch of this colour, and your piece fills in on it as stitched fabric. ' +
+            'On a big chart it zooms in on the stitch you are at.');
+        }, 1600);
+      }
     } else {
       syncModel(data);
     }
@@ -1373,6 +1621,33 @@
 
   function buildScreen(project, data) {
     var n = { parts: [] };
+
+    /* --- 0. wave L: the page drawing that goes on after a big PDF import --- */
+    n.pageJob = el('div', 'card xs-pagejob');
+    n.pageJob.setAttribute('role', 'status');
+    n.pageJob.hidden = true;
+    n.pageJobText = el('p', 'xs-pagejob-text', '');
+    n.pageJobBar = el('div', 'bar xs-pagejob-bar');
+    n.pageJobBar.setAttribute('role', 'progressbar');
+    n.pageJobBar.setAttribute('aria-valuemin', '0');
+    n.pageJobBar.setAttribute('aria-valuemax', '100');
+    n.pageJobBar.setAttribute('aria-label', 'Drawing the chart pages');
+    n.pageJobFill = el('div', 'bar-fill');
+    n.pageJobBar.appendChild(n.pageJobFill);
+    n.pageJobStop = button('btn ghost xs-pagejob-stop', 'Stop', 'Stop drawing pages and keep the ones drawn so far');
+    on(n.pageJobStop, 'click', function () {
+      if (!pageJob || pageJob.finished) return;
+      pageJob.stop = true;
+      if (pageJob.ctl) { try { pageJob.ctl.abort(); } catch (e) { /* ignore */ } }
+      syncPageJob();
+    });
+    var pjRow = el('div', 'xs-pagejob-row');
+    pjRow.appendChild(n.pageJobText);
+    pjRow.appendChild(n.pageJobStop);
+    n.pageJob.appendChild(pjRow);
+    n.pageJob.appendChild(n.pageJobBar);
+    n.pageJob.appendChild(el('p', 'muted xs-pagejob-note', 'The chart and key are ready to use while the pages are drawn.'));
+    n.parts.push(n.pageJob);
 
     /* --- 1. chart strip (or page image, or a nudge to import) --- */
     n.chartCard = el('section', 'card xs-chart-card');
@@ -1545,8 +1820,7 @@
     n.keyList = el('div', 'list xs-key-list');
     n.keyCard.appendChild(n.keyList);
     n.keyEmpty = el('p', 'muted xs-key-empty',
-      'No colours yet. Use the ⋯ menu → Import pattern to drop in a PDF, an OXS chart or a picture of a chart, ' +
-      'or add them by hand.');
+      'No colours yet. They come in with your pattern (＋ Add your chart, above), or add them one by one here.');
     n.keyCard.appendChild(n.keyEmpty);
     var addBtn = button('btn ghost block', '＋ Add a colour');
     on(addBtn, 'click', function () { openColourEditor(project.id, -1); });
@@ -1556,10 +1830,18 @@
     /* --- 5. bottom bar --- */
     var bar = el('div', 'bottombar');
     n.btnUndo = barButton('↶', 'Undo', function () {
+      var p0 = Store.project(project.id), before0 = p0 ? statsOf(dataOf(p0)).done : null;
       if (Store.undo()) {
         fb('undo');
         C.render();
-        toast('Undone');
+        /* round 6 (tester #15): say what came back, and offer Redo */
+        var p1 = Store.project(project.id), after1 = p1 ? statsOf(dataOf(p1)).done : null;
+        var said = before0 !== null && after1 !== null && before0 !== after1
+          ? 'Undone · ' + comma(after1) + ' of ' + comma(statsOf(dataOf(p1)).total) + ' stitches now done'
+          : 'Undone';
+        if (typeof Store.redo === 'function' && typeof Store.canRedo === 'function' && Store.canRedo()) {
+          toast(said, { ms: 6000, actionText: 'Redo', onAction: function () { if (Store.redo()) { fb('tap'); C.render(); toast('Redone'); } } });
+        } else toast(said);
       } else {
         toast('Nothing to undo');
       }
@@ -1582,6 +1864,7 @@
     n.parts.push(bar);
 
     view.nodes = n;
+    syncPageJob();
     buildKeyRows(project, data);
     return n;
   }
@@ -1661,6 +1944,13 @@
       prog.appendChild(pbar);
       text.appendChild(code);
       text.appendChild(sub);
+      /* wave L (xs-ux, xs-core §1): the key as printed: where the swatch comes
+         from, the pattern's own other-brand codes, a thread found only in the
+         materials list. Never an invented equivalent. */
+      var srcBits = [e.qtyUnit && e.qtyUnit !== 'skein' ? qtyText(e) : '', colourSource(e), altLine(e),
+        e.fromMaterials ? 'from the materials list: check its symbol and stitch type on the key' : ''].filter(Boolean);
+      if (srcBits.length) text.appendChild(el('span', 'xs-key-src', srcBits.join(' · ')));
+      if (e.hexFrom === 'none') sw.classList.add('is-unknown');
       text.appendChild(prog);
       mainBtn.appendChild(sw);
       mainBtn.appendChild(text);
@@ -1713,6 +2003,7 @@
     if (e) {
       n.cbSwatch.textContent = e.symbol || '';
       n.cbSwatch.style.background = swatchHex(e);
+      n.cbSwatch.classList.toggle('is-unknown', e.hexFrom === 'none');
       n.cbSwatch.style.color = X.symbolInk(e.hex) === 'light' ? '#fff' : '#111';
       n.cbCode.textContent = paletteLabel(e);
       var c = stats.byColor[cur] || { done: 0, total: 0 };
@@ -1721,15 +2012,19 @@
       bits.push(comma(Math.max(0, c.total - c.done)) + ' left');
       extraBits(c).forEach(function (b) { bits.push(b); });
       if (KIND_LABEL[e.kind]) bits.push(KIND_LABEL[e.kind]);
+      if (e.hexFrom === 'none') bits.push('colour not known');
       n.cbSub.textContent = bits.join(' · ');
       n.colourBar.hidden = false;
     } else {
       n.cbSwatch.textContent = '';
       n.cbSwatch.style.background = 'transparent';
       n.cbCode.textContent = 'No colours yet';
-      n.cbSub.textContent = 'Import a chart or add one by hand';
-      n.colourBar.hidden = false;
+      n.cbSub.textContent = 'They come with your pattern, or add them by hand';
+      /* wave L: an empty project shows one thing to do (Add your chart);
+         the colour bar and a big button that cannot count anything yet wait */
+      n.colourBar.hidden = !hasChart(data);
     }
+    if (n.section) n.section.hidden = !data.palette.length && !hasChart(data);
 
     /* tap button — its caption follows whatever this colour has left to do */
     var colourStat = cur >= 0 ? stats.byColor[cur] : null;
@@ -1828,7 +2123,8 @@
       }
       if (!subBits.length) subBits.push('no count yet');
       if (KIND_LABEL[pe.kind]) subBits.push(KIND_LABEL[pe.kind]);
-      if (pe.strands) subBits.push(pe.strands + ' strand' + (pe.strands === 1 ? '' : 's'));
+      var sN = strandsOf(pe, data);
+      if (sN) subBits.push(sN + ' strand' + (sN === 1 ? '' : 's') + (pe.kind === 'back' ? ' (backstitch)' : pe.kind === 'knot' ? ' (knots)' : ''));
       row.sub.textContent = subBits.join(' · ');
       /* The bar and the ✓ cover every layer this colour has, so a colour with
          backstitch left is not ticked just because its crosses are done. */
@@ -1873,9 +2169,18 @@
     if (!pages.length) {
       n.pageImg.hidden = true;
       n.pageEmpty.hidden = false;
-      n.pageEmpty.textContent = readerAvailable()
-        ? 'No chart yet. Use the ⋯ menu → Import pattern to drop in a PDF, an OXS file or a picture of a chart.'
-        : 'No chart pages yet. Import a PDF or an OXS file from the ⋯ menu.';
+      /* wave L: an empty state that teaches, with the one button to start */
+      clear(n.pageEmpty);
+      var have = importHave(data);
+      n.pageEmpty.appendChild(el('p', 'xs-empty-title', have.key ? 'Now add your chart' : 'Add your chart'));
+      n.pageEmpty.appendChild(el('p', 'xs-empty-text', have.key
+        ? 'You have ' + plural(have.key, 'colour') + '. Add the chart as a PDF, a picture or an .oxs file, and it is read against them.'
+        : (readerAvailable()
+          ? 'A PDF, a picture of the chart or its key, or an .oxs file: drop in whatever you have.'
+          : 'A PDF or an .oxs file.')));
+      var addP = button('btn primary xs-empty-add', have.key ? '＋ Add your chart' : '＋ Add your chart');
+      on(addP, 'click', function () { openImportSheet(project.id); });
+      n.pageEmpty.appendChild(addP);
       n.pageBar.hidden = true;
       if (n.pageExpand) n.pageExpand.hidden = true;
       return;
@@ -1994,6 +2299,7 @@
       sm.wrap = wrap;
       sm.chart = makeChartView({
         cls: 'xs-full xs-work',
+        keyboard: false,
         interactive: true,
         paintMode: function () { return sm.tool === 'paint'; },
         paintEvery: function () { return false; },
@@ -2031,6 +2337,24 @@
             /* the canvas fills the screen; the free rectangle is its safe area */
             sm.wrap.style.top = sm.wrap.style.bottom = sm.wrap.style.left = sm.wrap.style.right = '0px';
             sm.safe = { l: l, t: ins.top, r: r, b: ins.bottom };
+            /* round 3: on its side the shell now reports the bigger free
+               rectangle by area (right of the readout, or the full width under
+               a short one: counter-ux.md §5). For a chart the better one is
+               the one it FITS bigger in (a tall chart prefers the column on
+               the right at 812 × 375; a desktop prefers the full width under),
+               so both are measured and the larger fit wins. */
+            var stackN = document.querySelector('#screen-craft .work-stack');
+            if (stackN && view && view.w && view.h) {
+              var wr = sm.wrap.getBoundingClientRect(), sr = stackN.getBoundingClientRect();
+              if (sr.width > 0 && sr.width < wr.width * 0.6 && sr.top - wr.top < wr.height / 2 && wr.width > wr.height) {
+                var right = { l: Math.round(sr.right - wr.left + 8), t: Math.round(Math.max(0, sr.top - wr.top)), r: r, b: ins.bottom };
+                var below = { l: 8, t: Math.round(sr.bottom - wr.top + 6), r: r, b: ins.bottom };
+                var fitOf = function (s0) {
+                  return Math.min((wr.width - s0.l - s0.r) / view.w, (wr.height - s0.t - s0.b) / view.h);
+                };
+                sm.safe = fitOf(right) > fitOf(below) ? right : below;
+              }
+            }
             sm.wrap.classList.add('xs-under-hud');
             /* the position readout sits in the free rectangle, not under the buttons */
             if (sm.chart && sm.chart.coord) {
@@ -2111,7 +2435,7 @@
         api.refresh();
       });
       acts.appendChild(hl);
-      var bs = button('btn ghost' + (blockScope === 'all' ? ' on' : ''), '10×10: whole block');
+      var bs = button('btn ghost' + (blockScope === 'all' ? ' on' : ''), '10×10 tool: every colour in the block');
       bs.setAttribute('aria-pressed', blockScope === 'all' ? 'true' : 'false');
       bs.title = 'Off: 10×10 marks only the current colour in the block';
       on(bs, 'click', function () {
@@ -2150,7 +2474,10 @@
       n: function () { var p = smProject(); if (p && sm.chart) findNextStitch(p.id, sm.chart, sm.seen || (sm.seen = {})); },
       j: function () { var p = smProject(); if (p && typeof X.findPlace === 'function') openFindSheet(p.id); }
     },
-    onOpen: function () { sm.seen = {}; },
+    onOpen: function () {
+      sm.seen = {};
+      firstUseOnce('stitchmode', 'Stitch mode: +1 (or Space, or a pedal) marks the next stitch of this colour; a tap on the chart marks that stitch. Options ▾ has the other tools.');
+    },
     onClose: function () { sm.seen = null; }
   };
 
@@ -2192,18 +2519,27 @@
           if (view.cells[ci] === cur && !((bb[ci >> 3] >> (ci & 7)) & 1)) here++;
         }
       }
-      where = X.positionLabel(view.cx, view.cy, view.w, view.h).block + ' · ' + comma(here) + ' left here';
+      where = here ? comma(here) + ' left in block ' + X.positionLabel(view.cx, view.cy, view.w, view.h).block.replace(/^block\s*/, '') : 'none of this colour in this block';
     }
     var isl = islandLine(data, cur);
+    /* wave L: one island is no news; only "island 2/5 · next ≈ 0.4 cm" helps */
+    if (/^island 1\/1\b/.test(isl)) isl = '';
     var pg = pageLine(data);
+    /* wave L (xs-ux): what matters is never cut. The caption is the code alone
+       ("DMC 702": short in every font), the colour's name and the counts are
+       the cell's spoken label; each detail is a line of its own (pre-line), so
+       Pixel Wyrm's wide face wraps between facts, never inside one. */
     return {
       title: p.name,
       cells: [
-        { cap: e ? paletteLabel(e).toUpperCase().slice(0, 28) : 'NO COLOUR', big: comma(c.done), of: '/ ' + comma(c.total),
-          sub: [where, isl].filter(Boolean).join(' · '), cls: 'xs-work-cell',
-          label: e ? paletteLabel(e) + ': ' + comma(c.done) + ' of ' + comma(c.total) + ' stitches' : 'No colour' },
+        { cap: e ? workCap(e) : 'NO COLOUR', big: comma(c.done), of: '/ ' + comma(c.total),
+          /* round 3: the thread's colour as a chip (counter-ux.md §5); the code names it, so never colour alone */
+          swatch: e && e.hexFrom !== 'none' && /^[0-9a-f]{6}$/i.test(e.hex || '') ? '#' + e.hex : undefined,
+          sub: [where, isl].filter(Boolean).join('\n'), cls: 'xs-work-cell',
+          label: e ? paletteLabel(e) + ': ' + comma(c.done) + ' of ' + comma(c.total) + ' stitches' + (where ? ', ' + where : '') : 'No colour' },
         { cap: 'ALL', big: pctOf(stats.done, stats.total), of: '',
-          sub: comma(stats.done) + ' of ' + comma(stats.total) + (pg ? ' · ' + pg : ''), cls: 'xs-work-cell xs-work-all' }
+          sub: [comma(stats.done) + ' of ' + comma(stats.total), pg].filter(Boolean).join('\n'), cls: 'xs-work-cell xs-work-all',
+          label: 'All colours: ' + comma(stats.done) + ' of ' + comma(stats.total) + ' stitches' + (pg ? ', ' + pg : '') }
       ],
       tip: stats.done ? null : 'Tap a stitch to mark it · Options ▾ for tools',
       say: (e ? paletteLabel(e) + ', ' + comma(c.done) + ' of ' + comma(c.total) + '. ' : '') +
@@ -2244,6 +2580,15 @@
     return islandMemo.text;
   }
 
+  /** Stitch mode's caption: the code ("DMC 702"), else a short name; never cut mid-word. */
+  function workCap(e) {
+    var code = e && e.code ? brandCode(e).trim() : '';
+    if (code) return code.toUpperCase();
+    var nm = String((e && e.name) || 'Colour').trim();
+    if (nm.length > 16) nm = nm.slice(0, 16).replace(/\s+\S*$/, '') || nm.slice(0, 16);
+    return nm.toUpperCase();
+  }
+
   /** "page 9 · 1,204 of 4,081": the printed page under the crosshair (#4). */
   function pageLine(data) {
     if (!view || !view.cells || !data.pages.length || typeof X.pageForCell !== 'function') return '';
@@ -2276,7 +2621,7 @@
       var d = dataOf(pp);
       var r = X.findPlace(d, input.value || '');
       if (!r || r.error) {
-        msg.textContent = (r && r.error) || 'I could not read that place.';
+        msg.textContent = (r && r.error) || 'That place could not be read. Try a column and a row, like 34 57.';
         msg.className = 'xs-find-msg is-off';
         fb('alert');
         return;
@@ -2701,7 +3046,7 @@
       try {
         var tot = d && view.stats ? oneTotal(d, view.stats) : null;
         Store.counted({ projectId: projectId, n: n, unit: unit || 'stitch',
-          part: e ? ((e.brand ? e.brand + ' ' : '') + (e.code || e.name || '')).trim() || undefined : undefined,
+          part: e ? (e.code ? brandCode(e) : (e.name || '')).trim() || undefined : undefined,
           total: tot ? tot.total : undefined });
       } catch (err) { /* recording never breaks a mark */ }
     }
@@ -2754,19 +3099,112 @@
     }
     var finishedAll = stats.total > 0 && stats.done >= stats.total;
 
+    var said = null;
     if (finishedColour !== null) {
       var entry = data.palette[finishedColour];
-      C.announce(paletteLabel(entry) + ' finished');
-      toast(paletteLabel(entry) + ' done ✓');
-      C.celebrate('part');
+      var firstOne = true;
+      for (var b = 0; b < stats.byColor.length; b++) {
+        if (b !== finishedColour && beforeByColor && beforeByColor[b] && beforeByColor[b].complete) { firstOne = false; break; }
+      }
+      said = firstOne && stats.byColor.length > 1
+        ? 'Your first colour is finished: ' + paletteLabel(entry) + ' ✓'
+        : paletteLabel(entry) + ' done ✓';
+      said = markMilestone({ kind: firstOne ? 'first-colour' : 'colour', text: said, project: p, name: paletteLabel(entry), celebrate: 'part' });
     }
     if (finishedAll && p.status !== 'finished') {
       Store.setStatus(projectId, 'finished');
-      C.celebrate('project');
-      toast('Every stitch is done 🎉');
+      markMilestone({ kind: 'project', text: 'Every stitch is done 🎉', project: p, celebrate: 'project' });
       C.render();
+      return { colour: finishedColour, all: true, milestone: null };
     }
-    return { colour: finishedColour, all: finishedAll };
+    /* wave L (crochet parity): a quarter, half and three quarters of the piece,
+       and a printed page finished, are said once each (remembered per project,
+       so Undo and re-marking never celebrate the same moment twice). */
+    var ms = finishedAll ? null : progressMilestone(projectId, data, beforeByColor, stats);
+    if (ms && !said) {
+      ms = markMilestone({ kind: /^Every stitch on /.test(ms) ? 'page' : 'progress', text: ms, project: p, celebrate: 'part' });
+    }
+    return { colour: finishedColour, all: finishedAll, milestone: ms };
+  }
+
+  /* round 3 (shell-ux §11): every celebration goes through ctx.milestone, so
+     the cadence, buzz, announcement and toast are the app's one way; an
+     older shell gets the same three things by hand. Returns the words used. */
+  function markMilestone(ev) {
+    if (C && typeof C.milestone === 'function') {
+      try { var w0 = C.milestone(ev); return typeof w0 === 'string' && w0 ? w0 : ev.text; } catch (e) { /* by hand below */ }
+    }
+    C.announce(ev.text);
+    toast(ev.text);
+    if (ev.celebrate) C.celebrate(ev.celebrate);
+    return ev.text;
+  }
+
+  var MILESTONE_PCTS = [25, 50, 75];
+
+  function milestoneMemo(projectId, patch) {
+    var s = Store.craftSettings(CRAFT) || {};
+    var all = isObj(s.milestones) ? s.milestones : {};
+    var mine = isObj(all[projectId]) ? all[projectId] : {};
+    if (patch) {
+      var next = {};
+      Object.keys(all).forEach(function (k) { next[k] = all[k]; });
+      var m2 = {};
+      Object.keys(mine).forEach(function (k) { m2[k] = mine[k]; });
+      Object.keys(patch).forEach(function (k) { m2[k] = patch[k]; });
+      next[projectId] = m2;
+      Store.setCraftSetting(CRAFT, 'milestones', next);
+      return m2;
+    }
+    return mine;
+  }
+
+  /** The words for a milestone just crossed (25 / 50 / 75 % or a page done), once each; else null. */
+  function progressMilestone(projectId, data, beforeByColor, stats) {
+    if (!stats || !(stats.total > 0)) return null;
+    var before = 0, after = 0;
+    for (var i = 0; i < stats.byColor.length; i++) {
+      after += stats.byColor[i].done || 0;
+      before += beforeByColor && beforeByColor[i] ? (beforeByColor[i].done || 0) : 0;
+    }
+    if (after <= before) return null;
+    var memo = milestoneMemo(projectId);
+    var out = null;
+    for (var k = MILESTONE_PCTS.length - 1; k >= 0; k--) {
+      var pc = MILESTONE_PCTS[k], line = stats.total * pc / 100;
+      if (before < line && after >= line && !memo['pct' + pc]) {
+        var patch = {};
+        patch['pct' + pc] = Date.now();
+        milestoneMemo(projectId, patch);
+        out = pc === 50 ? 'Halfway there: ' + comma(after) + ' of ' + comma(stats.total) + ' stitches 🎉'
+          : pc + '% of the piece is stitched: ' + comma(after) + ' of ' + comma(stats.total) + ' 🎉';
+        break;
+      }
+    }
+    if (out) return out;
+    /* a printed page finished (the page under the crosshair, where the work is) */
+    if (view && view.cells && data.pages && data.pages.length && typeof X.pageForCell === 'function') {
+      var pi = X.pageForCell(data.pages, view.cx, view.cy);
+      var pg = pi >= 0 ? data.pages[pi] : null;
+      if (pg && pg.region && !memo['page' + pi]) {
+        var r = pg.region, bb = view.bits.bytes, left = 0, any = 0;
+        for (var y = r.y; y < r.y + r.h && y < view.h && left === 0; y++) {
+          for (var x = r.x; x < r.x + r.w && x < view.w; x++) {
+            var ci = y * view.w + x;
+            if (view.cells[ci] < 0) continue;
+            any++;
+            if (!((bb[ci >> 3] >> (ci & 7)) & 1)) { left++; break; }
+          }
+        }
+        if (any && !left) {
+          var pp = {};
+          pp['page' + pi] = Date.now();
+          milestoneMemo(projectId, pp);
+          return 'Every stitch on ' + String(pg.label || ('page ' + (pi + 1))).replace(/^Page/, 'page') + ' is done ✓';
+        }
+      }
+    }
+    return null;
   }
 
   /** Feedback, milestones and the narrow re-sync after one counted stitch. */
@@ -3053,7 +3491,7 @@
     { id: 'cross', label: 'Crosses' },
     { id: 'back', label: 'Back' },
     { id: 'knots', label: 'Knots' },
-    { id: 'part', label: 'Parts' }
+    { id: 'part', label: 'Partial' }
   ];
   var LAYER_LIST = { back: 'back', knots: 'knots', part: 'part' };
   var LAYER_BITS = { back: 'backBits', knots: 'knotBits', part: 'partBits' };
@@ -3128,9 +3566,13 @@
         var layers = layers0;
         var hint = el('p', 'muted xs-hint');
 
+        /* wave L (xs-ux): the line under the chart says what the chosen tool
+           does, in one sentence, so a stitch, a run, a 10 × 10 block and a
+           whole colour are each found without a manual; the first time a tool
+           is picked it also says so out loud, once. */
         function setHint() {
           hint.textContent = (layer === 'cross'
-            ? 'Drag to pan, pinch or use the buttons to zoom, double-tap to fit. 📄 shows the PDF page for this spot, 🎯 finds the nearest stitch of this colour still to do.'
+            ? TOOL_HINT[tool] + ' Pinch or double-tap to zoom; 🎯 finds the nearest stitch of this colour still to do.'
             : 'Marking ' + LAYER_NOUNS[layer] + '. Tap one to mark it, or switch to Drag and sweep along them. ' +
               'Zoom in until the squares are big enough to see them.');
         }
@@ -3150,6 +3592,8 @@
         var seg = C.segmented(TOOLS, tool, function (v) {
           tool = v;
           saveViewState(projectId, { tool: v });
+          setHint();
+          firstUseOnce('tool-' + v, TOOL_HINT[v]);
         });
         seg.node.classList.add('xs-tool-seg');
         toolbar.appendChild(seg.node);
@@ -3194,12 +3638,30 @@
           openPageViewer(projectId, { x: at.x, y: at.y });
         });
         on(zNext, 'click', function () { findNextStitch(projectId, chart, findSeen); });
+        /* round 6 (tester #9): high contrast findable from the chart itself */
+        var zHc = button('btn ghost xs-hc-btn' + (highContrast() ? ' on' : ''), '◐', 'High-contrast chart: symbols on white, nothing told apart by colour alone');
+        zHc.title = 'Hard to tell colours apart? High contrast';
+        zHc.setAttribute('aria-pressed', highContrast() ? 'true' : 'false');
+        on(zHc, 'click', function () {
+          var nowOn = !highContrast();
+          Store.setCraftSetting(CRAFT, 'highContrast', nowOn);
+          zHc.classList.toggle('on', nowOn);
+          zHc.setAttribute('aria-pressed', nowOn ? 'true' : 'false');
+          if (view) {
+            view.img = null;
+            var hp2 = Store.project(projectId);
+            if (hp2) syncModel(dataOf(hp2));
+            redrawAll();
+          }
+          toast(nowOn ? 'High contrast on: zoom in to read each square’s symbol' : 'Colours back on the chart');
+        });
         zoomRow.appendChild(zOut);
         zoomRow.appendChild(zFit);
         zoomRow.appendChild(zIn);
         var proj0 = Store.project(projectId);
         if (proj0 && dataOf(proj0).pages.length) zoomRow.appendChild(zPage);
         zoomRow.appendChild(zNext);
+        zoomRow.appendChild(zHc);
         if (rowsAvailable(data)) {
           var zRows = button('btn ghost xs-find-next', '☰', 'Row by row');
           zRows.title = 'Row by row';
@@ -3248,6 +3710,29 @@
   }
 
   var TOOL_IDS = { tap: 1, paint: 1, block: 1, page: 1 };
+
+  /* wave L: one sentence per marking tool (the chart sheet's line, and the
+     once-only introduction the first time each is picked) */
+  var TOOL_HINT = {
+    tap: 'Tap: a tap marks one stitch done; tap it again to unmark it. One finger pans.',
+    paint: 'Drag: sweep a finger along a run of stitches to mark them all. Two fingers pan and zoom.',
+    block: '10×10: tap a square to mark this colour in its 10 × 10 block (Stitch mode can do the whole block).',
+    page: 'Whole colour: tap anywhere to mark every stitch of this colour; a big colour asks first.'
+  };
+
+  /** Say a feature's one sentence the first time it appears, once per device. */
+  function firstUseOnce(id, text) {
+    if (!text) return false;
+    var s = Store.craftSettings(CRAFT) || {};
+    var seen = isObj(s.seenHints) ? s.seenHints : {};
+    if (seen[id]) return false;
+    var next = {};
+    Object.keys(seen).forEach(function (k) { next[k] = seen[k]; });
+    next[id] = 1;
+    Store.setCraftSetting(CRAFT, 'seenHints', next);
+    toast(text, { ms: 5200 });
+    return true;
+  }
 
   /**
    * Write view details — the remembered zoom/pan, tool, layer, page, the
@@ -3612,8 +4097,13 @@
     if (!total) { toast('Nothing to change'); return; }
     view.img = null;
     commitBulk(projectId, changed, total, null, beforeByColor, flipped, value, pi);
-    toast((value ? 'Marked ' : 'Cleared ') + comma(Math.abs(total)) + ' stitches of ' +
-      paletteLabel(data.palette[pi]));
+    var said = (value ? 'Marked ' : 'Cleared ') + comma(Math.abs(total)) + ' stitches of ' + paletteLabel(data.palette[pi]);
+    /* wave L (shell-ux §2): a big change carries its own Undo, one tap away */
+    if (typeof C.undoToast === 'function') {
+      C.undoToast(said, function () {
+        if (Store.undo()) { if (view) view.img = null; C.render(); }
+      });
+    } else toast(said);
   }
 
   /** Mark (or unmark) a list of squares as one undo step (page, row, block). */
@@ -3752,7 +4242,7 @@
     var o = writtenOptsFor(ro, d);
     if (!X.WAVE_K) return o;
     o.done = true;
-    if (d.chart.w > 40) o.chunk = 10;
+    /* round 6 (tester #12): runs are no longer cut at every tenth column ("skip 10, skip 6" was one gap of 16) */
     var cx = clampInt(d.current.cx, 0, Math.max(0, d.chart.w - 1), 0);
     var cy = clampInt(d.current.cy, 0, Math.max(0, d.chart.h - 1), 0);
     if (scope === 'page' && typeof X.pageForCell === 'function') {
@@ -4046,7 +4536,7 @@
         try { lines.push(X.rowText(r, d, { names: 'code+name' })); } catch (e) { /* skip */ }
       });
       var text = lines.join('\n');
-      fallbackCopy(text, function () { toast('Copied ' + plural(all.rows.length, 'row') + ' as text'); });
+      fallbackCopy(text, function () { toast('Copied ' + plural(all.rows.length, 'row') + ' as text'); }, 'Row by row');
     }
 
     function optionsChanged() {
@@ -4186,6 +4676,20 @@
         }
 
         var totals = { low: 0, high: 0, have: 0, need: 0 };
+        /* round 4 (xs-core §6): an opt-in "≈ time to stitch" per colour, at the stitcher's own pace */
+        var perHour = null;
+        try { var pc0 = typeof Store.pace === 'function' ? Store.pace(projectId, { unit: 'stitch' }) : null; perHour = pc0 && pc0.perHour > 0 ? pc0.perHour : null; } catch (e0) { perHour = null; }
+        var showTime = !!(Store.craftSettings(CRAFT) || {}).showTime;
+        var cpRows = null;
+        if (showTime && perHour && typeof X.colourProgress === 'function') {
+          try { cpRows = X.colourProgress(data, { perHour: perHour, remaining: true }); } catch (e1) { cpRows = null; }
+        }
+        if (typeof X.colourProgress === 'function') {
+          body.appendChild(C.switchRow('≈ Time to stitch each colour',
+            perHour ? 'At your own pace (≈ ' + comma(Math.round(perHour)) + ' stitches an hour, from your sessions).'
+              : 'Appears once a few stitching sessions give your pace.',
+            showTime, function (v) { Store.setCraftSetting(CRAFT, 'showTime', !!v); C.closeAllSheets(); openFlossSheet(projectId); }));
+        }
         var list = el('div', 'list xs-floss-list');
         data.palette.forEach(function (e, i) {
           var st = stats.byColor[i] || { done: 0, total: 0 };
@@ -4196,7 +4700,7 @@
             over: data.fabric.over,
             strands: e.strands || data.strandsDefault
           });
-          if (e.skeins) { range.low = Math.max(range.low, e.skeins); range.high = Math.max(range.high, e.skeins); }
+          if (printedSkeins(e)) { range.low = Math.max(range.low, printedSkeins(e)); range.high = Math.max(range.high, printedSkeins(e)); }
           totals.low += range.low;
           totals.high += range.high;
           if (e.have) totals.have += 1; else if (range.high > 0) totals.need += 1;
@@ -4219,16 +4723,20 @@
             if (typeof X.skeinPlan === 'function') {
               var sp = X.skeinPlan({ stitchCount: count, count: data.fabric.count, over: data.fabric.over,
                 strands: e.strands || data.strandsDefault });
-              totals.mid = (totals.mid || 0) + Math.max(sp.mid || 0, e.skeins || 0);
-              sub.push('≈ ' + (e.skeins && e.skeins > sp.high ? plural(e.skeins, 'skein') + ' (from the key)' : sp.text));
+              totals.mid = (totals.mid || 0) + Math.max(sp.mid || 0, printedSkeins(e));
+              sub.push('≈ ' + (printedSkeins(e) && printedSkeins(e) > sp.high ? plural(printedSkeins(e), 'skein') + ' (from the pattern)' : sp.text + ' (the app’s estimate)'));
             } else {
               sub.push(range.low === range.high
                 ? plural(range.high, 'skein')
                 : range.low + '–' + range.high + ' skeins');
             }
-            sub.push((e.strands || data.strandsDefault) + ' strands');
+            var sN2 = strandsOf(e, data) || data.strandsDefault;
+            sub.push(sN2 + (sN2 === 1 ? ' strand' : ' strands'));
+            if (e.qtyUnit && e.qtyUnit !== 'skein') sub.push(qtyText(e));
           }
-          if (!e.hex || e.hex === '808080') sub.push('no colour data');
+          if (e.hexFrom === 'none' || !e.hex) { sub.push('colour not known'); sw.classList.add('is-unknown'); }
+          var cpr = cpRows ? cpRows.filter(function (r) { return r.i === i; })[0] : null;
+          if (cpr && cpr.time && cpr.time.text && !cpr.complete) sub.push(cpr.time.text);
           text.appendChild(el('span', 'xs-key-sub', sub.join(' · ')));
           var have = button('check xs-key-have', e.have ? '✓' : '', 'I own ' + paletteLabel(e));
           have.setAttribute('role', 'checkbox');
@@ -4310,56 +4818,111 @@
     });
   }
 
+  /* round 6 (release blocker, tester #1): ONE source of truth for skeins.
+     The number to buy is the range's middle (XStitch.skeinPlan's `mid`, the
+     Floss list's "buy N"), always with ≈ and what it assumes; the top of the
+     range is never presented as the number to buy (the shopping list said
+     "DMC 310 — 125 skeins" where the Floss list said buy 84). A count the
+     key itself prints (e.skeins) wins when it is higher. */
+  function skeinBuy(data, e, count) {
+    var o = { stitchCount: count || 0, count: data.fabric.count, over: data.fabric.over,
+      strands: e.strands || data.strandsDefault };
+    var r = typeof X.skeinPlan === 'function' ? X.skeinPlan(o) : null;
+    if (!r) {
+      var rr = X.skeinRange(o);
+      r = { low: rr.low, high: rr.high, mid: Math.max(rr.low, Math.round((rr.low + rr.high) / 2)) };
+    }
+    var buy = Math.max(r.mid || 0, printedSkeins(e), count > 0 ? 1 : 0);
+    return { low: r.low, high: Math.max(r.high, printedSkeins(e)), buy: buy, fromKey: !!(printedSkeins(e) && printedSkeins(e) >= (r.mid || 0)) };
+  }
+  /** "14-count, over two, 2 strands": what a skein figure assumes. */
+  function skeinAssumes(data, e) {
+    var f = data.fabric || {};
+    return (f.count ? f.count + '-count' : 'the fabric') + (f.over === 2 ? ' over two' : '') + ', ' +
+      ((e && e.strands) || data.strandsDefault || 2) + ' strands';
+  }
+
+  function shoppingListText(p) {
+    var data = dataOf(p);
+    var stats = statsOf(data);
+    var lines = [p.name + ' — floss to buy (≈, estimated from the chart: ' + skeinAssumes(data, null) + ')'];
+    var cpAll = null;
+    if (typeof X.colourProgress === 'function') { try { cpAll = X.colourProgress(data, {}); } catch (eCp) { cpAll = null; } }
+    var n = 0, total = 0;
+    data.palette.forEach(function (e, i) {
+      if (e.have || e.unresolved) return;
+      if (e.kind && e.kind !== 'cross') {
+        /* backstitch / knot threads: usually a cross colour too; one skein covers them */
+        var already = data.palette.some(function (o, j) { return j !== i && o.code === e.code && o.brand === e.brand && (o.kind || 'cross') === 'cross'; });
+        if (already) return;
+      }
+      var st = stats.byColor[i] || { total: 0 };
+      var sb = skeinBuy(data, e, st.total || e.stitchCount || 0);
+      /* xs-core §6: THE number is colourProgress()[i].skeins.buy when the engine gives it */
+      var cpi = cpAll ? cpAll.filter(function (r) { return r.i === i; })[0] : null;
+      if (cpi && cpi.skeins && cpi.skeins.buy > 0) sb = { low: cpi.skeins.low, high: cpi.skeins.high, buy: Math.max(cpi.skeins.buy, printedSkeins(e)), fromKey: !!(printedSkeins(e) && printedSkeins(e) >= cpi.skeins.buy) };
+      lines.push('- ' + brandCode(e) + (e.name ? ' ' + e.name : '') + ' — ≈ ' + plural(sb.buy, 'skein') +
+        (sb.fromKey ? ' (from the key)' : (sb.low !== sb.high ? ' (≈ ' + sb.low + '–' + sb.high + ')' : '')));
+      total += sb.buy;
+      n++;
+    });
+    lines.push('≈ ' + plural(total, 'skein') + ' in all. Buy towards the top of a range if the dye lot matters.');
+    return { text: lines.join('\n'), n: n, total: total };
+  }
+
   function copyShoppingList(projectId) {
     var p = Store.project(projectId);
     if (!p) return;
-    var data = dataOf(p);
-    var stats = statsOf(data);
-    var lines = [p.name + ' — floss to buy'];
-    var n = 0;
-    data.palette.forEach(function (e, i) {
-      if (e.have) return;
-      var st = stats.byColor[i] || { total: 0 };
-      var range = X.skeinRange({
-        stitchCount: st.total || e.stitchCount || 0,
-        count: data.fabric.count, over: data.fabric.over,
-        strands: e.strands || data.strandsDefault
-      });
-      if (!range.high) range.high = 1;
-      lines.push((e.brand ? e.brand + ' ' : 'DMC ') + e.code +
-        (e.name ? ' ' + e.name : '') + ' — ' + plural(range.high, 'skein'));
-      n++;
-    });
-    if (!n) { toast('You already own everything on this list'); return; }
-    var text = lines.join('\n');
+    var sl = shoppingListText(p);
+    if (!sl.n) { toast('You already own everything on this list'); return; }
+    var text = sl.text, n = sl.n;
     var done = function () { toast('Shopping list copied (' + plural(n, 'colour') + ')'); };
     if (navigator.share) {
-      navigator.share({ title: 'Floss shopping list', text: text }).then(done, function () { fallbackCopy(text, done); });
+      navigator.share({ title: 'Floss shopping list', text: text }).then(done, function () { fallbackCopy(text, done, 'Shopping list'); });
     } else {
-      fallbackCopy(text, done);
+      fallbackCopy(text, done, 'Shopping list');
     }
   }
 
-  function fallbackCopy(text, done) {
+  function fallbackCopy(text, done, title) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(done, function () { showTextSheet(text); });
+      navigator.clipboard.writeText(text).then(done, function () { showTextSheet(text, title); });
     } else {
-      showTextSheet(text);
+      showTextSheet(text, title);
     }
   }
 
-  function showTextSheet(text) {
+  /* round 6 (tester #18): a titled sheet with real Copy and Share buttons */
+  function showTextSheet(text, title) {
+    var ta = null;
+    var foot = [{ text: 'Close', cls: 'btn ghost', onClick: function (api) { api.close(); } }];
+    if (navigator.share) {
+      foot.push({ text: 'Share', cls: 'btn', onClick: function () {
+        navigator.share({ title: title || 'Thready or Not', text: text }).then(null, function () { /* the maker closed it */ });
+      } });
+    }
+    foot.push({ text: 'Copy', cls: 'btn primary', onClick: function () {
+      var ok = function () { toast('Copied'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(ok, function () {
+          try { ta.select(); document.execCommand('copy'); ok(); } catch (e) { toast('Select the text and copy it'); }
+        });
+      } else {
+        try { ta.select(); document.execCommand('copy'); ok(); } catch (e2) { toast('Select the text and copy it'); }
+      }
+    } });
     C.openSheet({
-      title: 'Copy this',
+      title: title || 'Copy this',
+      cls: 'sheet-xs-text',
       build: function (body) {
-        var ta = C.textArea(text, 'xs-copy-area');
+        body.appendChild(el('p', 'muted', 'Copy it into a note or a message, or share it.'));
+        ta = C.textArea(text, 'xs-copy-area');
         ta.readOnly = true;
         ta.rows = 12;
         body.appendChild(ta);
-        ta.focus();
         try { ta.select(); } catch (e) { /* ignore */ }
       },
-      footer: [{ text: 'Close', cls: 'btn primary', onClick: function (api) { api.close(); } }]
+      footer: foot
     });
   }
 
@@ -4396,8 +4959,12 @@
       var table = el('div', 'xs-size-table');
       X.sizeTable({ w: draft.w, h: draft.h, over: draft.over }, [11, 14, 16, 18]).forEach(function (r) {
         var row = el('div', 'xs-size-row');
-        row.appendChild(el('span', null, r.count + ' ct'));
-        row.appendChild(el('span', null, r.wIn + ' × ' + r.hIn + ' in'));
+        row.appendChild(el('span', null, r.count + ' ct' + (draft.over === 2 ? ' over two' : '')));
+        var q4 = function (v) {
+          var q = Math.round(v * 4) / 4, whole = Math.floor(q), fr = q - whole;
+          return String(whole) + (fr === 0.25 ? '¼' : fr === 0.5 ? '½' : fr === 0.75 ? '¾' : '');
+        };
+        row.appendChild(el('span', null, '≈ ' + q4(r.wIn) + ' × ' + q4(r.hIn) + ' in'));
         table.appendChild(row);
       });
       sizeBox.appendChild(table);
@@ -4729,7 +5296,9 @@
       /* the flag rides in a second write; Undo takes back both */
       Store.updateCraftData(projectId, function (cd) { setPageFlag(cd, i, true); }, { undo: false });
       fb('done');
-      toast('Marked ' + comma(plan.count) + ' stitches · ' + (pg.label || 'page') + ' done ✓');
+      var pgSaid = 'Marked ' + comma(plan.count) + ' stitches · ' + (pg.label || 'page') + ' done ✓';
+      if (typeof C.undoToast === 'function') C.undoToast(pgSaid, function () { if (Store.undo()) { if (view) view.img = null; C.render(); } });
+      else toast(pgSaid);
       if (after) after(true);
       C.render();
     });
@@ -5174,7 +5743,7 @@
               var lab = X.positionLabel(nb.x, nb.y, data.chart.w, data.chart.h);
               tip.appendChild(el('p', null, 'Next ' + paletteLabel(e) + ' in your direction: ' + lab.grid +
                 ' (block ' + (nb.bx + 1) + ',' + (nb.by + 1) + ', ' + comma(nb.left) + ' to do there).'));
-              var parkNext = button('btn ghost block', '📌 Park ' + (e.code ? (e.brand ? e.brand + ' ' : '') + e.code : 'it') + ' there');
+              var parkNext = button('btn ghost block', '📌 Park ' + (e.code ? brandCode(e) : 'it') + ' there');
               on(parkNext, 'click', function () {
                 Store.updateCraftData(projectId, function (cd) {
                   return X.parkAt(cd, { x: nb.x, y: nb.y, paletteIndex: pi, corner: corner, note: '' });
@@ -5453,12 +6022,15 @@
     var zone = null;
     var previewBox = null;
     var pdfHandle = null;    // the open pdf.js document, destroyed on close
+    var readSomething = false;   // round 6: a file was read in this sheet (the review was shown)
+    var closeAsked = false, dropOnClose = false;
 
     function setPreview(node) {
       if (!previewBox) return;
       clear(previewBox);
       if (node) previewBox.appendChild(node);
       previewBox.hidden = !node;
+      if (node) readSomething = true;
     }
 
     /* Wave J: a picture of a chart can be dropped, chosen or pasted here
@@ -5467,12 +6039,38 @@
     var pasteGuard = null;
 
     C.openSheet({
-      title: 'Import a chart',
+      title: 'Add your chart',
       cls: 'sheet-xs-import',
+      /* round 6 (tester #6, shell-ux confirmClose): ✕ / Escape on a review that
+         read something, with nothing imported yet, asks once; leaving removes
+         the empty project, so none is left behind */
+      confirmClose: function () {
+        closeAsked = true;
+        var pc = Store.project(projectId);
+        if (!readSomething || !pc) return null;
+        var dc = dataOf(pc);
+        if (hasChart(dc) || dc.palette.length || (dc.pages || []).length) return null;
+        return Promise.resolve(C.confirmSheet({
+          title: 'Leave without adding the chart?',
+          message: 'What was read is not kept. Leave, and the empty project “' + pc.name + '” is removed; stay to choose how to add it.',
+          cancelText: 'Stay',
+          confirmText: 'Leave',
+          danger: true
+        })).then(function (ok) { if (ok) dropOnClose = true; return ok; });
+      },
       build: function (body, api) {
+        /* wave L (xs-ux): one front door. What the project has now and the
+           next step first, then one place to drop / paste / choose anything
+           (it works out what it is), then "or tell it what you have". */
+        var have = importHave(dataOf(Store.project(projectId) || p));
+        var now = el('div', 'xs-import-now');
+        now.setAttribute('role', 'status');
+        now.appendChild(el('p', 'xs-import-have', have.line));
+        if (have.next) now.appendChild(el('p', 'xs-import-next', have.next));
+        body.appendChild(now);
         zone = C.pdfDropZone({
           label: pictures
-            ? 'Drop a cross-stitch PDF, an .oxs file or a picture of a chart here, or choose a file'
+            ? 'Drop, paste or choose anything you have: a PDF, a picture of the chart or of the key, or an .oxs file. It works out which it is.'
             : 'Drop a cross-stitch PDF or .oxs file here, or choose a file',
           accept: importAcceptList(),
           icon: '🧵',
@@ -5502,7 +6100,27 @@
         previewBox.hidden = true;
         body.appendChild(previewBox);
 
+        body.appendChild(el('h3', 'xs-h3 xs-import-or', 'Or tell it what you have'));
         var more = el('div', 'list xs-import-more');
+
+        /* One row per thing a stitcher might have, each with a one-line why.
+           Every row ends in the same review screens the drop leads to. */
+        function haveRow(icon, label, sub, cls, run) {
+          var b = el('button', 'menu-item xs-read-item' + (cls ? ' ' + cls : ''));
+          b.type = 'button';
+          b.appendChild(el('span', 'menu-icon', icon));
+          var t = el('span', 'xs-read-item-text');
+          t.appendChild(el('span', null, label));
+          t.appendChild(el('span', 'muted xs-read-item-sub', sub));
+          b.appendChild(t);
+          on(b, 'click', run);
+          more.appendChild(b);
+          return b;
+        }
+        function zoneInput() { return zone && zone.querySelector ? zone.querySelector('input[type="file"]') : null; }
+
+        haveRow('📄', 'A PDF pattern', 'The whole pattern file: the key is read from its text, the chart from its grid or its page pictures.',
+          'xs-have-pdf', function () { var zi = zoneInput(); if (zi) zi.click(); });
 
         if (pictures) {
           var picPick = document.createElement('input');
@@ -5516,17 +6134,13 @@
             picPick.value = '';
             if (f) handlePicture(projectId, f, setPreview);
           });
-          var picItem = el('button', 'menu-item xs-read-item');
-          picItem.type = 'button';
-          picItem.appendChild(el('span', 'menu-icon', '🖼'));
-          var picText = el('span', 'xs-read-item-text');
-          picText.appendChild(el('span', null, 'Read a picture of a chart'));
-          picText.appendChild(el('span', 'muted xs-read-item-sub',
-            'A screenshot or image with one square per stitch. You can also paste one here.'));
-          picItem.appendChild(picText);
-          on(picItem, 'click', function () { picPick.click(); });
-          more.appendChild(picItem);
+          haveRow('🖼', 'A picture of the chart', 'A screenshot or image with one square per stitch. You can also paste one here.',
+            'xs-have-chartpic', function () { picPick.click(); });
           more.appendChild(picPick);
+          if (keyReadAvailable()) {
+            haveRow('🔑', 'A picture of the colour key', 'The list of threads, as a screenshot or photo: codes, colours and counts.',
+              'xs-have-keypic', function () { pickKeyPicture(projectId); });
+          }
 
           /* A pasted screenshot (Ctrl+V / long-press Paste) reads like a drop,
              but only while this sheet is the one on top. */
@@ -5541,38 +6155,94 @@
           document.addEventListener('paste', pasteGuard);
         }
 
-        var photoItem = el('button', 'menu-item');
-        photoItem.type = 'button';
-        photoItem.appendChild(el('span', 'menu-icon', '📷'));
-        photoItem.appendChild(el('span', null, 'Make one from a photo'));
-        on(photoItem, 'click', function () { openPhotoSheet(projectId); });
-        more.appendChild(photoItem);
-
-        var handItem = el('button', 'menu-item');
-        handItem.type = 'button';
-        handItem.appendChild(el('span', 'menu-icon', '✎'));
-        handItem.appendChild(el('span', null, 'Enter it by hand'));
-        on(handItem, 'click', function () {
-          api.close();
-          openFabricSheet(projectId);
-        });
-        more.appendChild(handItem);
+        haveRow('💾', 'A chart file (.oxs)', 'From WinStitch, MacStitch, KXStitch, FlossCross or Cross Stitch Saga: the exact chart.',
+          'xs-have-oxs', function () { var zi = zoneInput(); if (zi) zi.click(); });
+        haveRow('📷', 'A photo to turn into a pattern', 'Your own photo becomes a new chart, in the DMC colours you choose.',
+          'xs-have-photo', function () { openPhotoSheet(projectId); });
+        haveRow('✎', 'Type the colours in by hand', 'A paper chart: add each thread from its key, then the size in Fabric & size.',
+          'xs-have-hand', function () {
+            api.close();
+            openColourEditor(projectId, -1);
+          });
 
         body.appendChild(more);
         body.appendChild(el('p', 'muted xs-import-note',
-          'Chart pages are rendered as images and saved with the project; Back up now includes them.'));
+          'Everything is read on this device; nothing is uploaded. Chart pages are kept as pictures with the project, ' +
+          'and Back up now includes them.'));
       },
       onClose: function () {
+        abortImportCtls();       // round 4: closing the sheet stops every read it started
         if (pasteGuard) document.removeEventListener('paste', pasteGuard);
         pasteGuard = null;
         if (zone && zone.destroy) zone.destroy();
         zone = null;
-        if (pdfHandle && pdfHandle.destroy) {
+        if (pdfHandle && pdfHandle.destroy && !pdfHandle.__xsKeep) {
           try { pdfHandle.destroy(); } catch (e) { /* ignore */ }
         }
         pdfHandle = null;
+        /* round 6 (tester #6): leaving a review that read something, with nothing
+           imported, asks once; an empty project is never left behind unasked */
+        if (dropOnClose) {
+          var pd = Store.project(projectId);
+          if (pd && !hasChart(dataOf(pd)) && !dataOf(pd).palette.length) {
+            Store.deleteProject(projectId);
+            try { Store.setActiveProject(null); } catch (e3) { /* the shell picks */ }
+            window.setTimeout(function () { C.render(); toast('Nothing was added; the empty project was removed'); }, 0);
+          }
+        } else if (readSomething && !closeAsked) window.setTimeout(function () { offerDropEmpty(projectId); }, 0);
       }
     });
+  }
+
+  /** round 6 (tester #6): a review closed with nothing imported: keep or delete the empty project, asked once. */
+  var dropAsked = {};
+  function offerDropEmpty(projectId) {
+    var p = Store.project(projectId);
+    if (!p || dropAsked[projectId]) return;
+    if (document.querySelector('dialog.sheet[open]')) return;          // a reader is still open on it
+    var d = dataOf(p);
+    if (hasChart(d) || d.palette.length || (d.pages || []).length) return;
+    dropAsked[projectId] = true;
+    Promise.resolve(C.confirmSheet({
+      title: 'Leave without adding the chart?',
+      message: 'Nothing was added to “' + p.name + '”. Keep it as an empty project to add the chart later, or delete it.',
+      confirmText: 'Delete the empty project',
+      cancelText: 'Keep it',
+      danger: true
+    })).then(function (ok) {
+      if (!ok || !Store.project(projectId)) return;
+      Store.deleteProject(projectId);
+      try { Store.setActiveProject(null); } catch (e) { /* the shell picks */ }
+      C.render();
+      toast('Deleted the empty project');
+    });
+  }
+
+  /**
+   * wave L: what this project already has, in a stitcher's words, and the one
+   * next step ("Add your chart" opens with it; the key-only toast uses it).
+   * @returns {{ line: string, next: string, key: number, chart: boolean, counts: boolean, pages: number }}
+   */
+  function importHave(data) {
+    var keyN = 0, counts = 0;
+    (data.palette || []).forEach(function (e) {
+      if (!e || e.unresolved) return;
+      if (e.code || e.name) keyN++;
+      if (e.keyCount > 0) counts++;
+    });
+    var chart = hasChart(data), pages = (data.pages || []).length;
+    var bits = [];
+    if (chart) bits.push('a ' + data.chart.w + ' × ' + data.chart.h + ' chart');
+    if (keyN) bits.push(plural(keyN, 'colour') + (counts ? (counts === keyN ? ' with their counts' : ' (' + counts + ' with counts)') : ''));
+    if (pages && !chart) bits.push(plural(pages, 'chart page') + ' as pictures');
+    var line = bits.length ? 'This project has ' + bits.join(', ') + '.' : 'This project is empty so far.';
+    var next = '';
+    if (!chart && !keyN && !pages) next = 'Start with whatever you have; you can add the rest after.';
+    else if (!chart && keyN) next = 'Next: add the chart (the PDF, a picture of the chart or an .oxs file). It is read against these colours.';
+    else if (!chart && pages) next = 'Next: read the chart from those pages, or add a picture of the chart.';
+    else if (chart && !keyN) next = 'Next: add the colour key, so the chart has thread codes and can be checked.';
+    else if (chart && !counts) next = 'The key gives no stitch counts, so the chart cannot be checked. A key with counts can be added any time.';
+    return { line: line, next: next, key: keyN, chart: chart, counts: counts > 0, pages: pages };
   }
 
   /* ---- OXS ------------------------------------------------------------ */
@@ -5731,12 +6401,32 @@
     toast('Image-only mode · your per-colour totals were kept', { ms: 4200 });
   }
 
+  /* wave L (xs-ux): the readers' notes in a stitcher's words (the engine's
+     short codes stay what they are; this only changes what is shown) */
+  var PLAIN_WARN = {
+    'cloth palette entry skipped': 'The file’s fabric colour is the background, not a thread, so it is not in the key.',
+    'no <properties> element': 'The file does not give its size or fabric; both were worked out from the stitches.',
+    'stitch with an unknown palette index': 'A few stitches name a colour the file does not list; they were left out.',
+    'bad colour value in the palette': 'One colour in the file has no readable shade; a grey stands in for it on screen.',
+    'chart size missing, inferred from the stitches': 'The file gives no chart size, so it was worked out from the stitches (≈).',
+    'symbols unreadable': 'The chart’s own symbols could not be read, so the app uses its own set.',
+    'design size not stated': 'The pattern does not print its size in stitches.'
+  };
+  function plainWarning(w) {
+    var s = String(w || '');
+    if (PLAIN_WARN[s]) return PLAIN_WARN[s];
+    var m = /^unknown objecttype "(.+)"$/.exec(s);
+    if (m) return 'One kind of object in the file (“' + m[1] + '”) is not a stitch the app knows, so it was left out.';
+    s = itVoice(s);
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
   function warningList(title, warnings, muted) {
     var box = el('div', 'xs-warnings');
     box.appendChild(el('p', muted ? 'muted' : null, title));
     if (warnings && warnings.length) {
       var ul = el('ul', 'xs-warn-list');
-      warnings.slice(0, 8).forEach(function (w) { ul.appendChild(el('li', null, w)); });
+      warnings.slice(0, 8).forEach(function (w) { ul.appendChild(el('li', null, plainWarning(w))); });
       box.appendChild(ul);
     }
     return box;
@@ -5768,12 +6458,30 @@
     return n;
   }
 
-  function handlePdfText(projectId, res, handle, setPreview) {
+  function handlePdfText(projectId, res, handle, setPreview, layoutKey) {
     var key;
     try { key = X.parseKey(res.text || ''); } catch (e) { key = null; }
     if (!key) {
       setPreview(el('p', 'muted', 'That PDF could not be read.'));
       return;
+    }
+    /* round 6 (xs-core round 3): the key is also read from the page layout
+       (rows stay whole where the reading-order text drops or splits one: the
+       FQS sampler's "2000 Light Sand"), and the better of the two is used */
+    var doc0 = handle && handle.doc ? handle.doc : null;
+    if (layoutKey === undefined && doc0 && typeof X.readKeyFromPdf === 'function' && typeof X.betterKey === 'function') {
+      var lctl = newImportCtl();
+      var waitP = el('p', 'muted', 'Reading the key from the page layout too…');
+      waitP.setAttribute('role', 'status');
+      setPreview(waitP);
+      Promise.resolve(X.readKeyFromPdf(doc0, { signal: lctl.signal })).then(function (lr) {
+        if (aborted(lctl.signal)) return;
+        handlePdfText(projectId, res, handle, setPreview, lr && lr.ok && lr.key ? lr.key : null);
+      }, function () { if (!aborted(lctl.signal)) handlePdfText(projectId, res, handle, setPreview, null); });
+      return;
+    }
+    if (layoutKey) {
+      try { key = X.betterKey(key, layoutKey) || key; } catch (eBK) { /* keep the text key */ }
     }
     var soup = cleanKeyNames(key.entries);
     var edits = { entries: key.entries.slice(), fabric: key.fabric, design: key.design, strands: key.strandsDefault };
@@ -5784,7 +6492,21 @@
     /* xs-audit: a key whose names came back as chart-symbol soup was not read cleanly */
     if (level === 'good' && soup) level = 'ok';
     band.classList.add('xs-conf-' + level);
-    if (level === 'good') {
+    /* wave L (round 2): a key in a brand the app has no colours for reads
+       cleanly but every swatch is "not known": say both, and what still works */
+    var unknownN = key.entries.filter(function (e) { return !e.hex; }).length;
+    if (level === 'good' && unknownN && unknownN === key.entries.length) {
+      var brands0 = key.entries.map(function (e) { return e.brand || e.brandPrinted || ''; }).filter(Boolean);
+      var b0 = brands0.length ? brands0[0] : 'this brand';
+      var hasSym0 = key.entries.some(function (e) { return !!e.symbol; });
+      var hasCnt0 = key.entries.some(function (e) { return e.stitchCount > 0; });
+      band.textContent = 'Read the key: ' + plural(key.entries.length, b0 + ' thread') +
+        (hasSym0 && hasCnt0 ? ', with their symbols and counts. ' : hasSym0 ? ', with their symbols. ' : hasCnt0 ? ', with their counts. ' : '. ') +
+        'Their colours are not known (the app has no ' + b0 + ' colour list and the key gives no DMC match), so the swatches are ' +
+        'hatched' + (hasCnt0 ? '; the chart, the counts and the check all still work.' : '; the chart and the counting still work.');
+      level = 'ok';
+      band.className = 'xs-confidence xs-conf-ok';
+    } else if (level === 'good') {
       band.textContent = 'Read the key cleanly — ' + plural(key.entries.length, 'colour') + ' found.';
     } else if (level === 'ok' && soup) {
       band.textContent = 'Read the key (' + plural(key.entries.length, 'colour') + '), but ' + plural(soup, 'name') +
@@ -5796,20 +6518,52 @@
       band.textContent = 'These pages are pictures, so there is no text to read. The chart pages are ' +
         'here; ' + (handle && readerAvailable() ? 'read the chart from the page pictures below, or add colours by hand.' : 'add colours by hand or from a photo.');
     } else {
-      band.textContent = 'I couldn’t find a colour key in this PDF. The chart pages are here; ' +
+      band.textContent = 'No colour key was found in this PDF. The chart pages are here; ' +
         (handle && readerAvailable() ? 'read the chart from the page pictures below, or add colours by hand.' : 'add colours by hand or from a photo.');
     }
     card.appendChild(band);
+    /* wave L (xs-ux): no key read from the text (picture pages, or an Anchor /
+       AuriFloss key the reader does not know): the fix is one tap away. A
+       screenshot of the key page is read by the key reader. */
+    if (!key.entries.length && keyReadAvailable()) {
+      var keyPic = button('btn block xs-pdf-keypic', '🔑 Read the key from a picture of it');
+      on(keyPic, 'click', function () { pickKeyPicture(projectId); });
+      card.appendChild(keyPic);
+      card.appendChild(el('p', 'muted xs-read-note', 'Take a screenshot of the page with the colour key (the list of threads), then choose it here.'));
+    }
 
     var meta = el('p', 'muted');
     var mBits = [];
+    /* round 7 (xs-core round 4, `from`): a printed fact as printed; a worked-out
+       one with ≈ and how; the app's usual said as such, never as the pattern's */
+    var fromK = key.from || {};
+    var USUAL = ' (the app’s usual: the pattern does not say)';
+    function provenance(field, text, how) {
+      if (fromK[field] === 'app') return text + USUAL;
+      if (fromK[field] === 'worked-out') return '≈ ' + text + ' (worked out' + (how ? ' from ' + how : '') + ')';
+      return text;
+    }
     if (key.design.w && key.design.h) mBits.push(key.design.w + ' × ' + key.design.h + ' stitches');
-    if (key.fabric.count) mBits.push(key.fabric.count + ' ct' + (key.fabric.kind ? ' ' + key.fabric.kind : ''));
-    if (key.fabric.over === 2) mBits.push('over 2');
-    if (key.strandsDefault) mBits.push(key.strandsDefault + ' strands');
+    if (key.fabric.count) mBits.push(provenance('fabricCount', key.fabric.count + ' ct' + (key.fabric.kind ? ' ' + key.fabric.kind : ''), 'the holes per inch'));
+    if (key.fabric.over === 2) mBits.push(provenance('over', 'over 2', 'the finished size'));
+    else if (fromK.over === 'app' && (key.fabric.kind === 'linen' || key.fabric.kind === 'evenweave')) mBits.push('over 1' + USUAL);
+    if (key.strandsDefault) mBits.push(provenance('strands', key.strandsDefault + ' strands'));
+    if (key.bsStrands && key.entries.some(function (e) { return e.kind === 'back'; })) mBits.push(provenance('bsStrands', 'backstitch in ' + plural(key.bsStrands, 'strand')));
+    if (key.knotStrands && key.entries.some(function (e) { return e.kind === 'knot'; })) mBits.push(provenance('knotStrands', 'knots in ' + plural(key.knotStrands, 'strand')));
     if (key.stitchesUsed.length) mBits.push(key.stitchesUsed.join(', '));
     meta.textContent = mBits.join(' · ') || 'No fabric or size line found.';
     card.appendChild(meta);
+    /* round 7 (`mentions`): what the pattern says it contains, before any chart is read */
+    if (Array.isArray(key.mentions) && key.mentions.length) {
+      var seenM = {}, whats = [];
+      key.mentions.forEach(function (m) { if (m && m.what && !seenM[m.what]) { seenM[m.what] = 1; whats.push(m); } });
+      var mp = el('details', 'xs-mentions');
+      mp.appendChild(el('summary', null, 'The pattern says it contains: ' + whats.map(function (m) { return m.what; }).join(', ')));
+      var ml = el('ul', 'xs-mentions-lines');
+      whats.forEach(function (m) { if (m.line) ml.appendChild(el('li', null, '“' + m.line + '”')); });
+      mp.appendChild(ml);
+      card.appendChild(mp);
+    }
 
     if (key.entries.length) {
       var list = el('div', 'list xs-key-preview');
@@ -5819,14 +6573,18 @@
         sw.style.background = e.hex ? '#' + e.hex : 'transparent';
         if (e.hex) sw.style.color = X.symbolInk(e.hex) === 'light' ? '#fff' : '#111';
         var txt = el('span', 'xs-key-text');
-        txt.appendChild(el('span', 'xs-key-code', (e.brand ? e.brand + ' ' : '') + e.code + (e.name ? ' · ' + e.name : '')));
+        txt.appendChild(el('span', 'xs-key-code', paletteLabel(e)));
         var sub = [];
         if (e.stitchCount) sub.push(comma(e.stitchCount) + ' sts');
-        if (e.strands) sub.push(e.strands + ' strands');
-        if (e.skeins) sub.push(plural(e.skeins, 'skein'));
+        var sR = e.kind === 'back' ? (e.strands || key.bsStrands) : e.kind === 'knot' ? (e.strands || key.knotStrands) : e.strands;
+        if (sR) sub.push(plural(sR, 'strand'));
+        if (qtyText(e)) sub.push(qtyText(e));
         if (KIND_LABEL[e.kind]) sub.push(KIND_LABEL[e.kind]);
-        if (!e.hex) sub.push('no colour data');
+        if (!e.hex) { sub.push('colour not known'); sw.classList.add('is-unknown'); }
+        else if (colourSource(e)) sub.push(colourSource(e));
         txt.appendChild(el('span', 'xs-key-sub', sub.join(' · ')));
+        var alt0 = altLine(e) || (e.fromMaterials ? 'from the materials list: check its symbol and stitch type on the key' : '');
+        if (alt0) txt.appendChild(el('span', 'xs-key-src', alt0));
         row.appendChild(sw);
         row.appendChild(txt);
         var drop = button('xs-key-edit', '✕', 'Leave this row out');
@@ -5843,7 +6601,14 @@
       if (key.entries.length > 60) card.appendChild(el('p', 'muted', 'Showing the first 60 rows.'));
     }
 
-    if (key.warnings.length) card.appendChild(warningList('Notes', key.warnings, true));
+    /* round 6 (tester #14): "N colour names could not be read" is a worry for nothing when every row
+       has its name from the DMC list anyway */
+    var allNamed = key.entries.every(function (e) {
+      return !!e.name || (e.brand && e.brand !== 'DMC') ||
+        !!(typeof X.flossFor === 'function' && e.code && X.flossFor(e.brand || 'DMC', e.code));
+    });
+    var notes0 = key.warnings.filter(function (wv) { return !(allNamed && /colour names? could not be read \(chart symbols/.test(wv)); });
+    if (notes0.length) card.appendChild(warningList('Notes', notes0, true));
 
     var progressLine = el('p', 'muted xs-render-progress');
     progressLine.hidden = true;
@@ -5857,7 +6622,7 @@
         go.disabled = false;
       }, function () {
         go.disabled = false;
-        toast('Something went wrong reading those pages');
+        toast('Those pages could not all be drawn. The key and chart that were read are kept; add the PDF again to try the pages.', { ms: 6000 });
       });
     });
     card.appendChild(go);
@@ -5908,7 +6673,62 @@
         'It only works on charts that draw every stitch as a coloured square.'));
       if (picWrap) picWrap.hidden = true;
     }
+    /* round 4 (xs-core §2–3b): charts printed as symbols. A key in another
+       brand with no symbols printed (Anchor / Yarnspirations) is read by the
+       shapes it draws; any other key, by the symbol font over tinted squares
+       (magazine charts). Same review and the same check as the grid read. */
+    var ents = key.entries || [];
+    /* round 6: drawn symbols are the Anchor / Yarnspirations look; an AuriFloss key with picture pages (the FQS sampler) is not */
+    var drawnLikely = ents.length > 0 && ents.every(function (e) { return e.brand === 'Anchor' && !e.symbol; });
+    /* a symbol-font chart is text on the chart pages: not when only the key page has text (picture pages) */
+    var nPages = (Array.isArray(res.pages) ? res.pages.length : res.pages) || res.pagesTotal || 0, textPages = nPages - ((res.emptyPages || []).length);
+    var symPlausible = !nPages || (nPages <= 1 ? textPages >= 1 : textPages >= 2);
+    var symReader = handle && ents.length
+      ? (drawnLikely && typeof X.readDrawnSymbolChart === 'function' ? 'drawn'
+        : (typeof X.readSymbolChart === 'function' && symPlausible ? 'symbols' : null)) : null;
+    if (symReader) {
+      var symBox = el('div', 'xs-beta-box');
+      symBox.hidden = true;
+      var symBtn = button('btn ghost block xs-beta-btn xs-sym-btn', symReader === 'drawn'
+        ? '✏️ Read the chart from its drawn symbols' : '🔣 Read the chart from its symbols');
+      on(symBtn, 'click', function () {
+        symBtn.disabled = true;
+        go.disabled = true;
+        runGridBeta(handle, key, symBox, function (res) {
+          applyPdf(projectId, edits, key, handle, progressLine, res);
+        }, symReader).then(function () {
+          symBtn.disabled = false;
+          go.disabled = false;
+        });
+      });
+      card.appendChild(symBtn);
+      card.appendChild(symBox);
+      card.appendChild(el('p', 'muted xs-import-note', symReader === 'drawn'
+        ? 'For charts that print a black symbol in each square (the key draws each thread’s symbol): every square is matched to the key by its shape; squares that are not clearly one symbol are marked “?” for you to choose.'
+        : 'For charts printed with a symbol in each square: every square is read by its symbol and checked against its colour; squares where the two disagree are shown.'));
+    }
     if (picWrap) card.appendChild(picWrap);
+
+    /* round 6 (tester #7): the strongest action reads the chart from the PDF
+       already given. "Import the key and pages" reads no chart, so when a
+       reader is on offer it is the quiet choice and says so; the reader
+       that fits this PDF is the primary button. */
+    var mainReader = card.querySelector('.xs-beta-btn:not(.xs-sym-btn)') && gridIsWorthTrying(key) ? card.querySelector('.xs-beta-btn:not(.xs-sym-btn)')
+      : (card.querySelector('.xs-sym-btn') || (picWrap && !picWrap.hidden ? picWrap.querySelector('.xs-beta-btn') : null));
+    if (mainReader && key.entries.length) {
+      mainReader.classList.remove('ghost');
+      mainReader.classList.add('primary', 'xs-main-reader');
+      go.classList.remove('primary');
+      go.classList.add('ghost');
+      go.textContent = 'Key and pages only, no chart (count each colour yourself)';
+      /* the reader first, the key-only import after it */
+      var anchorNode = mainReader;
+      if (anchorNode.parentNode === card) {
+        var boxAfter = anchorNode.nextElementSibling;          // its result box goes with it
+        card.insertBefore(anchorNode, go);
+        if (boxAfter && boxAfter.classList.contains('xs-beta-box')) card.insertBefore(boxAfter, go);
+      } else if (picWrap && picWrap.contains(anchorNode)) card.insertBefore(picWrap, go);
+    }
 
     setPreview(card);
   }
@@ -5921,14 +6741,17 @@
          cross-stitch default. */
       var own = e.kind === 'back' ? key.bsStrands : e.kind === 'knot' ? key.knotStrands : null;
       return {
-        i: i, symbol: e.symbol || '', brand: e.brand || 'DMC', code: e.code,
+        i: i, symbol: e.symbol || '', brand: brandOf(e), code: e.code,
         name: e.name || '', hex: e.hex || '808080',
-        strands: e.strands || own || edits.strands || 2, bsStrands: key.bsStrands || 1,
+        /* round 6: a backstitch or knot row takes the strands the key prints for that technique first */
+        strands: own || e.strands || edits.strands || 2, bsStrands: (e.kind === 'back' && own) || key.bsStrands || 1,
         kind: e.kind || 'cross', blendWith: null,
         stitchCount: e.stitchCount || 0, skeins: e.skeins || 0, have: false
       };
     });
+    palette.forEach(function (pe, i) { carryKeyMeta(pe, source[i]); });
     if (grid && grid.ok) palette.forEach(function (pe, i) { keepReadFields(pe, source[i]); });
+    keepPatternSymbols(palette, grid, edits.entries);
     letterPalette(palette);
     var gridInfo = grid && grid.ok ? gridSourceCheck(grid) : null;
     var orn = grid && grid.ok ? ornamentsOf(grid, palette) : null;
@@ -5982,6 +6805,12 @@
 
     if (view) { view.img = null; view.cellsKey = null; view.doneKey = null; view.paletteKey = null; }
     C.render();
+    /* xs-core round 3: a symbol-font chart keeps the key's own letters; its font's shapes cannot be drawn yet: said once */
+    if (grid && grid.ok && grid.source === 'symbol-pdf') {
+      window.setTimeout(function () {
+        firstUseOnce('symbol-font', 'The chart and key show the pattern’s own symbols as the letters its key prints (Z, J, Q …). The pattern draws them in its own symbol font, which cannot be shown yet, so a symbol may look different from your paper; the letter is the same.');
+      }, 4600);
+    }
 
     if (!handle || typeof handle.renderPage !== 'function') {
       C.closeAllSheets();
@@ -5992,15 +6821,25 @@
     /* Wave F (04 #3): the grid reader winning ADDS a chart; the page images
        are rendered and kept exactly as for a key-only import, and each one
        records which stitches it prints so the chart can flip to it. */
+    /* wave L: the key and chart are in now; close the sheet and draw the
+       pages in the background (the band on the project screen says how far) */
+    handle.__xsKeep = true;
+    C.closeAllSheets();
+    C.render();
+    fb('done');
+    var bits0 = [];
+    var threadKeys = {};
+    palette.forEach(function (pe) { if (!pe.unresolved && pe.code) threadKeys[(pe.brand || '') + ' ' + pe.code] = 1; });
+    var nThreads = Object.keys(threadKeys).length;
+    if (nThreads) bits0.push(plural(nThreads, 'thread'));
+    if (grid && grid.ok) bits0.push(grid.w + ' × ' + grid.h + ' stitches read from the chart');
+    else if (key.design.w) bits0.push(key.design.w + ' × ' + key.design.h + ' stitches');
+    toast((bits0.length ? 'Added ' + bits0.join(' · ') + '. ' : '') + 'Drawing the ' + plural(Math.min(totalPages, MAX_PAGES), 'page') + ' now; you can start stitching.', { ms: 4200 });
     return renderPages(projectId, handle, key, progressLine,
       grid && grid.ok ? grid.regions : null).then(function (pages) {
-      C.closeAllSheets();
-      C.render();
-      fb('done');
-      var bits = ['Read ' + plural(pages, 'page')];
-      if (palette.length) bits.push(plural(palette.length, 'colour'));
-      if (grid && grid.ok) bits.push(grid.w + ' × ' + grid.h + ' stitches from the grid');
-      else if (key.design.w) bits.push(key.design.w + ' × ' + key.design.h + ' stitches');
+      if (C.render) C.render();
+      if (!pages) return;
+      var bits = [pages === 1 ? 'The chart page is drawn' : 'All ' + plural(pages, 'page') + ' drawn'];
       toast(bits.join(' · '), { ms: totalPages > MAX_PAGES ? 5200 : 3200 });
       if (totalPages > MAX_PAGES) {
         // A 72-page chart would be ~20 MB of images, so only the first 40 are
@@ -6042,12 +6881,52 @@
     return null;
   }
 
+  /* wave L (xs-ux): drawing the pages of a big PDF (≈ 5 s a page) is never
+     silent and never in the way. The import sheet closes as soon as the key
+     and chart are in, so the chart is usable at once; a band on the project
+     screen says "Drawing the chart pages: 7 of 22 · about 1 min left" (the
+     estimate only once two pages are done) with Stop, which keeps the pages
+     drawn so far. One job at a time. */
+  var pageJob = null;
+
+  function pageJobWords(j) {
+    if (!j) return '';
+    var s = 'Drawing the chart pages: ' + j.done + ' of ' + j.total;
+    if (j.times.length >= 2 && j.done < j.total) {
+      var per = 0;
+      j.times.forEach(function (t) { per += t; });
+      per /= j.times.length;
+      var left = Math.round(per * (j.total - j.done) / 1000);
+      s += left < 50 ? ' · under a minute left' : ' · about ' + Math.max(1, Math.round(left / 60)) + ' min left';
+    } else if (j.done < j.total) {
+      s += ' · working out how long';
+    }
+    return s;
+  }
+
+  function syncPageJob() {
+    if (!view || view.destroyed || !view.nodes || !view.nodes.pageJob) return;
+    var n = view.nodes, j = pageJob;
+    var on2 = !!(j && j.projectId === view.projectId && !j.finished);
+    n.pageJob.hidden = !on2;
+    if (!on2) return;
+    n.pageJobText.textContent = pageJobWords(j);
+    n.pageJobFill.style.width = Math.round(100 * j.done / Math.max(1, j.total)) + '%';
+    n.pageJobBar.setAttribute('aria-valuenow', String(Math.round(100 * j.done / Math.max(1, j.total))));
+    n.pageJobBar.setAttribute('aria-valuetext', n.pageJobText.textContent);
+    n.pageJobStop.disabled = !!j.stop;
+  }
+
   function renderPages(projectId, handle, key, progressLine, regions) {
     var total = Math.min(handle.numPages || 0, MAX_PAGES);
     if (!total || !window.BlobStore || !window.BlobStore.available()) return Promise.resolve(0);
     var pages = [];
     var chain = Promise.resolve();
     progressLine.hidden = false;
+    if (pageJob && !pageJob.finished) { pageJob.stop = true; pageJob.superseded = true; }   // a newer import wins
+    var job = pageJob = { projectId: projectId, done: 0, total: total, times: [], stop: false, finished: false,
+      ctl: typeof window.AbortController === 'function' ? new window.AbortController() : null };
+    syncPageJob();
 
     var allPages = handle.numPages || 0;
     if (allPages > total) {
@@ -6057,9 +6936,14 @@
 
     function step(n) {
       return function () {
-        progressLine.textContent = 'Rendering page ' + n + ' of ' + total +
+        if (job.stop) return null;
+        var t0 = Date.now();
+        progressLine.textContent = 'Drawing page ' + n + ' of ' + total +
           (allPages > total ? ' (of ' + allPages + ')' : '') + '…';
-        return handle.renderPage(n, { maxWidth: 1400 }).then(function (canvas) {
+        var ro = { maxWidth: 1400 };
+        if (job.ctl) ro.signal = job.ctl.signal;
+        return handle.renderPage(n, ro).then(function (canvas) {
+          if (job.stop || !canvas) return null;
           return new Promise(function (resolve) {
             var key2 = 'p:' + projectId + ':chartpage:' + (n - 1);
             var done = function (blob) {
@@ -6081,14 +6965,34 @@
             if (canvas.toBlob) canvas.toBlob(done, 'image/jpeg', 0.82);
             else done(null);
           });
-        }, function () { /* one bad page should not stop the rest */ });
+        }, function () { /* one bad page should not stop the rest */ }).then(function () {
+          job.done = n;
+          job.times.push(Date.now() - t0);
+          if (job.times.length > 6) job.times.shift();
+          syncPageJob();
+        });
       };
     }
     for (var n = 1; n <= total; n++) chain = chain.then(step(n));
 
     return chain.then(function () {
       progressLine.hidden = true;
-      if (!pages.length) return 0;
+      var stopped = job.stop;
+      if (job.superseded) {
+        job.finished = true;
+        if (handle.destroy) { try { handle.destroy(); } catch (e1) { /* ignore */ } }
+        return 0;
+      }
+      job.finished = true;
+      if (pageJob === job) pageJob = null;
+      syncPageJob();
+      if (stopped && pages.length) {
+        toast('Stopped: ' + plural(pages.length, 'page') + ' of ' + total + ' kept. Add the PDF again for the rest.', { ms: 5200 });
+      }
+      if (!pages.length) {
+        if (handle.destroy) { try { handle.destroy(); } catch (e0) { /* ignore */ } }
+        return 0;
+      }
       pages.sort(function (a, b) { return a.n - b.n; });
       Store.updateCraftData(projectId, function (cd) {
         cd.pages = pages;
@@ -6106,11 +7010,11 @@
   /** A parseKey-shaped object built back out of the palette we already have. */
   function keyFromPalette(data) {
     var entries = data.palette.map(function (e) {
-      return {
-        symbol: e.symbol || '', brand: e.brand || 'DMC', code: e.code, name: e.name || '',
-        hex: e.hex || null, strands: e.strands || data.strandsDefault,
+      return carryKeyMeta({
+        symbol: e.symbol || '', brand: brandOf(e), code: e.code, name: e.name || '',
+        hex: e.hexFrom === 'none' ? null : (e.hex || null), strands: e.strands || data.strandsDefault,
         stitchCount: e.stitchCount || null, skeins: e.skeins || null, kind: e.kind || 'cross'
-      };
+      }, e);
     });
     return {
       entries: entries, strandsDefault: data.strandsDefault,
@@ -6137,9 +7041,50 @@
 
   /** Symbols for a freshly imported palette: one per shape family before any
       family repeats (#1), and "?" on a colour the read could not name. */
+  /** A symbol read's own glyph per key row (keyMarks.chars) onto rows that came without one. */
+  function keepPatternSymbols(palette, res, keyEntries) {
+    /* the key's own printed symbol for the same thread (the review showed it) */
+    (keyEntries || []).forEach(function (ke) {
+      if (!ke || !ke.symbol || !ke.code) return;
+      for (var j = 0; j < palette.length; j++) {
+        var pe = palette[j];
+        if (!pe.symbol && pe.code === ke.code && (pe.brand || 'DMC') === (ke.brand || 'DMC') && (pe.kind || 'cross') === (ke.kind || 'cross')) { pe.symbol = String(ke.symbol); break; }
+      }
+    });
+    var chars = res && res.keyMarks && Array.isArray(res.keyMarks.chars) ? res.keyMarks.chars : null;
+    if (!chars) return palette;
+    for (var i = 0; i < palette.length && i < chars.length; i++) {
+      if (!palette[i].symbol && chars[i] && String(chars[i]).length <= 2) palette[i].symbol = String(chars[i]);
+    }
+    return palette;
+  }
+
   function letterPalette(palette) {
+    /* round 6 (release blocker, tester #2): the pattern's own symbols are kept.
+       A symbol the key printed for a row (robin: Z J Q c l n …) stays on that
+       row; the app's set fills only the rows that came with none, never a
+       letter the pattern already uses. */
+    var orig = palette.map(function (e) { return e && e.symbol ? String(e.symbol) : ''; });
+    var used = {};
+    orig.forEach(function (s, i) { if (s && !palette[i].unresolved) used[s] = (used[s] || 0) + 1; });
     try { X.assignSymbols(palette, { distinct: true }); } catch (e) { X.assignSymbols(palette); }
-    for (var i = 0; i < palette.length; i++) if (palette[i].unresolved) palette[i].symbol = '?';
+    var taken = {};
+    for (var i = 0; i < palette.length; i++) {
+      if (orig[i] && used[orig[i]] === 1 && !palette[i].unresolved) { palette[i].symbol = orig[i]; taken[orig[i]] = true; }
+    }
+    /* an app symbol that collides with a kept pattern symbol is moved on */
+    var spare = ['◆', '★', '▲', '■', '●', '♥', '♣', '♠', '✚', '✖', '⬟', '⬢', '◐', '◑', '⊕', '⊗', '⊞', '⊟'];
+    for (var j = 0; j < palette.length; j++) {
+      if (orig[j] && used[orig[j]] === 1) continue;
+      var s0 = palette[j].symbol;
+      if (s0 && taken[s0]) {
+        var pick = '';
+        for (var q = 0; q < spare.length; q++) if (!taken[spare[q]] && !palette.some(function (o) { return o.symbol === spare[q]; })) { pick = spare[q]; break; }
+        palette[j].symbol = pick || s0;
+      }
+      if (palette[j].symbol) taken[palette[j].symbol] = true;
+    }
+    for (var k = 0; k < palette.length; k++) if (palette[k].unresolved) palette[k].symbol = '?';
     return palette;
   }
 
@@ -6202,6 +7147,17 @@
    * -> { back, knots, part, unmatched } | null
    */
   function ornamentsOf(res, palette) {
+    /* round 4 (xs-core §2–3b): the symbol readers hand back backstitch,
+       knots / beads and fractionals already matched to key rows (`i`) */
+    if (res && (Array.isArray(res.back) || Array.isArray(res.knots) || Array.isArray(res.part)) && !res.graphics) {
+      var ob = {
+        back: (res.back || []).map(function (s) { return { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, p: typeof s.p === 'number' ? s.p : s.i }; }),
+        knots: (res.knots || []).map(function (k) { var o2 = { x: k.x, y: k.y, p: typeof k.p === 'number' ? k.p : k.i }; if (k.t) o2.t = k.t; return o2; }),
+        part: (res.part || []).slice(),
+        unmatched: res.ornaments && res.ornaments.unmatched ? res.ornaments.unmatched : []
+      };
+      return ob.back.length || ob.knots.length || ob.part.length ? ob : null;
+    }
     if (!res || !res.graphics || typeof X.ornamentsFromGraphics !== 'function') return null;
     var g = res.graphics;
     if (!((g.segments && g.segments.length) || (g.circles && g.circles.length) || (g.polys && g.polys.length))) return null;
@@ -6216,7 +7172,7 @@
     var w = [];
     if (o.back.length) w.push(comma(o.back.length) + ' backstitch ' + (o.back.length === 1 ? 'segment' : 'segments'));
     if (o.knots.length) w.push(plural(o.knots.length, 'knot'));
-    if (o.part.length) w.push(plural(o.part.length, 'part stitch'));
+    if (o.part.length) w.push((o.part.length === 1 ? '1 part stitch' : comma(o.part.length) + ' part stitches'));
     return w.join(', ') + ' read from the PDF' + (o.unmatched && o.unmatched.length ? ' (' + comma(o.unmatched.length) + ' lines matched no key colour and were left out)' : '');
   }
 
@@ -6248,29 +7204,66 @@
    * Run the beta reader against an open pdf.js document and report into
    * `box`. `onUse` is called with the result when the stitcher accepts it.
    */
-  function runGridBeta(handle, key, box, onUse) {
+  /* reader: 'grid' (extractGrid, coloured squares), 'symbols' (readSymbolChart,
+     a symbol font over tinted squares), 'drawn' (readDrawnSymbolChart, drawn
+     symbols in a ruled grid: Anchor / Yarnspirations). Round 4: each gets the
+     import sheet's AbortSignal, a Stop, the reader's words, and its
+     cancelled / too-slow answer as a plain message. */
+  function runGridBeta(handle, key, box, onUse, reader) {
+    reader = reader || 'grid';
     clear(box);
     box.hidden = false;
     var line = el('p', 'muted xs-render-progress', 'Reading the chart pages…');
+    line.setAttribute('role', 'status');
     box.appendChild(line);
+    var ctl = newImportCtl();
+    var stopB = button('btn ghost xs-read-stop', 'Stop');
+    on(stopB, 'click', function () { stopB.disabled = true; line.textContent = 'Stopping…'; try { ctl.abort(); } catch (e) { /* ignore */ } });
+    box.appendChild(stopB);
     var t0 = Date.now();
 
     var doc = handle && handle.doc ? handle.doc : handle;
-    return X.extractGrid(doc, null, {
-      key: key,
-      design: key && key.design,
-      onProgress: function (n, total) {
-        line.textContent = 'Reading page ' + n + ' of ' + total + '…';
-      }
+    var words = function (p) { if (p && p.text) line.textContent = String(p.text); };
+    var pr;
+    if (reader === 'symbols' && typeof X.readSymbolChart === 'function') {
+      pr = X.readSymbolChart(doc, { key: key, rereadKey: true, signal: ctl.signal, onProgress: words });
+    } else if (reader === 'drawn' && typeof X.readDrawnSymbolChart === 'function') {
+      pr = X.readDrawnSymbolChart(doc, { key: key, signal: ctl.signal, onProgress: words });
+    } else {
+      pr = X.extractGrid(doc, null, {
+        key: key, design: key && key.design, signal: ctl.signal,
+        onProgress: function (n, total) {
+          if (n && typeof n === 'object') { words(n); return; }
+          line.textContent = 'Reading page ' + n + ' of ' + total + '…';
+        }
+      });
+    }
+    return Promise.resolve(pr).then(null, function (err) {
+      return { ok: false, reason: err && err.name === 'AbortError' ? 'cancelled' : 'error',
+        message: err && err.name === 'AbortError' ? 'Stopped.' : 'This chart could not be read.',
+        warnings: err && err.name !== 'AbortError' && err.message ? ['The reader stopped with: ' + String(err.message).slice(0, 160)] : [] };
     }).then(function (res) {
       clear(box);
       var secs = ((Date.now() - t0) / 1000).toFixed(1);
+      if (aborted(ctl.signal) || (res && res.reason === 'cancelled')) {
+        box.appendChild(el('p', 'muted', 'Stopped. Nothing was changed.'));
+        return res;
+      }
+      if (res && res.reason === 'too-slow') {
+        box.appendChild(el('p', null, itVoice(res.message)));
+        box.appendChild(el('p', 'muted', 'Nothing was changed. The pages are still here.'));
+        fb('alert');
+        return res;
+      }
       if (!res || !res.ok) {
         box.appendChild(el('p', null,
-          'Couldn’t read this chart’s grid — the pages are still here.'));
+          (res && res.message ? itVoice(res.message) + ' ' : '') + (reader === 'grid' ? 'The chart’s grid could not be read' : 'The chart’s symbols could not be read') + '; the pages are still here.'));
         if (res && res.warnings && res.warnings.length) {
           box.appendChild(warningList('Why', res.warnings.slice(0, 3), true));
         }
+        /* round 5: and what still works */
+        box.appendChild(el('p', 'muted', 'What still works: “Key and pages only” keeps the key and the chart pages (count each colour as you go), ' +
+          (readerAvailable() ? 'and “Read the chart from the page pictures” reads it square by square from the pictures.' : 'and a picture of the chart can be read instead.')));
         fb('alert');
         return res;
       }
@@ -6287,12 +7280,33 @@
           ? ' in ' + plural(nCol, 'colour') + '.'
           : ', ' + res.matched + ' of ' + res.colors + ' colours matched.');
       box.appendChild(head);
-      box.appendChild(el('p', 'muted',
-        'Read in ' + secs + ' s. Using it replaces the colour ' +
-        'key with the one read from the grid and switches counting to individual ' +
-        'stitches, which starts from zero — any counts you have now are not carried over. ' +
-        'The PDF pages are kept: 📄 on the chart shows the page for any stitch, for the ' +
-        'backstitch and notes the grid reader cannot see.'));
+      /* round 4: what the symbol readers checked, in words */
+      if (res.verify && res.verify.cells) {
+        box.appendChild(el('p', res.verify.disagree > res.verify.cells * 0.05 ? 'xs-size-doubt' : 'muted',
+          comma(res.verify.agree || 0) + ' of ' + comma(res.verify.cells) + ' squares: symbol and colour agree' +
+          (res.verify.disagree ? '; ' + comma(res.verify.disagree) + ' do not (≠)' : '') + '.'));
+      } else if (reader === 'drawn') {
+        box.appendChild(el('p', 'muted', 'Read square by square from the symbols the key draws. An Anchor key prints no colours, ' +
+          'so the swatches stay “colour not known”, and no stitch counts, so this read cannot be checked against it.'));
+      }
+      if (res.join && res.join.joined) {
+        box.appendChild(el('p', res.join.sizeOk === false ? 'xs-size-doubt' : 'muted',
+          'Joined ' + plural((res.join.tiles || []).length, 'page') + ' by their printed ruler numbers' +
+          (res.join.overlap ? '; ' + comma(res.join.overlap) + ' overlapping squares' + (res.join.conflicts ? ', ' + comma(res.join.conflicts) + ' read differently (≠)' : ', all alike') : '') +
+          (res.join.sizeOk === false ? '. The joined size is not the size the pattern states.' : '.')));
+      }
+      /* round 4: the size the pattern states, when the read differs (a drawn
+         chart's read covers the stitched design, not the ruled margin) */
+      if (key && key.design && key.design.w && key.design.h && (res.w !== key.design.w || res.h !== key.design.h)) {
+        box.appendChild(el('p', 'muted', 'The pattern states ' + key.design.w + ' × ' + key.design.h + ' stitches; the stitches read cover ' +
+          res.w + ' × ' + res.h + '. ' + (reader === 'drawn' ? 'The chart’s empty ruled margin is left out.' : 'Check the size on the chart before you use it.')));
+      }
+      box.appendChild(el('p', 'muted', 'Read in ' + secs + ' s. ' + (reader === 'grid'
+        ? 'Using it replaces the colour key with the one read from the grid and switches counting to individual ' +
+          'stitches, which starts from zero — any counts you have now are not carried over. ' +
+          'The PDF pages are kept: 📄 on the chart shows the page for any stitch, for the ' +
+          'backstitch and notes the grid reader cannot see.'
+        : 'Using it gives you stitch-by-stitch counting (it starts from zero) and keeps the PDF pages.')));
       /* Wave K: the read's own check, shown before "Use it" every time. An
          "off" check (counts that disagree, colours not told apart) demotes the
          button behind a plain confirm; it never blocks and never hides it. */
@@ -6307,18 +7321,29 @@
       }
       var ur = Array.isArray(res.unresolved) ? res.unresolved : [];
       if (ur.length) {
-        box.appendChild(el('p', 'xs-grid-unresolved', ur.map(function (u) {
+        /* round 4: grouped by what they are ("A drawn mark the key does not
+           show" came once per class, a wall of repeats on the Anchor chart) */
+        var byName = {}, order0 = [];
+        ur.forEach(function (u) {
           var pe = res.palette[u.palette];
-          return comma(u.cells) + ' ' + (u.cells === 1 ? 'stitch is' : 'stitches are') + ' ' +
-            ((pe && pe.name) || 'an unknown colour').replace(/ \((not told apart|not in the key\?)\)$/, '') +
-            ': not told apart.';
-        }).join(' ') + ' Using it keeps them as their own colour marked “?” on the chart, and ' +
-          'the key lets you choose which colour they are.'));
+          var nm = ((pe && pe.name) || 'an unknown colour').replace(/ \((not told apart|not in the key\?)\)$/, '');
+          if (!byName[nm]) { byName[nm] = 0; order0.push(nm); }
+          byName[nm] += u.cells || 0;
+        });
+        var totalUr = 0;
+        order0.forEach(function (nm) { totalUr += byName[nm]; });
+        var urP = el('p', 'xs-grid-unresolved', comma(totalUr) + ' ' + (totalUr === 1 ? 'square is' : 'squares are') +
+          ' not clearly one key colour: ' + order0.slice(0, 4).map(function (nm) {
+            return comma(byName[nm]) + ' × ' + nm.charAt(0).toLowerCase() + nm.slice(1);
+          }).join('; ') + (order0.length > 4 ? '; and ' + (order0.length - 4) + ' more kinds' : '') +
+          '. Using it keeps them marked “?” on the chart, and the key lets you choose which colour each is.');
+        box.appendChild(urP);
       }
       var orn0 = ornamentsOf(res, res.palette || []);
       if (orn0) box.appendChild(el('p', 'muted', ornamentWords(orn0) + '.'));
       if (res.warnings.length) box.appendChild(warningList('Notes', res.warnings.slice(0, 4), true));
-      var off = !!(gcheck && gcheck.verdict === 'off');
+      var off = !!(gcheck && gcheck.verdict === 'off') ||
+        !!(res.verify && res.verify.cells && res.verify.disagree > res.verify.cells * 0.05) || !!(res.join && res.join.sizeOk === false);
       var use = button('btn primary block', off ? 'Use it anyway…' : 'Use it');
       if (hasCheck && typeof C.check.demote === 'function') C.check.demote(use, gcheck);
       else if (off) use.classList.remove('primary');
@@ -6346,13 +7371,14 @@
   function applyGrid(projectId, res) {
     var palette = res.palette.map(function (e, i) {
       return {
-        i: i, symbol: e.symbol || '', brand: e.brand || 'DMC', code: e.code,
+        i: i, symbol: e.symbol || '', brand: brandOf(e), code: e.code,
         name: e.name || '', hex: e.hex || '808080', strands: e.strands, bsStrands: 1,
         kind: e.kind || 'cross', blendWith: null,
         stitchCount: e.stitchCount || 0, skeins: e.skeins || 0, have: !!e.have
       };
     });
-    palette.forEach(function (pe, i) { keepReadFields(pe, res.palette[i]); });
+    palette.forEach(function (pe, i) { carryKeyMeta(pe, res.palette[i]); keepReadFields(pe, res.palette[i]); });
+    keepPatternSymbols(palette, res);
     letterPalette(palette);
     var gridInfo = gridSourceCheck(res);
     var orn = ornamentsOf(res, palette);
@@ -7205,11 +8231,11 @@
 
   function copyEntry(e) {
     e = e || {};
-    return {
-      symbol: e.symbol || '', brand: e.brand || 'DMC', code: String(e.code || ''), name: e.name || '',
+    return carryKeyMeta({
+      symbol: e.symbol || '', brand: brandOf(e), code: String(e.code || ''), name: e.name || '',
       hex: e.hex || null, strands: e.strands || null, stitchCount: e.stitchCount || null,
       skeins: e.skeins || null, kind: e.kind || 'cross'
-    };
+    }, e);
   }
 
   function codeKey(brand, code) {
@@ -7312,7 +8338,7 @@
   /** The line a project read from a picture shows above its chart. */
   function readBannerText(info, kind) {
     if (!info) return '';
-    var head = kind === 'pdf' ? 'Read from the PDF’s grid. ' : 'Read from a picture. ';
+    var head = kind === 'pdf' ? 'Read from the PDF. ' : 'Read from a picture. ';
     if (info.unresolved > 0) {
       return head + comma(info.unresolved) + ' ' + (info.unresolved === 1 ? 'stitch has' : 'stitches have') +
         ' no key colour yet (marked “?”); tap to choose.';
@@ -7372,14 +8398,29 @@
     setPreview(card);
 
     var p;
-    try { p = window.XSRead.detect(file, { size: null }); } catch (e) { p = null; }
+    var pctl = newImportCtl();
+    var cancelLook = button('btn ghost xs-read-stop', 'Cancel');
+    on(cancelLook, 'click', function () { try { pctl.abort(); } catch (e) { /* ignore */ } });
+    card.appendChild(cancelLook);
+    try { p = window.XSRead.detect(file, { size: null, signal: pctl.signal }); } catch (e) { p = null; }
     Promise.resolve(p).then(function (det) { return det; }, function () { return null; }).then(function (det) {
       det = det || { ok: false, reason: 'no-image', message: 'That picture could not be opened.' };
       /* the import sheet was closed (or another file taken) while looking */
       if (!card.isConnected) return;
+      if (det.reason === 'cancelled' || aborted(pctl.signal)) {
+        clear(card);
+        card.appendChild(el('p', 'muted', 'Stopped. Nothing was changed.'));
+        return;
+      }
+      if (det.reason === 'too-slow') {
+        clear(card);
+        card.appendChild(el('p', null, itVoice(det.message)));
+        fb('alert');
+        return;
+      }
       if (det.reason === 'no-image') {
         clear(card);
-        card.appendChild(el('p', null, det.message || 'That picture could not be opened.'));
+        card.appendChild(el('p', null, itVoice(det.message) || 'That picture could not be opened.'));
         fb('alert');
         return;
       }
@@ -7399,7 +8440,7 @@
       /* wave K (xs-read 2 + xs-keyread): a picture of the colour key is read as a key */
       if (det.reason === 'looks-like-a-key' && keyReadAvailable()) {
         card.appendChild(el('h3', 'xs-h3', 'This looks like a colour key'));
-        card.appendChild(el('p', 'muted', det.message || 'It looks like the list of threads, not the chart.'));
+        card.appendChild(el('p', 'muted', itVoice(det.message) || 'It looks like the list of threads, not the chart.'));
         var asKey = button('btn primary block', 'Read the colour key');
         on(asKey, 'click', function () { openKeyReadSheet(projectId, { blob: file, name: file.name || 'Key picture' }); });
         card.appendChild(asKey);
@@ -7413,11 +8454,11 @@
       var why;
       if (det.ok) {
         why = 'It might be a chart: there seems to be a grid of about ' + det.size.w + ' × ' +
-          det.size.h + ' squares, but I am not sure.';
+          det.size.h + ' squares, but that is not certain.';
       } else if (det.reason === 'too-small') {
-        why = det.message || 'The squares are too small to read. A bigger picture would help.';
+        why = itVoice(det.message) || 'The squares are too small to read. A bigger picture would help.';
       } else {
-        why = 'I could not find a chart grid in it.';
+        why = 'No chart grid was found in it.';
       }
       card.appendChild(el('p', 'muted', why));
       var asChart = button('btn primary block', 'A chart, one square per stitch');
@@ -7438,6 +8479,21 @@
     });
   }
 
+  /* round 4 (release blocker): every reader call made from the import sheet
+     carries an AbortSignal; Stop / Cancel abort it at once (the worker job is
+     terminated, xs-read §0) and closing the import sheet aborts them all. */
+  var importCtls = [];
+  function newImportCtl() {
+    var c = typeof window.AbortController === 'function' ? new window.AbortController()
+      : { signal: undefined, abort: function () {} };
+    importCtls.push(c);
+    return c;
+  }
+  function abortImportCtls() {
+    importCtls.splice(0).forEach(function (c) { try { c.abort(); } catch (e) { /* ignore */ } });
+  }
+  function aborted(sig) { return !!(sig && sig.aborted); }
+
   /* ---- entry point 2: the page pictures of a PDF ----------------------- */
 
   function readPdfPictures(projectId, handle, key, edits, box, progressLine) {
@@ -7446,9 +8502,16 @@
     var line = el('p', 'muted xs-render-progress', 'Looking at the pages…');
     line.setAttribute('role', 'status');
     box.appendChild(line);
-    var stop = { cancelled: false };
-    var stopBtn = button('btn ghost block', 'Stop');
-    on(stopBtn, 'click', function () { stop.cancelled = true; stopBtn.disabled = true; });
+    var ctl = newImportCtl();
+    var stop = { cancelled: false, signal: ctl.signal };
+    var stopBtn = button('btn ghost block xs-read-stop', 'Stop');
+    on(stopBtn, 'click', function () {
+      stop.cancelled = true;
+      stopBtn.disabled = true;
+      try { ctl.abort(); } catch (e) { /* ignore */ }
+      line.textContent = 'Stopping…';
+    });
+    if (ctl.signal && ctl.signal.addEventListener) ctl.signal.addEventListener('abort', function () { stop.cancelled = true; });
     box.appendChild(stopBtn);
 
     var R = window.XSRead;
@@ -7480,8 +8543,8 @@
           /* wave K (xs-read 2): a busy page is found far more reliably drawn
              about 2,000 px wide (Satsuma: 70 × 97 at 2,200 px, doubtful at 1,250) */
           var s0 = pdfLookScale(base);
-          return handle.renderPage(n, { scale: s0, signal: stop }).then(function (canvas) {
-            return Promise.resolve(R.detect(canvas, { size: null })).then(function (det) {
+          return handle.renderPage(n, { scale: s0, signal: stop.signal }).then(function (canvas) {
+            return Promise.resolve(R.detect(canvas, { size: null, signal: stop.signal })).then(function (det) {
               cands.push({ n: n, det: det, base: base, s0: s0 });
               canvas.width = 0; canvas.height = 0;     // let the memory go
             });
@@ -7500,13 +8563,13 @@
       box.appendChild(node);
     }
 
-    function proceed(c, forceSize) {
+    function proceed(c, forceSize, asFound) {
       var det = c.det;
       var pitch = det.lattice ? Math.min(det.lattice.pitchX, det.lattice.pitchY) : 0;
       if (forceSize && det.crop) pitch = Math.min(det.crop.w / forceSize.w, det.crop.h / forceSize.h);
       var s1 = Math.max(pdfReadScale(c.base, pitch, c.s0), c.s0);
       line.textContent = 'Drawing page ' + c.n + ' at full size…';
-      return handle.renderPage(c.n, { scale: s1, signal: stop }).then(function (canvas) {
+      return handle.renderPage(c.n, { scale: s1, signal: stop.signal }).then(function (canvas) {
         return canvasBlob(canvas, 'image/png').then(function (blob) {
           var px = pitch * s1 / c.s0;
           var msg = el('div');
@@ -7517,7 +8580,7 @@
           finish(msg);
           openReadSheet(projectId, {
             blob: blob, canvas: canvas, name: 'Page ' + c.n, key: entries, keyMeta: keyMeta,
-            size: forceSize || declared, pdf: { handle: handle, key: key, progressLine: progressLine, page: c.n }
+            size: asFound ? null : (forceSize || declared), pdf: { handle: handle, key: key, progressLine: progressLine, page: c.n }
           });
         });
       }, function (err) {
@@ -7531,26 +8594,49 @@
        The layout and every seam's agreement are shown before anything is used. */
     function readPdfTiles(list) {
       if (!list.length) { finish(el('p', 'muted', 'No chart pages to join.')); return Promise.resolve(); }
-      var canvases = [], i2 = 0;
-      function drawNext() {
-        if (stop.cancelled) return Promise.resolve();
-        if (i2 >= list.length) return Promise.resolve();
-        var c = list[i2++];
-        var pitch = c.det.lattice ? Math.min(c.det.lattice.pitchX, c.det.lattice.pitchY) : 0;
-        var s1 = Math.max(pdfReadScale(c.base, pitch, c.s0), c.s0);
-        line.textContent = 'Drawing chart page ' + c.n + ' (' + i2 + ' of ' + list.length + ')…';
-        return handle.renderPage(c.n, { scale: s1, signal: stop }).then(function (cv) {
-          canvases.push(cv);
-          return drawNext();
-        });
-      }
+      var joinTick = null;
+      /* round 5 (xs-read §6): one drawing function per page, called only when
+         that page's turn comes; the reader releases each canvas after reading
+         it, so one page is in memory at a time (sampler: 263 → 132 MB peak,
+         and none of the app's own canvases held) */
+      var canvases = list.map(function (c, k) {
+        return function () {
+          if (stop.cancelled) return null;
+          var pitch = c.det.lattice ? Math.min(c.det.lattice.pitchX, c.det.lattice.pitchY) : 0;
+          var s1 = Math.max(pdfReadScale(c.base, pitch, c.s0), c.s0);
+          return handle.renderPage(c.n, { scale: s1, signal: stop.signal });
+        };
+      });
+      function drawNext() { return Promise.resolve(); }
       return drawNext().then(function () {
         if (stop.cancelled) { finish(el('p', 'muted', 'Stopped. Nothing was changed.')); return; }
         line.textContent = 'Joining ' + plural(canvases.length, 'page') + '…';
-        return Promise.resolve(window.XSRead.readTiles(canvases, { key: entries, size: declared })).then(function (tr) {
+        /* round 3/4: a join that runs long is never silent: the reader's own
+           words ("Reading page 2 of 5…") and the seconds; Stop aborts at once */
+        var tJoin = Date.now(), lastWords = line.textContent;
+        joinTick = window.setInterval(function () {
+          var s = Math.round((Date.now() - tJoin) / 1000);
+          line.textContent = lastWords.replace(/…$/, '') + '… ' + s + ' s so far' +
+            (s >= 30 ? '. Stop keeps everything as it was.' : '');
+        }, 5000);
+        return Promise.resolve(window.XSRead.readTiles(canvases, { key: entries, size: declared, signal: stop.signal },
+          function (p) {
+            if (p && p.text && !stop.cancelled) { lastWords = String(p.text); line.textContent = lastWords; }
+          })).then(function (tr) {
+          window.clearInterval(joinTick);
           var out = el('div');
+          if (stop.cancelled || (tr && tr.reason === 'cancelled')) { finish(el('p', 'muted', 'Stopped. Nothing was changed.')); return; }
+          /* round 4: only one page reads as chart: read that page on its own, never a join */
+          if (tr && tr.reason === 'one-page') {
+            var at = typeof tr.page === 'number' ? tr.page : 0;
+            var one = list[at] || list[0];
+            if (one) {
+              line.textContent = itVoice(tr.message) || 'Only one page reads as a chart; reading it on its own…';
+              return proceed(one);
+            }
+          }
           if (!tr || !tr.ok) {
-            out.appendChild(el('p', null, (tr && tr.message) || 'The pages could not be joined.'));
+            out.appendChild(el('p', null, itVoice(tr && tr.message) || 'The pages could not be joined.'));
             out.appendChild(el('p', 'muted', 'Nothing was changed. A picture of the whole design can be read instead.'));
             finish(out);
             fb('alert');
@@ -7568,13 +8654,39 @@
           }
           function pageNo(i) { return list[i] && list[i].n ? list[i].n : i + 1; }
           var sl = el('ul', 'xs-tile-seams');
+          /* round 4: each seam with its mark (✓ ≠ ?, never colour alone) and how it was placed */
+          var nOff = 0;
           (tr.seams || []).forEach(function (s) {
-            sl.appendChild(el('li', s.ok === false ? 'is-off' : null, 'Pages ' + pageNo(s.a) + ' and ' + pageNo(s.b) +
-              (s.axis === 'x' ? ' (side by side)' : ' (one above the other)') + ': ' +
+            if (s.ok === false) nOff++;
+            var how = s.how === 'printed' || s.how === 'from-printed' ? ', placed by the printed overlap band'
+              : s.how === 'size' || s.how === 'from-size' ? ', placed by the stated size' : '';
+            sl.appendChild(el('li', s.ok === false ? 'is-off' : null, (s.ok === false ? '≠ ' : s.ok === true ? '✓ ' : '? ') +
+              'Pages ' + pageNo(s.a) + ' and ' + pageNo(s.b) +
+              (s.axis === 'x' ? ' (side by side)' : ' (one above the other)') + how + ': ' +
               (s.cells ? Math.round((s.agree || 0) * 100) + '% of ' + comma(s.cells) + ' overlapping squares agree'
-                : (s.overlap ? 'overlap not checked' : 'they meet edge to edge')) + (s.ok === false ? ' ≠' : '')));
+                : (s.overlap ? 'overlap not checked' : 'they meet edge to edge'))));
           });
+          var worstAgree = 1;
+          (tr.seams || []).forEach(function (s) { if (s.ok === false && typeof s.agree === 'number') worstAgree = Math.min(worstAgree, s.agree); });
+          if (nOff) {
+            out.appendChild(el('p', 'xs-size-doubt', (worstAgree < 0.5 ? 'This join is probably wrong. ' : '') +
+              plural(nOff, 'join') + ' between pages ' + (nOff === 1 ? 'reads' : 'read') +
+              ' differently on the two pages where they overlap (≠ below). The size can be right and a colour still wrong there: ' +
+              'compare the joined chart with those pages before you stitch them.'));
+          }
           out.appendChild(sl);
+          /* round 6 (tester #11): "Is this the layout?" has real answers: use it
+             anyway (below), or read the pages one by one, each its own chart */
+          if (nOff) {
+            out.appendChild(el('p', 'muted', 'Or read the pages one at a time, each as its own chart:'));
+            var oneRow = el('div', 'xs-one-pages');
+            list.forEach(function (c) {
+              var b1 = button('btn ghost', 'Page ' + c.n + ' on its own');
+              on(b1, 'click', function () { clear(box); box.appendChild(line); box.appendChild(stopBtn); proceed(c, null, true); });
+              oneRow.appendChild(b1);
+            });
+            out.appendChild(oneRow);
+          }
           var chk = tr.check || null;
           var cc = chk && C.check && C.check.fromXStitch ? C.check.fromXStitch(chk) : null;
           if (cc && C.check.line) out.appendChild(C.check.line(cc, { onOpen: function () { C.check.open(cc, {}); } }));
@@ -7601,6 +8713,7 @@
           fb(off ? 'alert' : 'done');
         });
       }, function (err) {
+        if (joinTick) window.clearInterval(joinTick);
         finish(el('p', 'muted', err && err.name === 'AbortError' ? 'Stopped. Nothing was changed.' : 'A page could not be drawn. Nothing was changed.'));
       });
     }
@@ -7624,18 +8737,20 @@
       if (declared && !pick.match) {
         var b = pick.tile || pick.best;
         var box2 = el('div');
-        if (pick.tile) {
+        /* round 4: a join needs two pages that read as chart; one page is never offered a join */
+        if (pick.tile && tilePages(cands, b).length >= 2) {
           box2.appendChild(el('p', null, 'Each chart page here seems to hold only part of the design ' +
             '(page ' + b.n + ' shows about ' + b.det.size.w + ' × ' + b.det.size.h + ' of the ' +
             declared.w + ' × ' + declared.h + ' squares).'));
           if (window.XSRead && typeof window.XSRead.readTiles === 'function') {
             box2.appendChild(el('p', 'muted', 'The pages can be read one by one and joined into one chart. ' +
-              'This is new and has only been tried on made-up charts, so look closely at the check.'));
+              'Joining is new: compare the joined size with the one printed on your pattern, and look at the seams it shows.'));
             var joinBtn = button('btn ghost block', 'Join the chart pages (new)');
             on(joinBtn, 'click', function () {
               joinBtn.disabled = true;
               clear(box);
               box.appendChild(line);
+              box.appendChild(stopBtn);   // round 6: a visible Stop on the join itself
               readPdfTiles(tilePages(cands, b));
             });
             box2.appendChild(joinBtn);
@@ -7652,9 +8767,20 @@
           anyway.disabled = true;
           clear(box);
           box.appendChild(line);
+          box.appendChild(stopBtn);   // round 6: a visible Stop on the join itself
           proceed(b, declared);
         });
         box2.appendChild(anyway);
+        /* round 4: or read it as found, and fix the size on the review ("Is the size right?") */
+        var asFound = button('btn ghost block xs-read-asfound', 'Read page ' + b.n + ' as it is, and check the size there');
+        on(asFound, 'click', function () {
+          asFound.disabled = true;
+          clear(box);
+          box.appendChild(line);
+          box.appendChild(stopBtn);   // round 6: a visible Stop on the join itself
+          proceed(b, null, true);
+        });
+        box2.appendChild(asFound);
         var counted = entries.some(function (e) { return e.stitchCount > 0; });
         box2.appendChild(el('p', 'muted xs-import-note', counted
           ? 'The check against the key’s stitch counts will say plainly whether that worked.'
@@ -8031,12 +9157,15 @@
       if (!n.status) return;
       n.status.textContent = text;
       n.status.className = 'xs-read-status' + (kind ? ' is-' + kind : '');
+      if (n.cancelBtn) n.cancelBtn.hidden = !(kind === 'busy' && (runCtl || timer || token));
     }
 
     function schedule(ms) {
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(run, typeof ms === 'number' ? ms : 300);
     }
+
+    var boxChange = false, runT0 = 0, runFast = false, lastRunMs = null;   // wave L: the fast box re-read
 
     function readOpts(tok) {
       return {
@@ -8051,19 +9180,33 @@
       if (closed) return;
       /* one reader worker: the run in flight goes first */
       if (token) { try { R.cancel(token); } catch (e) { /* ignore */ } }
+      /* round 4 (release blocker): each run has its own AbortController;
+         a newer run, Cancel or closing the sheet aborts it at once */
+      if (runCtl) { try { runCtl.abort(); } catch (e) { /* ignore */ } }
+      var ctlNow = runCtl = typeof window.AbortController === 'function' ? new window.AbortController() : null;
       readSeq += 1;
       var mine = 'xsread-' + readSeq;
       token = mine;
-      setStatus('Reading…', 'busy');
+      var fast = boxChange && !o.lattice && lastGood && typeof R.reread === 'function';
+      boxChange = false;
+      setStatus(fast ? 'Reading the box again…' : 'Reading…', 'busy');
       setUse(false);
-      var pr;
+      var pr, onProg = function (p) {
+        if (token !== mine || !p) return;
+        if (p.text) { setStatus(String(p.text), 'busy'); return; }
+        var phase = p.phase ? String(p.phase) : '';
+        var pct = typeof p.pct === 'number' ? ' ' + Math.round(p.pct) + '%' : '';
+        setStatus('Reading… ' + phase + pct, 'busy');
+      };
+      runT0 = Date.now();
+      runFast = fast;
       try {
-        pr = R.read(src.canvas || src.blob, readOpts(mine), function (p) {
-          if (token !== mine || !p) return;
-          var phase = p.phase ? String(p.phase) : '';
-          var pct = typeof p.pct === 'number' ? ' ' + Math.round(p.pct) + '%' : '';
-          setStatus('Reading… ' + phase + pct, 'busy');
-        });
+        /* wave L (xs-read §3): a dragged box or a typed size reads only the box
+           again, reusing the decoded picture */
+        var ro = readOpts(mine);
+        if (ctlNow) ro.signal = ctlNow.signal;
+        pr = fast ? R.reread(lastGood, { crop: o.crop || null, size: o.size || null, signal: ctlNow ? ctlNow.signal : undefined }, onProg)
+          : R.read(src.canvas || src.blob, ro, onProg);
       } catch (e) {
         pr = Promise.resolve({ ok: false, reason: 'no-image', message: 'That picture could not be read.' });
       }
@@ -8072,13 +9215,24 @@
       }).then(function (r) {
         if (closed || token !== mine) return;          // superseded or closed
         token = null;
-        if (r && r.reason === 'cancelled') return;
+        if (runCtl === ctlNow) runCtl = null;
+        if (r && r.reason === 'cancelled') {
+          if (lastGood) { res = lastGood; renderResult(); invalidate(); }
+          setStatus(lastGood ? 'Stopped. The last read is still shown; nothing was changed.' : 'Stopped. Nothing was read and nothing was changed.', lastGood ? 'ok' : 'bad');
+          return;
+        }
         adopt(r || { ok: false, reason: 'no-grid', message: '' });
       });
+    }
+    var runCtl = null;
+    function cancelRun() {
+      if (timer) { window.clearTimeout(timer); timer = null; }
+      if (runCtl) { try { runCtl.abort(); } catch (e) { /* ignore */ } }
     }
 
     function adopt(r) {
       res = r;
+      lastRunMs = runT0 ? Date.now() - runT0 : null;
       if (r.ok) {
         lastGood = r;
         var counts = null;
@@ -8164,17 +9318,19 @@
       var r = res;
       if (!r) return;
       if (!r.ok) {
-        var msg = r.message || 'Could not find a grid in this picture.';
+        var msg = itVoice(r.message) || 'Could not find a grid in this picture.';
         setStatus(msg, 'bad');
         var help = el('div', 'xs-read-fail');
-        help.appendChild(el('p', null, r.reason === 'no-grid' || r.reason === 'not-a-chart'
-          ? 'Could not find a grid: try a bigger picture, crop it to the chart, or type the size in stitches under “Adjust”.'
+        help.appendChild(el('p', null, r.reason === 'too-slow'
+          ? 'Nothing was changed. The size box and “Crop to the chart” below read only the part you choose, which is quicker.'
+          : r.reason === 'no-grid' || r.reason === 'not-a-chart'
+          ? 'Could not find a grid: try a bigger picture, crop it to the chart, or type the size in stitches under “Is the size right?”.'
           : r.reason === 'too-small'
             ? 'The squares are too small to read. Try a bigger picture, or zoom in before taking the screenshot.'
             : r.reason === 'too-many-colors'
               ? 'If this is a chart, crop the picture to just the chart (Adjust the read → Crop to the chart): ' +
                 'a photo or a printed key beside it adds colours a chart does not have.'
-              : 'Try a bigger picture, or type the size in stitches under “Adjust”.'));
+              : 'Try a bigger picture, or type the size in stitches under “Is the size right?”.'));
         n.results.appendChild(help);
         if (r.reason === 'looks-like-a-key' && keyReadAvailable()) {
           help.firstChild.textContent = 'This looks like a colour key, not a chart.';
@@ -8196,7 +9352,13 @@
       var d = dataNow();
       var bits = [r.size.w + ' × ' + r.size.h + ' squares',
         plural(d.palette.length, 'colour'), comma(chk && chk.readTotal ? chk.readTotal : countAll()) + ' stitches'];
-      setStatus('Read ' + bits.join(' · ') + '.', 'ok');
+      setStatus('Read ' + bits.join(' · ') + '.' + (runFast && lastRunMs !== null
+        ? ' Read again in ' + (lastRunMs < 1000 ? (Math.max(0.1, Math.round(lastRunMs / 100) / 10)) + ' s' : (Math.round(lastRunMs / 100) / 10) + ' s') + '.' : ''), 'ok');
+      /* wave L (xs-read §2): the reader's own measure of a typed size, under the steppers */
+      if (n.sizeNote && r.sizeCheck && r.sizeCheck.detail) {
+        n.sizeNote.textContent = r.sizeCheck.detail;
+        n.sizeNote.classList.toggle('is-off', r.sizeCheck.agrees === false);
+      } else if (n.sizeNote) n.sizeNote.classList.remove('is-off');
 
       var verdict = el('p', 'xs-verdict xs-verdict-' + (chk ? chk.verdict : 'unchecked'));
       verdict.setAttribute('role', 'status');
@@ -8209,13 +9371,14 @@
         var dz = el('div', 'xs-size-doubt');
         dz.setAttribute('role', 'note');
         dz.appendChild(el('p', null, 'The size ' + r.size.w + ' × ' + r.size.h + ' may be wrong. If your chart says ' +
-          'another size, type it under “Adjust the read”.'));
+          'another size, type it under “Is the size right?” below.'));
         (r.sizeEvidence || []).forEach(function (ev) {
           if (ev && ev.ok === false && ev.detail) dz.appendChild(el('p', 'muted xs-read-note', ev.detail));
         });
         n.results.appendChild(dz);
         if (n.adjust) n.adjust.open = true;
       }
+      var keyOffered = false;
       if (r.region && Array.isArray(r.regions) && r.regions.length > 1) {
         var left = r.regions.filter(function (g) { return !g.chosen && g.kind !== 'other'; })
           .map(function (g) { return g.label; });
@@ -8241,11 +9404,37 @@
             else canvasBlob(src.canvas, 'image/png').then(go, function () { go(null); });
           });
           n.results.appendChild(kb);
+          keyOffered = true;
         }
+      }
+      /* wave L (xs-ux): a chart picture and its key in two pictures (the
+         owner's potatoes pair) is one journey: no key in hand and none in this
+         picture, so offer the key picture right here; the chart is then read
+         again against it, with the check. */
+      if (!keyOffered && !hasKey() && keyReadAvailable() && (src.blob || src.canvas)) {
+        var kb2 = button('btn block xs-read-keyother', '🔑 Add the colour key from another picture');
+        kb2.setAttribute('aria-describedby', 'xs-read-keyother-why');
+        var why2 = el('p', 'muted xs-read-note', 'A screenshot or photo of the key. This chart is then read again and checked against the key’s colours and counts.');
+        why2.id = 'xs-read-keyother-why';
+        on(kb2, 'click', function () {
+          pickImageFile(function (kf) {
+            var go2 = function (blob) {
+              if (!blob) { toast('The chart picture could not be kept for the second read'); return; }
+              closed = true;
+              C.closeAllSheets();
+              openKeyReadSheet(projectId, { blob: kf, name: kf.name || 'Key picture', wholePage: (kf.size || 0) > 600000,
+                reread: { blob: blob, name: src.name || 'Chart picture', size: o.size } });
+            };
+            if (src.blob) go2(src.blob);
+            else canvasBlob(src.canvas, 'image/png').then(go2, function () { go2(null); });
+          });
+        });
+        n.results.appendChild(kb2);
+        n.results.appendChild(why2);
       }
       if (chk && chk.verdict === 'unchecked' && chk.summary) {
         n.results.appendChild(el('p', 'muted xs-read-note',
-          'Type the stitch counts from the key into the table to check the read.'));
+          'If your key prints stitch counts, type them into the table to check the read.'));
       }
 
       var unsure = el('p', 'xs-unsure' + (r.lowCells ? ' has-unsure' : ''), unsureText(r.lowCells || 0));
@@ -8271,6 +9460,18 @@
           if (!n.demoter) n.demoter = C.check.demote(n.useBtn, cc);
           else if (n.demoter.set) n.demoter.set(cc);
         } catch (e) { /* ignore */ }
+      }
+      /* a typed size the squares do not fit keeps Use available, not primary (honest, never blocking) */
+      if (n.useBtn && r.sizeCheck && r.sizeCheck.agrees === false) {
+        n.useBtn.classList.remove('primary');
+        n.useBtn.classList.add('xs-size-demoted');
+        n.useBtn.title = 'Not the main choice yet: ' + r.sizeCheck.detail;
+        n.useBtn.setAttribute('aria-description', 'Not the main choice yet: ' + r.sizeCheck.detail);
+      } else if (n.useBtn && n.useBtn.classList.contains('xs-size-demoted')) {
+        n.useBtn.classList.remove('xs-size-demoted');
+        n.useBtn.removeAttribute('title');
+        n.useBtn.removeAttribute('aria-description');
+        if (!n.useBtn.classList.contains('check-demoted')) n.useBtn.classList.add('primary');
       }
       if (chk && (chk.verdict === 'exact' || chk.verdict === 'close')) fb('done');
     }
@@ -8548,6 +9749,7 @@
       if (o.size && o.size.w === w && o.size.h === h) return;
       o.size = { w: w, h: h };
       o.lattice = null;                // refit the grid to the new size
+      boxChange = true;
       syncSizeInputs(o.size);
       schedule();
     }
@@ -8623,6 +9825,10 @@
         n.status.setAttribute('role', 'status');
         n.status.setAttribute('aria-live', 'polite');
         body.appendChild(n.status);
+        /* round 4: a visible Cancel while it reads; it stops the reader at once */
+        n.cancelBtn = button('btn ghost xs-read-stop', 'Cancel reading');
+        on(n.cancelBtn, 'click', function () { cancelRun(); });
+        body.appendChild(n.cancelBtn);
 
         n.showSeg = C.segmented([{ id: 'picture', label: 'The picture' }, { id: 'read', label: 'What was read' }],
           show, function (v) { show = v; invalidate(); });
@@ -8660,19 +9866,29 @@
         n.adjust = adj;
         adj.appendChild(el('summary', null, 'Adjust the read'));
 
+        /* wave L (xs-ux, round 2): the fix right there. The size is the one
+           thing a stitcher can check against the paper, so it sits on the
+           review itself (not inside "Adjust the read"), with the reader's
+           own measure of it under the steppers; a change is read again at
+           once (XSRead.reread: only the box, well under a second). */
+        var sizeBox = el('div', 'xs-read-size');
+        sizeBox.appendChild(el('h3', 'xs-h3', 'Is the size right?'));
+        sizeBox.appendChild(el('p', 'muted xs-read-note', 'Compare with the size printed on your pattern (in stitches). Type it, or drag the box under “Crop to the chart”.'));
         var two = el('div', 'xs-two');
         var s0 = o.size || { w: 100, h: 100 };
         wStep = C.stepper(s0.w, 1, 2000, 'width in stitches');
         hStep = C.stepper(s0.h, 1, 2000, 'height in stitches');
         two.appendChild(field('Width in stitches', wStep.node));
         two.appendChild(field('Height in stitches', hStep.node));
-        adj.appendChild(two);
+        sizeBox.appendChild(two);
         [wStep, hStep].forEach(function (sp) {
           on(sp.node, 'click', function () { window.setTimeout(sizeChanged, 0); });
           on(sp.input, 'change', sizeChanged);
         });
-        n.sizeNote = el('p', 'muted xs-read-note', '');
-        adj.appendChild(n.sizeNote);
+        n.sizeNote = el('p', 'muted xs-read-note xs-size-note', '');
+        n.sizeNote.setAttribute('role', 'status');
+        sizeBox.appendChild(n.sizeNote);
+        body.appendChild(sizeBox);
 
         var nudgeBox = el('div', 'xs-nudge');
         nudgeBox.setAttribute('role', 'group');
@@ -8749,7 +9965,7 @@
         cropBox.appendChild(el('summary', null, 'Crop to the chart'));
         n.cropper = makeCropFrame({
           noun: 'picture',
-          onChange: function (c) { o.crop = c; o.lattice = null; schedule(); }
+          onChange: function (c) { o.crop = c; o.lattice = null; boxChange = true; schedule(); }
         });
         cropBox.appendChild(n.cropper.wrap);
         cropBox.appendChild(n.cropper.row);
@@ -8772,6 +9988,7 @@
         closed = true;
         if (timer) window.clearTimeout(timer);
         if (token) { try { R.cancel(token); } catch (e) { /* ignore */ } }
+        if (runCtl) { try { runCtl.abort(); } catch (e) { /* ignore */ } }   // round 4: closing aborts the read at once
         token = null;
         if (n.ro) { try { n.ro.disconnect(); } catch (e) { /* ignore */ } }
         if (n.cropper) n.cropper.destroy();
@@ -8898,20 +10115,19 @@
 
     if (x.src.pdf && x.src.pdf.handle && typeof x.src.pdf.handle.renderPage === 'function') {
       /* keep the PDF's pages too, exactly as a PDF import does */
-      C.render();
-      if (x.statusTo) x.statusTo('Saving the PDF pages…', 'busy');
+      /* wave L: the chart is in; the pages are drawn in the background (the band says how far) */
       var line = el('p');
       var pdf = x.src.pdf;
-      renderPages(projectId, pdf.handle, pdf.key || { design: {} }, pdf.progressLine || line, null).then(function () {
-        C.closeAllSheets();
+      pdf.handle.__xsKeep = true;
+      C.closeAllSheets();
+      C.render();
+      fb('done');
+      toast(msg + '. Drawing the PDF pages now; you can start stitching.', { ms: 4200 });
+      checkSize(projectId);
+      renderPages(projectId, pdf.handle, pdf.key || { design: {} }, line, null).then(function () {
         C.render();
-        fb('done');
-        toast(msg, { ms: 4200 });
-        checkSize(projectId);
       }, function () {
-        C.closeAllSheets();
         C.render();
-        toast(msg, { ms: 4200 });
       });
       return;
     }
@@ -9012,6 +10228,13 @@
 
   /** ⋯ → Read a key from a picture: choose the picture, then the key sheet. */
   function pickKeyPicture(projectId) {
+    pickImageFile(function (f) {
+      openKeyReadSheet(projectId, { blob: f, name: f.name || 'Key picture', wholePage: (f.size || 0) > 600000 });
+    });
+  }
+
+  /** One picture from the device's chooser, then fn(file). (Tests swap it via __test.pickImageFile.) */
+  var pickImageImpl = function (fn) {
     var pick = document.createElement('input');
     pick.type = 'file';
     pick.accept = 'image/png,image/jpeg,image/webp,image/gif,image/bmp';
@@ -9020,10 +10243,11 @@
     on(pick, 'change', function () {
       var f = pick.files && pick.files[0];
       if (pick.parentNode) pick.parentNode.removeChild(pick);
-      if (f) openKeyReadSheet(projectId, { blob: f, name: f.name || 'Key picture', wholePage: (f.size || 0) > 600000 });
+      if (f) fn(f);
     });
     pick.click();
-  }
+  };
+  function pickImageFile(fn) { pickImageImpl(fn); }
 
   function openKeyReadSheet(projectId, src) {
     if (!keyReadAvailable()) { toast('Reading a key from a picture is not available on this device'); return; }
@@ -9039,27 +10263,46 @@
     function setStatus(t, kind) {
       n.status.textContent = t;
       n.status.className = 'xs-read-status' + (kind ? ' is-' + kind : '');
+      if (n.cancelBtn) n.cancelBtn.hidden = kind !== 'busy';
     }
 
     function run() {
       timer = null;
       if (closed) return;
       if (token) { try { KR.cancel(token); } catch (e) { /* ignore */ } }
-      setStatus('Reading the key…', 'busy');
+      /* round 4: the key read carries an AbortSignal (Cancel / closing stop it
+         at once), and on a whole page the reader finds the key itself
+         (keyRegion); the crop stays as the correction path */
+      if (keyCtl) { try { keyCtl.abort(); } catch (e) { /* ignore */ } }
+      var myCtl = keyCtl = typeof window.AbortController === 'function' ? new window.AbortController() : null;
+      setStatus(crop ? 'Reading the key in the box…' : 'Finding the key on the picture and reading it…', 'busy');
       var pr;
       try {
-        pr = KR.read(src.blob, { crop: crop, chart: counts, total: counts ? counts.total : null });
+        pr = KR.read(src.blob, { crop: crop, chart: counts, total: counts ? counts.total : null, signal: myCtl ? myCtl.signal : undefined });
       } catch (e) { pr = null; }
       if (!pr) { setStatus('The key could not be read on this device.', 'bad'); return; }
       token = pr.token || null;
       Promise.resolve(pr).then(function (r) {
-        if (closed || (r && r.reason === 'cancelled')) return;
+        if (keyCtl === myCtl) keyCtl = null;
+        if (closed) return;
+        if (r && r.reason === 'cancelled') {
+          setStatus(res && res.ok ? 'Stopped. The last read is still shown.' : 'Stopped. Nothing was read; nothing was changed.', res && res.ok ? 'ok' : 'bad');
+          return;
+        }
         res = r;
         choices = {};
         ocrSugg = {};
         render();
-      }, function () { if (!closed) setStatus('The key could not be read.', 'bad'); });
+        if (r && r.keyRegion && !crop && n.cropper) {
+          foundBox = r.keyRegion;
+          silentCrop = true;
+          try { n.cropper.set(r.keyRegion); } catch (e) { /* ignore */ }
+          silentCrop = false;
+          if (n.foundNote) n.foundNote.textContent = 'The key was found on the page and read on its own (the box under “Crop to the key”). If it missed rows, drag the box and it reads again.';
+        }
+      }, function () { if (keyCtl === myCtl) keyCtl = null; if (!closed) setStatus('The key could not be read.', 'bad'); });
     }
+    var keyCtl = null, silentCrop = false, foundBox = null;
 
     function schedule(ms) {
       if (timer) window.clearTimeout(timer);
@@ -9087,7 +10330,7 @@
       clear(n.results);
       var r = res;
       if (!r || !r.ok) {
-        setStatus((r && r.message) || 'No colour key found in this picture.', 'bad');
+        setStatus((r && itVoice(r.message)) || 'No colour key found in this picture.', 'bad');
         n.results.appendChild(el('p', 'muted', 'Drag the box round just the key (the list of threads) under ' +
           '“Crop to the key”, then it reads again.'));
         if (n.cropDetails) n.cropDetails.open = true;
@@ -9256,8 +10499,11 @@
         return;
       }
       applyPdf(projectId, { entries: kept.entries, fabric: key.fabric, design: key.design, strands: null }, key, null, el('p'));
+      /* wave L: always the next step. A key with no chart yet: "now add the chart". */
+      var nextChart = !(src.reread && src.reread.blob);
       toast('Key read from the picture · ' + plural(kept.entries.length, 'colour') +
-        (kept.left ? ' · ' + plural(kept.left, 'row') + ' left out' : ''), { ms: 4200 });
+        (kept.left ? ' · ' + plural(kept.left, 'row') + ' left out' : '') + (nextChart ? '. Now add your chart.' : ''),
+        nextChart ? { ms: 8000, actionText: 'Add your chart', onAction: function () { openImportSheet(projectId); } } : { ms: 4200 });
       /* xs-audit: opened from a chart picture that holds this key: read that
          chart again, now against the key */
       if (src.reread && src.reread.blob) {
@@ -9276,19 +10522,25 @@
         n.status.setAttribute('role', 'status');
         n.status.setAttribute('aria-live', 'polite');
         body.appendChild(n.status);
+        n.cancelBtn = button('btn ghost xs-read-stop', 'Cancel reading');
+        on(n.cancelBtn, 'click', function () { if (timer) { window.clearTimeout(timer); timer = null; } if (keyCtl) { try { keyCtl.abort(); } catch (e) { /* ignore */ } } });
+        body.appendChild(n.cancelBtn);
         var cropBox = el('details', 'xs-read-crop');
         n.cropDetails = cropBox;
         cropBox.appendChild(el('summary', null, 'Crop to the key'));
-        cropBox.appendChild(el('p', 'muted xs-read-note', 'On a whole page, drag the box round just the key: ' +
+        cropBox.appendChild(el('p', 'muted xs-read-note', 'The key is found on a whole page by itself. If it missed rows or took in other text, drag the box round just the key: ' +
           'it reads faster and does not mistake other text for codes.'));
-        n.cropper = makeCropFrame({ noun: 'picture', onChange: function (c) { crop = c; schedule(); } });
+        n.cropper = makeCropFrame({ noun: 'picture', onChange: function (c) { if (silentCrop) return; crop = c; schedule(); } });
         cropBox.appendChild(n.cropper.wrap);
         cropBox.appendChild(n.cropper.row);
         cropBox.appendChild(n.cropper.lockRow);
         body.appendChild(cropBox);
         n.cropper.load(src.blob);
         if (crop) n.cropper.set(crop);
-        if (src.wholePage) cropBox.open = true;
+        /* round 4: a whole page is no longer cropped by hand first: the reader finds the key */
+        if (src.wholePage && !(KR && KR.read && window.XSRead && window.XSRead.detect)) cropBox.open = true;
+        n.foundNote = el('p', 'muted xs-read-note xs-key-found', '');
+        body.insertBefore(n.foundNote, cropBox);
         n.results = el('div', 'xs-read-results');
         body.appendChild(n.results);
         n.leftNote = el('p', 'muted xs-read-note', '');
@@ -9305,6 +10557,7 @@
         closed = true;
         if (timer) window.clearTimeout(timer);
         if (token) { try { KR.cancel(token); } catch (e) { /* ignore */ } }
+        if (keyCtl) { try { keyCtl.abort(); } catch (e) { /* ignore */ } }
         if (n.cropper) n.cropper.destroy();
       }
     });
@@ -9524,7 +10777,7 @@
       window.setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
       toast('Saved ' + name + '.oxs');
     } catch (e2) {
-      showTextSheet(xml);
+      showTextSheet(xml, 'The .oxs chart file');
     }
   }
 
@@ -9532,44 +10785,76 @@
    * 9. Menu, new-project fields, summary, help
    * ================================================================== */
 
+  /* wave L (xs-ux): the ⋯ menu, grouped under the shell's headings
+     (docs/wave-l/api/shell-ux.md §3): every item carries a `group` and a
+     one-line `sub`. Each job lives in one place: the printable chart is the
+     extras "Print the chart" sheet when it is listed (it has every option the
+     old sheet had and more), and reading a key picture is part of "Add your
+     pattern" (the import sheet), not a menu item of its own. The order inside
+     a group puts floss things together and fabric things together. */
+  var EXTRA_GROUP = {
+    kit: { group: 'pattern', order: 10, sub: 'What you have, what to buy' },
+    brands: { group: 'pattern', order: 11, sub: 'Close matches from your stash' },
+    fabric: { group: 'pattern', order: 20, sub: 'Cut size, hoop, frame and mat' },
+    pace: { group: 'tools', order: 30, sub: 'Time stitched, goals, ≈ finish' },
+    join: { group: 'tools', order: 40, sub: 'Make one chart from several files' },
+    framed: { group: 'tools', order: 35, sub: 'The stitched piece in a hoop or frame' },
+    grow: { group: 'tools', order: 36, sub: 'Your piece filling in, as a replay' },
+    print: { group: 'share', order: 20, sub: 'The chart on paper, done squares shaded' }
+  };
+
   function menuItems(project) {
     var data = dataOf(project);
-    var items = [
-      { icon: '▦', label: 'Chart', run: function () { openChartSheet(project.id); } },
-      { icon: '🧵', label: 'Floss list', run: function () { openFlossSheet(project.id); } },
-      { icon: '📐', label: 'Fabric & size', run: function () { openFabricSheet(project.id); } },
-      { icon: '📌', label: 'Parking notes', run: function () { openParkingSheet(project.id); } }
-    ];
-    if (data.pages.length) {
-      items.push({ icon: '📄', label: 'Chart pages', run: function () { openPagesSheet(project.id); } });
+    var items = [];
+    function add(it) {
+      if (!it.id) it.id = 'xs-' + (it.extraId || String(it.label).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+      items.push(it);
+      return it;
     }
-    if (rowsAvailable(data)) {
-      items.push({ icon: '☰', label: 'Row by row', run: function () { openRowsSheet(project.id); } });
-    }
-    if (hasChart(data)) {
-      items.push({ icon: '🖨', label: 'Printable chart', run: function () { openPrintSheet(project.id); } });
-      items.push({ icon: '💾', label: 'Export as OXS', run: function () { exportOxs(project.id); } });
-      if (data.progress.mode === 'cells' && typeof X.findPlace === 'function') {
-        items.push({ icon: '🔢', label: 'Find my place', run: function () { openFindSheet(project.id); } });
-      }
-    }
-    if (keyReadAvailable()) {
-      items.push({ icon: '🔑', label: 'Read a key from a picture', run: function () { pickKeyPicture(project.id); } });
-    }
+    var chart = hasChart(data);
+    var cells = chart && data.progress.mode === 'cells';
+
+    /* Working: the chart and the ways round it */
+    if (chart) add({ icon: '▦', label: 'Chart', sub: 'Full screen, with the marking tools', group: 'work', top: true, run: function () { openChartSheet(project.id); } });
+    if (data.pages.length) add({ icon: '📄', label: 'Chart pages', sub: 'The pages from your PDF, page done', group: 'work', run: function () { openPagesSheet(project.id); } });
+    if (rowsAvailable(data)) add({ icon: '☰', label: 'Row by row', sub: 'The chart written out a row at a time', group: 'work', run: function () { openRowsSheet(project.id); } });
+    if (cells && typeof X.findPlace === 'function') add({ icon: '🔢', label: 'Find my place', sub: 'Go to a column and row, a page or a block', group: 'work', run: function () { openFindSheet(project.id); } });
+    add({ icon: '📌', label: 'Parking threads', sub: 'Where each colour is waiting', group: 'work', run: function () { openParkingSheet(project.id); } });
+
+    /* The pattern: what the chart says */
+    add({ icon: '🧵', label: 'Floss list', sub: 'Every colour, skeins to buy, ✓ owned', group: 'pattern', top: true, run: function () { openFlossSheet(project.id); } });
+    add({ icon: '📐', label: 'Fabric & size', sub: 'Count, fabric, finished size', group: 'pattern', order: 19, run: function () { openFabricSheet(project.id); } });
+    if (typeof X.projectSummary === 'function') add({ icon: '🔎', label: 'What was read', sub: 'Where the chart and colours came from, and how sure', group: 'pattern', order: 30, run: function () { openSummarySheet(project.id); } });
+
     /* wave K: the self-contained sheets live in js/app-xstitch-extras.js
        (BUILD.md "Craft screens are split in two"); the app only lists them. */
     var XE = window.XStitchExtras;
+    var extraIds = {};
     if (XE && typeof XE.menuItems === 'function' && typeof XE.open === 'function') {
       var extra = [];
       try { extra = XE.menuItems(project) || []; } catch (e) { extra = []; }
       extra.forEach(function (it) {
         if (!it || !it.id || !it.label) return;
-        items.push({ icon: it.icon || '•', label: it.label, hint: it.hint, run: function () {
+        var g = EXTRA_GROUP[it.id] || { group: 'tools', order: 50, sub: it.hint || '' };
+        extraIds[it.id] = true;
+        add({ icon: it.icon || '•', label: it.label, sub: g.sub || it.hint || '', hint: it.hint, group: g.group, order: g.order, extraId: it.id, run: function () {
           var pp = Store.project(project.id) || project;
           try { XE.open(it.id, pp, { ctx: C, app: window.XStitchApp }); } catch (e2) { toast('That could not be opened'); }
         } });
       });
     }
+
+    /* Save and share: files that leave the app */
+    if (chart && !extraIds.print) add({ icon: '🖨', label: 'Print the chart', sub: 'A print-ready chart with the key', group: 'share', order: 20, run: function () { openPrintSheet(project.id); } });
+    if (chart) add({ icon: '💾', label: 'Save as an .oxs chart file', sub: 'Opens in WinStitch, MacStitch, FlossCross…', group: 'share', order: 30, run: function () { exportOxs(project.id); } });
+
+    /* stable order: by group as listed, then `order`, then as added */
+    var GO = { work: 0, pattern: 1, tools: 2, project: 3, share: 4, help: 5 };
+    items.forEach(function (it, i) { it._i = i; });
+    items.sort(function (a, b) {
+      return (GO[a.group] - GO[b.group]) || ((a.order || 0) - (b.order || 0)) || (a._i - b._i);
+    });
+    items.forEach(function (it) { delete it._i; });
     return items;
   }
 
@@ -9634,28 +10919,122 @@
     if (view) redrawAll();
   }
 
+  /* wave L (xs-ux): the cross-stitch questions, at crochet's depth, shown
+     under the craft's own heading in Settings → Help (def.faq, craft set). */
   var FAQ = [
     {
+      topic: 'start',
+      q: 'How do I get my pattern in?',
+      a: '⋯ → Add your chart (or the button on an empty project). Drop, paste or choose whatever you have: ' +
+        'a PDF, a picture of the chart, a picture of its colour key, or an .oxs file. It works out which it is ' +
+        'and shows you what it read before anything changes. A chart and its key in two pictures is fine: add ' +
+        'either one first, and the next step is offered (“Add your chart”, or “Add the colour key from ' +
+        'another picture”), after which the chart is read again and checked against the key. You can also make ' +
+        'a chart from your own photo, or type the colours in from a paper key.'
+    },
+    {
+      topic: 'start',
       q: 'Why couldn’t it read my chart’s grid?',
       a: 'PDF charts draw their squares in hundreds of different ways, so reading the grid is never ' +
-        'guaranteed. What we always read is the colour key, the fabric and the size — plain text on ' +
-        'almost every chart — plus the chart pages as images you can pan and zoom. After a PDF ' +
+        'guaranteed. What is always read is the colour key, the fabric and the size (plain text on ' +
+        'almost every chart), plus the chart pages as pictures you can pan and zoom. After a PDF ' +
         'import there is also a “Try to read the grid (beta)” button: on charts that draw every ' +
         'stitch as a coloured square it recovers the whole grid and checks it against the stitch ' +
-        'counts in the key, and if those do not agree it tells you and changes nothing. You can ' +
-        'also import an .oxs file (WinStitch, MacStitch, KXStitch, FlossCross and Cross Stitch Saga ' +
-        'all export one) or make a chart from a photo.'
+        'counts in the key; if those do not agree it tells you and changes nothing. You can ' +
+        'also add an .oxs file (WinStitch, MacStitch, KXStitch, FlossCross and Cross Stitch Saga ' +
+        'all save one) or make a chart from a photo.'
     },
     {
-      q: 'Can I print my chart?',
-      a: 'Yes, once the project has a real grid — from an .oxs file, a photo or the beta grid ' +
-        'reader. “Printable chart” in the ⋯ menu opens a print-ready page in a new tab: a cover ' +
-        'with the finished-size table and the full floss list, then the chart tiled with 10 × 10 ' +
-        'lines, numbers down the margins, centre arrows and the key on every page. Choose colour ' +
-        'or black and white, then print it or save it as a PDF. Charts you imported from someone ' +
-        'else’s pattern are for your own use only.'
+      topic: 'start',
+      q: 'It says “these pages are pictures”. What now?',
+      a: 'Some PDFs carry each page as one picture, with no text inside. Nothing is lost: the pages are kept ' +
+        'and you can work from them. To get a chart you can tap, choose “Read the chart from the page ' +
+        'pictures”, or add a screenshot of the chart. The colour key can be read from a picture too ' +
+        '(a picture of the colour key), or typed in by hand.'
     },
     {
+      topic: 'start',
+      q: 'Can it read a picture of a chart?',
+      a: 'Yes, when the picture shows one square per stitch: a screenshot of a chart, an image file, or ' +
+        'a PDF whose chart is a picture. Drop it into ⋯ → Add your chart (or paste a screenshot there). ' +
+        'It finds the grid, reads each square’s colour or symbol, and checks the result against the stitch ' +
+        'counts printed in the colour key: when every colour matches, the chart is right. When it is unsure ' +
+        'it says so, outlines the squares it could not read, and lets you fix the size, move the grid, pick ' +
+        'the fabric colour or say which colour a kind of square is. Everything happens on this device. It ' +
+        'cannot yet read a photo of a paper chart taken at an angle.'
+    },
+    {
+      topic: 'check',
+      q: 'What do “checked”, “not checked” and “count not read” mean?',
+      a: 'A chart read from a picture or a PDF grid is counted colour by colour and compared with the stitch ' +
+        'counts the key prints. ✓ means the counts agree. ≈ means they are within a stitch or two. ≠ means ' +
+        'they disagree: the read may have a colour wrong, and the chart says so until you fix it (it never ' +
+        'stops you using it). “Not checked” or “count not read” means the key printed no count for that ' +
+        'colour, or the count could not be read from the picture: nothing is wrong, there is just nothing to ' +
+        'check against. A size marked “may be wrong” is worth comparing with the size printed on your pattern.'
+    },
+    {
+      topic: 'check',
+      q: 'My key uses Anchor (or another brand). Does that work?',
+      a: 'The colours, symbols and counts work with any brand: the chart uses whatever the key says. Only ' +
+        'the DMC colour list is on the device, so an Anchor, Madeira or Cosmo code is shown as printed but ' +
+        'not converted to DMC, and its swatch comes from the pattern (or one you pick). The app never guesses ' +
+        'a brand conversion.'
+    },
+    {
+      topic: 'work',
+      q: 'How do I mark stitches: one, a row, a block, a whole colour?',
+      a: 'The big button marks the next stitch of the current colour, working the 10 × 10 block you are in ' +
+        'before it moves on. On the chart (▦, or Stitch mode), choose a tool: Tap marks one stitch (tap again ' +
+        'to unmark), Drag marks a run as you sweep a finger along it, 10×10 marks the colour in one block, and ' +
+        'Whole colour marks every stitch of it (a big colour asks first). Unmark turns any tool into an ' +
+        'eraser. ☰ Row by row marks a whole row with Row done. Undo takes back the last one.'
+    },
+    {
+      topic: 'work',
+      q: 'What is Stitch mode?',
+      a: 'The chart full screen, for working. +1 (or Space, or a Bluetooth page-turner pedal) marks the next ' +
+        'stitch of this colour, −1 takes one back, ‹ › change colour, and a tap on the chart marks that ' +
+        'stitch. Options ▾ has the other tools, Highlight this colour, Fit, and 🎯 the nearest stitch still ' +
+        'to do. The top shows this colour’s count, what is left in the 10 × 10 block you are in, and the ' +
+        'whole piece. It stays on when you come back to the project, and keeps the screen awake if you ask it to.'
+    },
+    {
+      topic: 'work',
+      q: 'How do I find my place on a big chart?',
+      a: 'The chart has rulers numbered every 10 stitches, red ▼ ▶ arrows (and a dashed line) at the ' +
+        'centre, and a box in the corner that reads "col 134 · row 57" and how far that is from the ' +
+        'centre, the way a printed chart counts. ⋯ → Find my place takes a column and row, a page or a ' +
+        'block. 🎯 jumps to the nearest stitch of your colour still to do, and 📄 shows the PDF page ' +
+        'that stitch is printed on, outlined. With a keyboard, the arrow keys move the red square (Shift: ten ' +
+        'at a time) and Enter marks it.'
+    },
+    {
+      topic: 'work',
+      q: 'What is parking, and how do I use it?',
+      a: 'Parking is working a colour a block at a time and leaving the needle threaded at the next place it ' +
+        'is needed, so threads never travel far behind the fabric. ⋯ → Parking threads shows where each ' +
+        'colour is waiting, suggests the next spot in your direction, and draws a little triangle in the ' +
+        'thread’s colour in that corner of the chart. Marking a parked stitch offers to unpark it.'
+    },
+    {
+      topic: 'work',
+      q: 'I find some colours hard to tell apart. What helps?',
+      a: 'Every colour has its own symbol on the chart, so nothing depends on colour alone. When two ' +
+        'colours of a chart share a look-alike symbol, Floss list offers “Re-letter symbols”. ◉ (or ' +
+        'Highlight this colour in Stitch mode) dims every other colour. Settings → Cross-stitch → “High-contrast ' +
+        'chart” shows black symbols on white, done squares grey, so nothing depends on colour, and “The ' +
+        'pattern’s own symbols” switches between the designer’s symbols and the app’s own set.'
+    },
+    {
+      topic: 'work',
+      q: 'When does it celebrate?',
+      a: 'When a colour is finished (and especially your first one), at a quarter, half and three quarters ' +
+        'of the piece, when every stitch on a printed page is done, and when the last stitch is marked. Each ' +
+        'one is said once, so Undo and marking again never repeat it. Settings controls sounds and vibration.'
+    },
+    {
+      topic: 'plan',
       q: 'What does “over 2” mean?',
       a: 'Aida has clear holes, so one stitch is one square. Evenweave and linen are woven much ' +
         'finer and are normally worked over two threads, which halves the effective count: 28 count ' +
@@ -9663,42 +11042,33 @@
         'Fabric & size and the finished measurements follow.'
     },
     {
+      topic: 'plan',
       q: 'How are skeins estimated?',
       a: 'One full cross takes about 2.5 cm of floss at 14 count, scaled by your fabric count, and a ' +
         'DMC skein is about 8 m of six-strand thread. Published figures range from roughly 960 to ' +
-        '1,785 stitches per skein at 14 count with two strands, so we show a range rather than one ' +
-        'confident number. Buy towards the top of it if the dye lot matters.'
+        '1,785 stitches per skein at 14 count with two strands, so a range is shown (≈) rather than one ' +
+        'confident number. Buy towards the top of it if the dye lot matters. ⋯ → Floss stash and kit list ' +
+        'takes off what you already own.'
     },
     {
-      q: 'How do I find my place on a big chart?',
-      a: 'The chart has rulers numbered every 10 stitches, red ▼ ▶ arrows (and a dashed line) at the ' +
-        'centre, and a box in the corner that reads "col 134 · row 57" and how far that is from the ' +
-        'centre, the way a printed chart counts. The full chart opens where you left it, with the same ' +
-        'tool. 🎯 jumps to the nearest stitch of your colour still to do, and 📄 shows the PDF page ' +
-        'that stitch is printed on, outlined, for backstitch and notes. The big button works the 10×10 ' +
-        'block you are in before moving on to the next block with that colour.'
+      topic: 'share',
+      q: 'Can I print my chart?',
+      a: 'Yes, once the project has a real grid (from an .oxs file, a picture, a photo or the grid ' +
+        'reader). ⋯ → Print the chart opens a print-ready page: a cover with the finished size and the ' +
+        'floss list, then the chart tiled with 10 × 10 lines, numbers down the margins, centre arrows and ' +
+        'the key on every page, with your done stitches shaded if you like. Charts from someone else’s ' +
+        'pattern are for your own use only.'
     },
     {
-      q: 'Can it read a picture of a chart?',
-      a: 'Yes, when the picture shows one square per stitch: a screenshot of a chart, an image file, or ' +
-        'a PDF whose chart is a picture. Drop it into ⋯ → Import pattern (or paste a screenshot there), ' +
-        'or use “Read the chart from the page pictures” after opening the PDF. It finds the grid, reads ' +
-        'each square’s colour or symbol, and checks the result against the stitch counts printed in the ' +
-        'colour key: when every colour matches, the chart is right. When it is unsure it says so, outlines ' +
-        'the squares it could not read, and lets you fix the size, move the grid, pick the fabric colour ' +
-        'or say which colour a kind of square is. Everything happens on this device. It cannot yet read a ' +
-        'photo of a paper chart taken at an angle, a chart split across several pages, or backstitch. ' +
-        'Any project with a chart also has ☰ Row by row: the chart written out a row at a time ' +
-        '(“skip 3, 5 × DMC 310, …”), with a big Row done button and Copy as text.'
-    },
-    {
-      q: 'Where are my chart images stored?',
-      a: 'In the browser’s own storage on this device — never uploaded. Back up now (Settings) and ' +
-        '⋯ → Send this project make a .thready file that carries them, along with your stitch ' +
-        'progress and colour key. An older .json backup has no page images; re-importing the PDF ' +
+      topic: 'share',
+      q: 'Where are my chart pictures stored, and are they backed up?',
+      a: 'In the browser’s own storage on this device, never uploaded. Back up now (Settings) and ' +
+        '⋯ → Send this project make a .thready file that carries them, with your stitch progress, ' +
+        'parking, goals and colour key. An older .json backup has no page pictures; adding the PDF again ' +
         'brings them back.'
     }
   ];
+  FAQ.forEach(function (f) { f.craft = CRAFT; });
 
   function onInit(ctx) {
     useCtx(ctx);
@@ -9740,8 +11110,9 @@
     try {
       window.Tour.register({
         id: 'crossstitch',
+        craft: CRAFT,
         title: 'Counting a cross-stitch chart',
-        blurb: 'The chart, the current colour and the big button.',
+        blurb: 'Getting a pattern in, the chart, the current colour, the big button and Stitch mode.',
         steps: function () {
           return [
             {
@@ -9749,27 +11120,37 @@
               before: function () { openACrossStitchProject(); },
               fallback: 'center',
               title: 'Your chart lives here',
-              body: 'Drag to move around and pinch to zoom. Double-tap to fit the whole design. ' +
-                'The heavy lines are every ten squares, the same as the gridding on your fabric.',
+              body: 'Swipe sideways to move along it, pinch or double-tap to zoom in, double-tap again to see the ' +
+                'whole design. The heavy lines are every ten squares, the same as the gridding on your fabric. ' +
+                'An empty project has an “Add your chart” button here: a PDF, a picture of the chart or of its key, ' +
+                'or an .oxs file.',
               fallbackTitle: 'Start a cross-stitch project first',
               fallbackBody: 'This one walks around the cross-stitch screen, so it needs a chart to ' +
-                'point at. Tap ＋ New, choose Cross-stitch, then come back to this tour.'
+                'point at. Tap ＋ New and choose Cross-stitch, or “Try a sample”, then come back to this tour.'
+            },
+            {
+              target: '.xs-stitch-mode-btn',
+              optional: true,
+              title: 'Stitch mode',
+              body: 'The chart full screen, for working: +1 (or Space, or a pedal) marks the next stitch of this ' +
+                'colour, a tap on the chart marks that stitch, and the top shows what is left in the block you are in.'
             },
             {
               target: '.xs-cb',
               title: 'One colour at a time',
-              body: 'This is the colour you are stitching. Tap ‹ and › to step through the key, or ' +
+              body: 'This is the colour you are stitching, with its symbol. Tap ‹ and › to step through the key, or ' +
                 'tap the middle to open the whole floss list.'
             },
             {
               target: '#xs-stitch-btn',
               title: 'Tap for every stitch',
-              body: 'Each tap marks the next square of this colour and paints it into the little ' +
-                'picture behind the number, so the design appears as you stitch.',
+              body: 'Each tap marks the next square of this colour and your piece fills in on the button as ' +
+                'stitched fabric. On a big chart it zooms in on the stitch you are at.',
               tryIt: 'give it a tap.'
             },
             {
               target: '#xs-rows-btn',
+              optional: true,
               title: 'Row by row',
               body: 'The chart written out one row at a time: how many of each colour, in order, the way ' +
                 'you stitch it. A big Row done button marks the whole row on the chart, a second tap ' +
@@ -9785,8 +11166,9 @@
               target: '.craft-body .bottombar',
               title: 'Undo and the rest',
               body: 'Undo takes back the last thing you did. Chart opens the full-screen view with ' +
-                'the marking tools, Pages shows the pages from your PDF, and Floss works out how ' +
-                'many skeins you need.'
+                'the marking tools (a stitch, a run, a 10 × 10 block, a whole colour). The ⋯ menu has ' +
+                'the rest under plain headings: the pattern’s floss and fabric, your stash, goals, ' +
+                'printing and sharing.'
             }
           ];
         }
@@ -9811,6 +11193,7 @@
     summary: summary,
     onTheme: onTheme,
     onInit: onInit,
+    faq: FAQ,
     // HANDOFF item 13: the quota banner's "Free up space" button appears when
     // a craft publishes this. Image-only mode keeps pages, key and tallies.
     freeUpSpace: function (projectId) { switchToCountsMode(projectId); },
@@ -9823,13 +11206,50 @@
           Store.setCraftSetting(CRAFT, 'appSymbols', !v);
           if (view) redrawAll();
         }));
+      /* round 4 (xs-core §7): the stitched picture on this device */
+      var XR0 = window.XSRender;
+      if (XR0 && typeof XR0.setPreference === 'function' && typeof XR0.preference === 'function') {
+        var prefSeg = C.segmented([{ id: 'auto', label: 'Automatic' }, { id: 'simple', label: 'Always simple' }, { id: 'stitched', label: 'Always stitched' }],
+          XR0.preference(), function (v) { try { XR0.setPreference(v); } catch (e) { /* ignore */ } if (view) C.render(); });
+        body.appendChild(field('Stitched picture on the big button', prefSeg.node,
+          'Automatic switches to the simple picture by itself if this device draws the stitched one slowly.'));
+      }
+      if (XR0 && typeof XR0.benchmark === 'function') {
+        var bOut = el('p', 'muted xs-bench-out', '');
+        bOut.setAttribute('role', 'status');
+        var bBtn = button('btn ghost xs-bench-btn', 'Test the stitched view on this device');
+        on(bBtn, 'click', function () {
+          bBtn.disabled = true;
+          bOut.textContent = 'Testing… (about a second)';
+          Promise.resolve(XR0.benchmark({})).then(function (r) {
+            bBtn.disabled = false;
+            bOut.textContent = r ? [r.title, r.text, r.detail].filter(Boolean).join(' — ') : 'The test could not run on this device.';
+          }, function () { bBtn.disabled = false; bOut.textContent = 'The test could not run on this device.'; });
+        });
+        body.appendChild(bBtn);
+        body.appendChild(bOut);
+      }
+      /* wave L (xs-ux): for anyone who finds floss colours hard to tell apart */
+      body.appendChild(C.switchRow('High-contrast chart',
+        'Black symbols on white squares, done squares grey: the chart reads by symbol alone, never by colour.',
+        highContrast(), function (v) {
+          Store.setCraftSetting(CRAFT, 'highContrast', !!v);
+          if (view && !view.destroyed) {
+            view.img = null;
+            var hp = Store.project(view.projectId);
+            if (hp) syncModel(dataOf(hp));
+            redrawAll();
+          }
+        }));
     },
     // wave K #2: Stitch mode on the shell's working-mode contract (shell-ui.md §1)
     workMode: STITCH_MODE,
     // wave K X4: the stitched piece for the shell's share card (shell-ui.md §3)
     sharePicture: function (p, o) { return stitchedPicture(p, { size: o && o.size, frame: 'hoop' }); },
     copy: {
-      dropLabel: 'Drop a chart PDF, an .oxs file or a picture of a chart here, or choose a file',
+      dropLabel: 'Drop a chart PDF, an .oxs file or a picture of a chart or its key here, or choose a file',
+      importLabel: 'Add your chart',
+      importSub: 'A PDF, a picture of the chart or key, or an .oxs file',
       homeEmpty: 'No charts yet. Start a cross-stitch project and drop in its PDF.',
       allDone: 'Nothing in the hoop right now.'
     },
@@ -9845,6 +11265,156 @@
       get: function () { return importAcceptList(); }
     });
   } catch (e) { def.importAccept = importAcceptList(); }
+
+  /* wave L (xs-ux): "Try a sample" (shell-ux.md §4). A small strawberry,
+     drawn here (no PDF, nothing copyrighted): a 4-colour DMC key with the
+     counts a key prints, a backstitch outline, the bottom rows marked done so
+     the stitched picture, the bar and Row by row all have something to show,
+     and one parked thread. About 2 KB of craftData. */
+  function sampleChart() {
+    var W = 22, H = 24, cells = [], x, y;
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+      var v = -1;
+      var u = (x - 10.5) / 9.5, t = (y - 6) / 16;          // the berry: a rounded triangle, wide at the top
+      if (t >= 0 && t <= 1 && Math.abs(u) <= (1 - t * t * 0.85) * (1 - 0.15 * t)) v = 0;
+      if (v === 0 && (x * 3 + y * 5) % 7 === 0 && y > 7 && y < 21) v = 1;        // seeds
+      if (y >= 2 && y <= 7) {                                                       // the leaves and stalk
+        var lx = Math.abs(x - 10.5);
+        if ((y === 2 || y === 3) && lx < 1.2) v = 3;
+        else if (y >= 4 && lx < 2 + (y - 4) * 2.2 && (y < 7 || lx > 3)) v = 2;
+      }
+      cells.push(v);
+    }
+    var key = [
+      { brand: 'DMC', code: '321', name: 'Red', hex: 'c72b3b' },
+      { brand: 'DMC', code: '444', name: 'Dark Lemon', hex: 'ffd600' },
+      { brand: 'DMC', code: '702', name: 'Kelly Green', hex: '47a73b' },
+      { brand: 'DMC', code: '890', name: 'Ultra Dark Pistachio Green', hex: '174923' },
+      { brand: 'DMC', code: '310', name: 'Black', hex: '000000' }
+    ];
+    var n = [0, 0, 0, 0, 0];
+    cells.forEach(function (c) { if (c >= 0) n[c]++; });
+    var back = [];
+    for (y = 7; y < H - 1; y++) {      // a backstitch line down the berry's left edge
+      for (x = 0; x < W; x++) if (cells[y * W + x] >= 0 && cells[y * W + x] < 2) { back.push({ x1: x, y1: y, x2: x, y2: y + 1, p: 4 }); break; }
+    }
+    var bits = X.bitsState('', W * H);
+    for (var i = 0; i < W * H; i++) if (cells[i] >= 0 && (i / W) >= H - 6) X.setBit(bits, i, 1);
+    return {
+      v: 1,
+      fabric: { count: 14, countY: 14, over: 1, kind: 'aida', color: 'White' },
+      design: { w: W, h: H, title: 'Strawberry', designer: 'Thready or Not sample', copyright: '' },
+      palette: key.map(function (e, k) {
+        var pe = { brand: e.brand, code: e.code, name: e.name, hex: e.hex, kind: k === 4 ? 'back' : 'cross',
+          strands: k === 4 ? 1 : 2, stitchCount: n[k] };
+        if (k < 4) pe.keyCount = n[k];
+        return pe;
+      }),
+      strandsDefault: 2,
+      chart: { w: W, h: H, cells: X.packCells(cells, W, H), part: [], back: back, knots: [] },
+      progress: { mode: 'cells', done: X.bitsB64(bits) },
+      current: { paletteIndex: 0, cx: 10, cy: H - 7 },
+      parking: [{ key: 'DMC 444', paletteIndex: 1, x: 6, y: 12, corner: 'tl', note: 'Seeds: one at a time, no carrying across the back' }],
+      source: { kind: 'sample', fileName: '' }
+    };
+  }
+
+  /* round 4 (xs-core §6): "What was read": where the chart and its colours
+     came from and how sure each part is, in one sheet */
+  function openSummarySheet(projectId) {
+    var p = Store.project(projectId);
+    if (!p || typeof X.projectSummary !== 'function') return;
+    var sum = null;
+    try { sum = X.projectSummary(dataOf(p)); } catch (e) { sum = null; }
+    C.openSheet({
+      title: 'What was read',
+      cls: 'sheet-xs-summary',
+      build: function (body) {
+        if (!sum || !sum.lines || !sum.lines.length) { body.appendChild(el('p', 'muted', 'Nothing has been read into this project yet.')); return; }
+        var list = el('dl', 'xs-summary');
+        sum.lines.forEach(function (ln) {
+          var mark = ln.sure === 'yes' ? '✓ ' : ln.sure === 'approx' ? '≈ ' : ln.sure === 'no' ? '? ' : '';
+          list.appendChild(el('dt', null, ln.label));
+          list.appendChild(el('dd', ln.sure === 'no' ? 'is-off' : null, mark + ln.value));
+        });
+        body.appendChild(list);
+        body.appendChild(el('p', 'muted xs-import-note', '✓ read and checked · ≈ worked out by the app · ? not sure: check it against your pattern.'));
+      }
+    });
+  }
+
+  /* wave L (xs-ux, crochet parity: "history that reads well"). The shell's
+     History lists completed rows, which a chart does not have, so it said "No
+     completed rows yet." on every cross-stitch project. This is the diary a
+     stitcher would keep: each sitting (when, how long, how many, which
+     colours, from Store.activity through XStitch.sessionLines) and the
+     milestones reached, newest first. The shell calls def.history(body,
+     project, ctx) when a craft gives one (asked of shell-ux). */
+  function historyInto(body, project) {
+    var d = dataOf(project), st = statsOf(d);
+    var lines = [];
+    try {
+      var act = typeof Store.activity === 'function' ? Store.activity(project.id) : null;
+      lines = act && typeof X.sessionLines === 'function' ? X.sessionLines(act) : [];
+    } catch (e) { lines = []; }
+    var memo = milestoneMemo(project.id), ms = [];
+    MILESTONE_PCTS.forEach(function (pc) { if (memo['pct' + pc]) ms.push({ t: memo['pct' + pc], text: pc === 50 ? 'Halfway there' : pc + '% of the piece' }); });
+    Object.keys(memo).forEach(function (k) {
+      var m = /^page(\d+)$/.exec(k);
+      if (m && d.pages[+m[1]]) ms.push({ t: memo[k], text: 'Every stitch on ' + String(d.pages[+m[1]].label || ('page ' + (+m[1] + 1))).replace(/^Page/, 'page') + ' done' });
+    });
+    ms.sort(function (a, b) { return b.t - a.t; });
+    body.appendChild(el('p', 'xs-hist-total', st.total
+      ? comma(st.done) + ' of ' + comma(st.total) + ' ' + (st.total === 1 ? 'stitch' : 'stitches') + ' done (' + pctOf(st.done, st.total) + ').'
+      : 'Nothing to count yet: add your pattern first.'));
+    if (ms.length) {
+      body.appendChild(el('h3', 'xs-h3', 'Milestones'));
+      var ml = el('ul', 'xs-hist-list');
+      ms.forEach(function (m) {
+        var li = el('li', 'xs-hist-item');
+        li.appendChild(el('span', 'xs-hist-what', '🎉 ' + m.text));
+        li.appendChild(el('span', 'xs-hist-when muted', new Date(m.t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })));
+        ml.appendChild(li);
+      });
+      body.appendChild(ml);
+    }
+    body.appendChild(el('h3', 'xs-h3', 'Stitching sessions'));
+    if (!lines.length) {
+      body.appendChild(el('p', 'muted', 'Each time you stitch, the sitting is kept here: when, how long, how many stitches and which colours.'));
+      return;
+    }
+    var ul = el('ul', 'xs-hist-list');
+    lines.slice(0, 60).forEach(function (s) {
+      ul.appendChild(el('li', 'xs-hist-item', s.text));
+    });
+    body.appendChild(ul);
+    if (lines.length > 60) body.appendChild(el('p', 'muted', 'And ' + comma(lines.length - 60) + ' earlier sessions.'));
+  }
+  def.history = function (body, project, ctx) { if (ctx) useCtx(ctx); historyInto(body, project); };
+
+  def.sample = function () {
+    /* round 4: xs-core's generated 40 × 40 strawberry (six DMC colours with
+       printed counts, backstitch, French knots) when the engine has it; this
+       file's 22 × 24 one otherwise */
+    var cd0 = null;
+    if (typeof X.sample === 'function') { try { cd0 = X.sample(); } catch (e) { cd0 = null; } }
+    if (cd0 && cd0.chart && cd0.chart.w) {
+      try {
+        /* a few stitches done, and one parked thread, so every view has something to show */
+        var nn = cd0.chart.w * cd0.chart.h, cells0 = X.unpackCells(cd0.chart.cells), bits0 = X.bitsState('', nn);
+        for (var q = 0; q < nn; q++) if (cells0[q] >= 0 && (q / cd0.chart.w) >= cd0.chart.h - 8) X.setBit(bits0, q, 1);
+        cd0.progress = cd0.progress || {};
+        cd0.progress.mode = 'cells';
+        cd0.progress.done = X.bitsB64(bits0);
+      } catch (e2) { /* the sample stays unmarked */ }
+    }
+    return {
+      name: 'Sample: Strawberry',
+      emoji: '🍓',
+      craftData: cd0 && cd0.chart && cd0.chart.w ? cd0 : sampleChart(),
+      checklist: ['Wash and press the fabric', 'Find the centre', 'Stitch the red', 'Add the seeds', 'Backstitch the outline']
+    };
+  };
 
   App.registerCraft(def);
 
@@ -9992,6 +11562,29 @@
         t('Stitch mode is registered on def.workMode', def.workMode === STITCH_MODE && typeof STITCH_MODE.surface === 'function');
         return out;
       },
+      /* wave L (xs-ux) */
+      importHave: importHave,
+      workCap: workCap,
+      sampleChart: sampleChart,
+      keyCellWords: keyCellWords,
+      toolHint: TOOL_HINT,
+      milestoneMemo: milestoneMemo,
+      highContrast: highContrast,
+      viewImage: function () { return view && view.img ? view.img : null; },
+      historyInto: historyInto,
+      handlePdfText: handlePdfText,
+      plainWarning: plainWarning,
+      itVoice: itVoice,
+      strandsOf: strandsOf, skeinBuy: skeinBuy, shoppingListText: shoppingListText, letterPalette: letterPalette,
+      openSummarySheet: openSummarySheet,
+      ornamentsOf: ornamentsOf,
+      markMilestone: markMilestone,
+      pageJobWords: pageJobWords,
+      renderPages: renderPages,
+      brandCode: brandCode, colourSource: colourSource, altLine: altLine, carryKeyMeta: carryKeyMeta,
+      openImportSheet: openImportSheet,
+      /** Swap the device's picture chooser (tests): fn(cb) calls cb(file). Returns the old one. */
+      setPickImage: function (fn) { var old = pickImageImpl; if (typeof fn === 'function') pickImageImpl = fn; return old; },
       /* xs-audit additions */
       photoReplaceText: photoReplaceText,
       tilePages: tilePages,

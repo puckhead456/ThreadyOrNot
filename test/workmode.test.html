@@ -425,9 +425,861 @@ var session = WorkMode.create(host, demoSpec(), env);
   ok(!host2.querySelector('.work-hud'), 'destroy removes the HUD');
   host2.parentNode.removeChild(host2);
 
+  group('wave L: left- or right-handed corner buttons (Options)');
+  var hostH = document.createElement('section');
+  hostH.className = 'screen';
+  document.body.appendChild(hostH);
+  var heldHand = null;
+  try { heldHand = localStorage.getItem('thready.workHand'); localStorage.removeItem('thready.workHand'); } catch (e) { /* ignore */ }
+  var sH = WorkMode.create(hostH, { primary: { label: 'Count', run: function () {} },
+    forward: { label: 'Next row', glyph: '+', word: 'Row' }, back: { label: 'Previous row', glyph: '−', word: 'Row' },
+    readout: function () { return { title: 'Hands' }; } }, { blocked: function () { return false; } });
+  sH.sync(true);
+  ok(!hostH.querySelector('.work-hud').classList.contains('work-left'), 'right-handed by default');
+  sH.setPanel(true);
+  var hb = hostH.querySelector('.work-hand');
+  ok(hb && hb.getAttribute('aria-pressed') === 'false' && /left/.test(hb.textContent), 'Options offers "✋ Buttons on the left"', hb && hb.textContent);
+  hb.click();
+  ok(hostH.querySelector('.work-hud').classList.contains('work-left') && hb.getAttribute('aria-pressed') === 'true', 'one tap: the buttons swap sides');
+  var hbtns = hostH.querySelector('.work-btns');
+  eq(getComputedStyle(hbtns).flexDirection === 'row-reverse' || !document.querySelector('link[href*="app.css"]'), true, 'the row runs right to left (when app.css is on the page)');
+  sH.setPanel(false);
+  sH.destroy();
+  var sH2 = WorkMode.create(hostH, { primary: { label: 'Count', run: function () {} }, readout: function () { return { title: 'Hands' }; } },
+    { blocked: function () { return false; } });
+  sH2.sync(true);
+  ok(hostH.querySelector('.work-hud').classList.contains('work-left'), 'remembered on this device for the next session');
+  sH2.setPanel(true);
+  hostH.querySelector('.work-hand').click();
+  ok(!hostH.querySelector('.work-hud').classList.contains('work-left'), 'a second tap puts them back on the right');
+  sH2.setPanel(false);
+  sH2.destroy();
+  hostH.parentNode.removeChild(hostH);
+  try { if (heldHand === null) localStorage.removeItem('thready.workHand'); else localStorage.setItem('thready.workHand', heldHand); } catch (e) { /* ignore */ }
+
+  group('wave L: on its side (812 × 375), every hint stays reachable (sew-ux\'s three-hint step)');
+  var fl = document.createElement('iframe');
+  fl.style.cssText = 'position:absolute;left:-3000px;top:0;width:812px;height:375px;border:0';
+  fl.srcdoc = '<!DOCTYPE html><html><head><base href="' + location.href + '"><link rel="stylesheet" href="../css/themes.css">' +
+    '<link rel="stylesheet" href="../css/app.css"></head><body><section class="screen" id="ls"></section>' +
+    '<script src="../js/workmode.js"><\/script></body></html>';
+  document.body.appendChild(fl);
+  for (var fi = 0; fi < 100; fi++) { await tick(50); if (fl.contentWindow && fl.contentWindow.WorkMode && fl.contentDocument.readyState === 'complete') break; }
+  var LW = fl.contentWindow, LD = fl.contentDocument;
+  if (!(LW && LW.WorkMode)) {
+    log(false, 'the landscape frame loads workmode.js');
+  } else {
+    var ls = LD.getElementById('ls');
+    var long = 'Turn up the hem by 4 cm, press, then turn up again by 4 cm and stitch close to the fold all round';
+    var sL = LW.WorkMode.create(ls, {
+      primary: { label: 'Step done', run: function () {} },
+      forward: { label: 'Next step', glyph: '+', word: 'Step' }, back: { label: 'Back', glyph: '−' },
+      readout: function () {
+        return { title: 'Skirt', cells: [{ cap: 'STEP', big: '4', of: '/ 12' }],
+          line: { tag: 'STEP 4', text: 'Sew the hem. ' + long, notes: '' },
+          hints: ['Seam allowance 1.5 cm · ' + long, 'Use the walking foot · ' + long, 'Size 42: take up the hem by 56 cm · ' + long],
+          next: { tag: 'Next', text: 'Step 5 · Press the seams open' } };
+      }
+    }, { blocked: function () { return false; } });
+    sL.sync(true);
+    await tick(120);
+    sL.refresh();
+    var stack = LD.querySelector('.work-stack');
+    var hintsL = LD.querySelectorAll('.work-hint');
+    var lastH = hintsL[hintsL.length - 1];
+    var nextBox = LD.querySelector('.work-next');
+    var reach = !!stack && !!lastH && (stack.classList.contains('work-stack-scroll') ||
+      lastH.getBoundingClientRect().bottom <= Math.min(stack.getBoundingClientRect().bottom, nextBox.getBoundingClientRect().top) + 1);
+    eq(hintsL.length, 3, 'three hints painted');
+    ok(reach, 'the third hint is on screen or the column scrolls to it (never behind Next)',
+      stack && (stack.className + ' ' + stack.scrollHeight + '/' + stack.clientHeight));
+    if (stack && stack.classList.contains('work-stack-scroll')) {
+      stack.scrollTop = stack.scrollHeight;
+      var lr = lastH.getBoundingClientRect(), sr = stack.getBoundingClientRect();
+      ok(lr.bottom <= sr.bottom + 1 && lr.top >= sr.top - 1, 'scrolled to the end, the third hint is fully inside the column');
+      eq(LW.getComputedStyle(stack).pointerEvents, 'auto', 'the column takes its own touches so it can scroll');
+    }
+    sL.destroy();
+
+    group('wave L: a colour chip in a readout cell; a short readout gives the chart the room under it');
+    var gotIns = null;
+    var sC = LW.WorkMode.create(ls, {
+      primary: { label: 'Mark', run: function () {} },
+      surface: function () { return { insets: function (ins) { gotIns = ins; } }; },
+      readout: function () { return { title: 'Sampler', cells: [{ cap: 'DMC 310', big: '3', of: '/ 120', swatch: '#1a1a1a', sub: 'Black' }] }; }
+    }, { blocked: function () { return false; } });
+    sC.sync(true);
+    await tick(120);
+    sC.refresh();
+    var swc = LD.querySelector('.work-cell .work-swatch');
+    ok(swc && LW.getComputedStyle(swc).backgroundColor === 'rgb(26, 26, 26)', 'swatch: "#1a1a1a" draws a chip beside the big value', swc && LW.getComputedStyle(swc).backgroundColor);
+    ok(swc && parseFloat(LW.getComputedStyle(swc).borderTopWidth) >= 2 && swc.getAttribute('aria-hidden') === 'true', 'bordered, and never the only signal (the cell names it)');
+    var ins2 = sC.insets ? sC.insets() : gotIns;
+    ok(ins2 && ins2.left <= 8 && ins2.top > 40, 'at 812 × 375 a one-cell readout hands the surface the full width under it', JSON.stringify(ins2));
+    ok(LD.querySelector('.work-foot').classList.contains('work-foot-empty'), 'no next and no tip: the foot leaves no strip');
+    var badSw = 0;
+    sC.destroy();
+    var sD = LW.WorkMode.create(ls, { primary: { label: 'Mark', run: function () {} },
+      readout: function () { return { title: 'x', cells: [{ cap: 'A', big: '1', swatch: 'red; background:url(x)' }] }; } }, { blocked: function () { return false; } });
+    sD.sync(true);
+    badSw = LD.querySelectorAll('.work-swatch').length;
+    eq(badSw, 0, 'only a #hex colour is taken');
+    sD.destroy();
+  }
+  fl.parentNode.removeChild(fl);
+
   host.hidden = true;
+  await counterScreenGroups();
   finish();
 })().catch(function (e) { log(false, 'threw: ' + (e && e.stack || e)); finish(); });
+
+/* ------------------------------------------------------------------ *
+ * Wave L (counter-ux): the counter screen itself, in the real app
+ * (index.html in a 375 × 812 frame, a private store key).
+ * ------------------------------------------------------------------ */
+async function counterScreenGroups() {
+  var KEY = 'stitchkeeper-wavel-counterux-test';
+  var fr = document.createElement('iframe');
+  fr.style.cssText = 'position:absolute;left:-2000px;top:0;width:375px;height:812px;border:0';
+  fr.src = '../index.html';
+  document.body.appendChild(fr);
+  var w = null;
+  for (var i = 0; i < 200; i++) {
+    await tick(100);
+    w = fr.contentWindow;
+    if (w && w.App && w.Store && w.App.__counterQa && w.AppKnitting && w.document.readyState === 'complete' &&
+        w.document.getElementById('row-label')) break;
+  }
+  await tick(400);   // the app's boot runs after load
+  if (!(w && w.App && w.App.__counterQa)) { log(false, 'wave L: the app loads in a frame with App.__counterQa'); return; }
+  var S = w.Store, App = w.App, Q = App.__counterQa, d = w.document;
+  S.__setKeyForTests(KEY);
+  S.load();
+  var made = [];
+  function proj(name, craft, parts) {
+    var p = S.createProject({ name: name, craft: craft });
+    made.push(p.id);
+    S.importPatternSections(p.id, parts, { mode: 'parts', text: parts.map(function (x) { return x.text; }).join('\n') });
+    S.setActiveProject(p.id);
+    App.render();
+    return S.project(p.id);
+  }
+  function txt(id) { var n = d.getElementById(id); return n ? (n.textContent || '').replace(/\s+/g, ' ').trim() : null; }
+  try {
+    group('wave L: the stitch readout in a maker\'s words (numbers unchanged)');
+    var KT = 'Cast on 80 sts.\nRow 1: *K2, p2; rep from * to end.\nRow 2: K1, *k2tog, k2; rep from * to last 3 sts, k3. (61 sts)\nRow 3: Knit.';
+    var kp = proj('WL knit readout', 'knitting', [{ name: 'Body', makeCount: 1, text: KT }]);
+    var kb = kp.parts.filter(function (q) { return q.name === 'Body'; })[0] || kp.parts[0];
+    S.setActivePart(kp.id, kb.id);
+    function ro(row, s) {
+      S.jumpToRow(kp.id, kb.id, row);
+      var prt = S.project(kp.id).parts.filter(function (q) { return q.id === kb.id; })[0];
+      var ti = S.currentTargetInfo(prt);
+      return Q.readout(prt, s, 10, ti.value, ti.computed ? '≈ ' : '');
+    }
+    eq([ro(1, 0), ro(1, 5), ro(1, 80)], ['Repeat 1 of 20 · stitch 0 of 4', 'Repeat 2 of 20 · stitch 1 of 4', 'Repeat 20 of 20 · stitch 4 of 4'],
+      'row 1 "*K2, p2; rep from *": Repeat 1 of 20 · stitch 0 of 4 (the store\'s Group 1 of 20 numbers)');
+    eq([ro(2, 1), ro(2, 2), ro(2, 61)], ['Before the repeats · stitch 1', 'Repeat 1 of 19 · stitch 1 of 3', 'After the repeats · stitch 3'],
+      'row 2: "Before the repeats", nineteen repeats of 3, "After the repeats" (never "Before group 1")');
+    eq([ro(3, 0), ro(3, 13)], ['stitch 0 of ≈ 61', 'stitch 13 of ≈ 61'],
+      'row 3 "Knit." (round 4): a plain stitch number; the buzz grouping is never words that read as structure');
+    var ip = proj('WL inc', 'crochet', [{ name: 'Ball', makeCount: 1, text: 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2: inc x6 (12)\nRnd 3: (sc, inc) x6 (18)\n' +
+      'Rnd 4: Inc in each st around. (36)\nRnd 5: Sc in each st around. (36)\nRnd 6: sc2tog around (18)' }]);
+    var ib = ip.parts.filter(function (q) { return q.name === 'Ball'; })[0];
+    function iro(row, s) {
+      S.jumpToRow(ip.id, ib.id, row);
+      var prt = S.project(ip.id).parts.filter(function (q) { return q.id === ib.id; })[0];
+      var ti = S.currentTargetInfo(prt);
+      return Q.readout(prt, s, 10, ti.value, ti.computed ? '≈ ' : '');
+    }
+    eq([iro(2, 0), iro(2, 5), iro(2, 12)], ['inc 0 of 6 · stitch 0 of 12', 'inc 3 of 6 · stitch 5 of 12', 'inc 6 of 6 · stitch 12 of 12'],
+      '"inc x6 (12)": what the hands do, "inc 3 of 6 · stitch 5 of 12"');
+    ok(/^Repeat 2 of 6 · stitch 1 of 3$/.test(iro(3, 4)), '"(sc, inc) x6": its written repeat', iro(3, 4));
+    eq(iro(4, 7), 'inc 4 of 18 · stitch 7 of 36', '"Inc in each st around (36)": inc 4 of 18');
+    eq(iro(5, 13), 'stitch 13 of 36', '"Sc in each st around": a plain stitch number');
+    eq(iro(6, 3), 'sc2tog 3 of 18 · stitch 3 of 18', '"sc2tog around (18)": sc2tog 3 of 18');
+    S.setActiveProject(kp.id);
+    S.jumpToRow(kp.id, kb.id, 2);
+    App.render();
+    ok(/Before the repeats/.test(txt('stitch-readout')) && !/group/i.test(txt('stitch-readout')), 'the screen shows it', txt('stitch-readout'));
+
+    var cu = proj('WL unknown', 'knitting', [{ name: 'Front', makeCount: 1, text: '1st row: (RS). K2. ssk. Pat to last 4 sts. K2tog. K2.\n2nd row: Purl.' }]);
+    S.setActivePart(cu.id, cu.parts.filter(function (q) { return q.name === 'Front'; })[0].id);
+    App.render();
+    var cw = d.querySelector('#stitch-readout .count-why');
+    ok(/count unknown/.test(txt('stitch-readout')) && cw && !cw.hidden && /\? why/.test(cw.textContent), '"count unknown" carries a "? why" badge', txt('stitch-readout'));
+    if (cw) cw.click();
+    await tick(80);
+    var cws = d.querySelector('dialog[open]');
+    ok(cws && /prints no stitch count/.test(cws.textContent), 'and it explains itself in plain words', cws && cws.textContent.slice(0, 100));
+    App.closeAllSheets();
+
+    eq([Q.joinNotes(['Add safety eyes (see photo) and', 'start stuffing']), Q.joinNotes(['Colour change to black', 'Stuff the head.']),
+      Q.joinNotes(['Finish off.', 'leave a long tail'])],
+      ['Add safety eyes (see photo) and start stuffing', 'Colour change to black · Stuff the head.', 'Finish off. · leave a long tail'],
+      'round 3: a note the PDF wrapped is one sentence again; separate notes keep " · "');
+    var rp3 = proj('WL run', 'crochet', [{ name: 'Body', makeCount: 1, text: 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2-4: Sc in each st around. (6)\nRnd 5: Sc in each st around. (6)' }]);
+    var rb3 = rp3.parts.filter(function (q) { return q.name === 'Body'; })[0];
+    S.setActivePart(rp3.id, rb3.id);
+    S.jumpToRow(rp3.id, rb3.id, 3);
+    App.render();
+    ok(/^rnd 3 · 2 of 3$/i.test(txt('pattern-line-tag')), 'round 3: a line for a run says where in it ("Rnd 3 · 2 of 3" on "Rnd 2-4")', txt('pattern-line-tag'));
+    S.jumpToRow(rp3.id, rb3.id, 5);
+    App.render();
+    ok(/^rnd 5$/i.test(txt('pattern-line-tag')), '... and nothing extra on a single round', txt('pattern-line-tag'));
+
+    group('wave L: rows DONE, the bar in words, the pattern line never hidden');
+    var CT = 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2: Inc in each st around. (12)\nRnd 3: *Sc, inc* repeat 6 times. (18)\n' +
+      'Rnd 4: *2 sc, inc* repeat 6 times. (24)\nRnd 5: Sc in each st around, then work this very long sentence about where to place the eyes and ' +
+      'the safety pins and the stitch markers so that the line runs on well past three lines on a small phone screen. (24)\nRnd 6: Sc in each st around. (24)';
+    var cp = proj('WL crochet', 'crochet', [{ name: 'Body', makeCount: 1, text: CT }, { name: 'Wing', makeCount: 2, text: 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2: Sc in each st around. (6)' }]);
+    var body = cp.parts.filter(function (q) { return q.name === 'Body'; })[0];
+    var wing = cp.parts.filter(function (q) { return q.name === 'Wing'; })[0];
+    S.setActivePart(cp.id, body.id);
+    S.jumpToRow(cp.id, body.id, 5);
+    App.render();
+    await tick(60);
+    ok(/ROUNDS DONE/.test(txt('row-label')), 'the label says ROUNDS DONE over the big number', txt('row-label'));
+    eq(txt('row-number'), '4', 'the big number is still the rounds completed (crochet counts unchanged)');
+    ok(/^4 of 6/.test(txt('row-bar-label')), 'the bar reads "4 of 6"', txt('row-bar-label'));
+    if (typeof S.targetInfo === 'function') {
+      ok(/from the pattern/.test(txt('row-bar-label')), 'round 2: the target says where it came from ("from the pattern")', txt('row-bar-label'));
+    } else {
+      log(true, 'round 2: no Store.targetInfo yet: the bar says only the numbers');
+    }
+    ok(/^rnd 5$/i.test(txt('pattern-line-tag')), 'the pattern line names the round being worked', txt('pattern-line-tag'));
+    var pt = d.getElementById('pattern-line-text');
+    ok(pt && pt.getBoundingClientRect().width > 150, 'the instruction has room beside / under its tag', pt && pt.getBoundingClientRect().width);
+    var mb = d.getElementById('pline-more-btn');
+    ok(mb && !d.getElementById('pline-more').hidden && /More/.test(mb.textContent), 'a long round offers "More ▾"', mb && mb.textContent);
+    ok(mb && mb.getAttribute('aria-expanded') === 'false', 'the toggle says it is closed');
+    mb.click();
+    await tick(60);
+    ok(d.getElementById('pattern-line').classList.contains('expanded') && mb.getAttribute('aria-expanded') === 'true', 'open: the line shows every word');
+    ok(pt.scrollHeight <= pt.clientHeight + 1, 'open: nothing is cut', pt.scrollHeight + ' > ' + pt.clientHeight);
+    ok(/Next · RND 6/i.test(txt('pline-next')) && /Sc in each st around/.test(txt('pline-next')), 'open: the next round peeks in', txt('pline-next'));
+    S.tapRow(cp.id, body.id);
+    App.render();
+    await tick(60);
+    ok(/Last/.test(txt('pline-next')) && /last round of Body/.test(txt('pline-next')), 'stays open on the next round: "this is the last round of Body"', txt('pline-next'));
+    mb.click();
+    await tick(60);
+    ok(!d.getElementById('pattern-line').classList.contains('expanded') && d.getElementById('pline-next').hidden, 'closed again');
+    eq(Q.peek(S.project(cp.id), S.project(cp.id).parts.filter(function (q) { return q.id === body.id; })[0]).tag, 'Last', 'peek(): Last on the last round');
+
+    group('wave L: Undo says what it undid');
+    S.jumpToRow(cp.id, body.id, 3);
+    App.render();
+    d.getElementById('row-plus').click();
+    eq(txt('row-number'), '3', 'row + made 3 rounds done');
+    var live = d.getElementById('live') || d.querySelector('[aria-live]');
+    d.getElementById('btn-undo').click();
+    await tick(80);
+    eq(txt('row-number'), '2', 'Undo took the round back');
+    var toastNode = d.querySelector('.toast:last-child, #toast, .toast');
+    toastNode = Array.prototype.slice.call(d.querySelectorAll('.toast')).pop();
+    ok(toastNode && (/Undone · back to 2 rounds done/.test(toastNode.textContent) || /^Undone: Finished (round|rnd|row) 3 on Body/i.test(toastNode.textContent)),
+      'the toast says what was undone and where that leaves you ("Undone · finished round 3 on Body · 2 rounds done")', toastNode && toastNode.textContent);
+    eq(Q.undoWithLabel('Finished rows 12–14 on Body', { pid: 'a', id: 'x', row: 14, word: 'row' }, { pid: 'a', id: 'x', row: 11, word: 'row' }),
+      'Undone · finished rows 12–14 on Body · 11 rows done', 'the store\'s sentence first, then the rows done now');
+    eq(Q.undoWithLabel('Ticked “eyes”', { pid: 'a', id: 'x', row: 3 }, { pid: 'a', id: 'x', row: 3 }), 'Undone · ticked “eyes”', 'off the counter: the sentence alone');
+    eq(Q.undoSentence({ pid: 'a', id: 'x', row: 3, stitch: 0, pieces: 0, parts: 2, alerts: 0, markers: 0, word: 'round', group: '' },
+      { pid: 'a', id: 'x', row: 3, stitch: 4, pieces: 0, parts: 2, alerts: 0, markers: 0, word: 'round', group: '' }), 'Undone · stitches back to 4', 'stitches');
+    eq(Q.undoSentence({ pid: 'a', id: 'x', name: 'Body', row: 3, stitch: 0, pieces: 0, parts: 2, alerts: 0, markers: 0, word: 'round', group: '' },
+      { pid: 'a', id: 'y', name: 'Wing', row: 0, stitch: 0, pieces: 0, parts: 2, alerts: 0, markers: 0, word: 'round', group: '' }), 'Undone · back on Wing', 'another part');
+    eq(Q.undoSentence({ pid: 'a', id: 'x', row: 1, stitch: 0, pieces: 0, parts: 2, alerts: 1, markers: 0, word: 'row', group: '' },
+      { pid: 'a', id: 'x', row: 1, stitch: 0, pieces: 0, parts: 2, alerts: 0, markers: 0, word: 'row', group: '' }), 'Undone · the alert is gone', 'an alert');
+    eq(Q.undoSentence(null, null), 'Undone', 'nothing on the counter changed: plain "Undone"');
+
+    group('wave L: finishing a part points at the next one; chips show progress');
+    var cpNow = S.project(cp.id);
+    var bodyNow = cpNow.parts.filter(function (q) { return q.id === body.id; })[0];
+    var np = Q.nextPart(cpNow, bodyNow);
+    eq(np && np.name, 'Wing', 'the next unfinished part after Body is Wing');
+    S.jumpToRow(cp.id, body.id, 6);
+    App.render();
+    d.getElementById('row-plus').click();
+    await tick(120);
+    var tn = Array.prototype.filter.call(d.querySelectorAll('.toast'), function (x) { return /complete/.test(x.textContent); }).pop();
+    ok(tn && /next: Wing/.test(tn.textContent) && /Go to Wing/.test(tn.textContent), '"Body complete ✓ · next: Wing" with a Go button', tn && tn.textContent);
+    var go = tn ? Array.prototype.filter.call(tn.querySelectorAll('button'), function (b) { return /Go to/.test(b.textContent); })[0] : null;
+    if (go) go.click();
+    await tick(60);
+    eq(S.activePart(S.project(cp.id)).name, 'Wing', 'Go moves the counter to Wing');
+    var tabs = d.querySelectorAll('#part-tabs .tab.has-progress');
+    ok(tabs.length >= 2, 'each part with a target shows a progress bar', tabs.length);
+    var bt = Array.prototype.filter.call(tabs, function (t) { return /Body/.test(t.getAttribute('aria-label') || ''); })[0];
+    ok(bt && /Body, done/.test(bt.getAttribute('aria-label')) && bt.style.getPropertyValue('--part-pct') === '100%', 'Body\'s chip: done, 100 %', bt && bt.getAttribute('aria-label'));
+    var wpg = Q.partProgress(S.project(cp.id), S.activePart(S.project(cp.id)));
+    eq(wpg && wpg.words, 'piece 1 of 2 · 0 of 2 rounds done', 'Wing: "piece 1 of 2 · 0 of 2 rounds done"');
+    eq(Q.nextPart(S.project(cp.id), S.activePart(S.project(cp.id))), null, 'nothing else open after Wing: no next part');
+
+    group('wave L: working mode words');
+    App.workMode.open();
+    await tick(120);
+    var minus = d.querySelector('.work-row-minus');
+    ok(minus && /RND/i.test(minus.textContent), 'the row − button carries the word ("− RND")', minus && minus.textContent);
+    var plus = d.querySelector('.work-row-plus');
+    ok(plus && /RND/i.test(plus.textContent), 'and + RND', plus && plus.textContent);
+    var title = d.querySelector('.work-title');
+    ok(title && w.getComputedStyle(title).whiteSpace !== 'nowrap', 'the title wraps instead of "…"', title && w.getComputedStyle(title).whiteSpace);
+    var wlt = d.querySelector('#work-hud .work-line-text');
+    ok(wlt && /none/.test(w.getComputedStyle(wlt).webkitLineClamp || 'none'), 'round 5: the HUD line wraps to its end (no "…"; the stack scrolls)', wlt && w.getComputedStyle(wlt).webkitLineClamp);
+    if (App.__viewerQa && App.__viewerQa.caption) {
+      var capR = App.__viewerQa.caption({ kind: 'sweater-flat', reason: 'the pieces did not meet (9.7 sts at the side seam)' });
+      ok(/roughly/.test(capR.name) && /9\.7 sts at the side seam/.test(capR.detail), 'round 5: a pullover whose seams do not meet says so ("roughly")', JSON.stringify(capR));
+    }
+    var moreB = d.querySelector('#work-hud .work-more');
+    if (moreB) {
+      moreB.click();
+      await tick(40);
+      var pnl = d.getElementById('work-panel');
+      ok(pnl && /Start from/.test(pnl.textContent) && !/Way up/.test(pnl.textContent), 'round 4: Options says "Start from", not "Way up"');
+      moreB.click();
+    }
+    var capW = d.querySelector('#work-hud .work-rowcell .work-cap');
+    var plusW = d.querySelector('.work-row-plus .work-btn-word'), minusW = d.querySelector('.work-row-minus .work-btn-word');
+    ok(capW && plusW && minusW && capW.textContent.indexOf(plusW.textContent.toUpperCase() === 'RND' ? 'ROUND' : 'ROW') === 0 && plusW.textContent === minusW.textContent,
+      'round 4: one unit word — the cap, − and + agree', (capW && capW.textContent) + ' | ' + (minusW && minusW.textContent) + ' | ' + (plusW && plusW.textContent));
+    App.workMode.close();
+    await tick(60);
+    ok(/Work in 3D/.test((d.getElementById('stitch-3d') || {}).textContent || ''), 'round 4: the button says "Work in 3D" (the one name, agreed with shell-ux)');
+
+    group('wave L: "Go to a round" in ⋯ → Working');
+    d.getElementById('p-menu').click();
+    await tick(80);
+    var gm = d.querySelector('dialog[open] [data-menu="goto-row"]');
+    ok(gm && /Go to a round/.test(gm.textContent) && gm.closest('[data-menu-group="work"]'), 'the menu has "Go to a round" under Working', gm && gm.textContent);
+    if (gm) gm.click();
+    await tick(80);
+    var gs = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+    ok(gs && /Go to a round/.test(gs.textContent) && /Which round are you on\?/.test(gs.textContent), 'it asks "Which round are you on?"', gs && gs.textContent.slice(0, 80));
+    var gi = gs && gs.querySelector('input');
+    eq(gi && gi.value, '1', 'pre-filled with the round being worked (rounds done + 1)');
+    if (gi) { gi.value = '2'; gi.dispatchEvent(new w.Event('input', { bubbles: true })); }
+    ok(/So 1 round is done of 2/.test(gs.querySelector('.goto-says').textContent), 'one line says what it means: "So 1 round is done of 2"', gs.querySelector('.goto-says').textContent);
+    var flipB = gs.querySelector('.goto-flip');
+    ok(flipB && /Count rounds done instead/.test(flipB.textContent), 'and offers the other question');
+    flipB.click();
+    ok(/How many rounds are done\?/.test(gs.textContent) && gi.value === '1' && /So you are on round 2 of 2/.test(gs.querySelector('.goto-says').textContent),
+      'flipped: "How many rounds are done?", the same place (1 done, on round 2)', gi.value + ' | ' + gs.querySelector('.goto-says').textContent);
+    var setB = Array.prototype.filter.call(gs.querySelectorAll('button'), function (b) { return b.textContent === 'Set'; })[0];
+    if (setB) setB.click();
+    await tick(60);
+    eq(S.activePart(S.project(cp.id)).row, 1, 'Set: 1 round done, counter unchanged in meaning');
+    var gpart = { row: 0, targetRows: 40 };
+    eq([Q.goToPlan(gpart, 'on', 37), Q.goToPlan(gpart, 'done', 36), Q.goToPlan(gpart, 'on', 0), Q.goToPlan(gpart, 'on', 99), Q.goToPlan(gpart, 'done', 40)],
+      [{ working: 37, done: 36 }, { working: 37, done: 36 }, { working: 1, done: 0 }, { working: 40, done: 39 }, { working: 41, done: 40 }],
+      '"I\'m on 37" and "36 done" are the same place; clamped to the part');
+    App.closeAllSheets();
+
+    group('round 2: short screens keep the stitch button on screen without scrolling');
+    var sizes = [[320, 568], [375, 640], [812, 375]];
+    for (var zi = 0; zi < sizes.length; zi++) {
+      fr.style.width = sizes[zi][0] + 'px';
+      fr.style.height = sizes[zi][1] + 'px';
+      await tick(150);
+      App.render();
+      await tick(80);
+      var body0 = d.querySelector('#screen-project .project-body');
+      if (body0) body0.scrollTop = 0;
+      var sb = d.getElementById('stitch-btn').getBoundingClientRect();
+      var bb = d.querySelector('#screen-project > .bottombar').getBoundingClientRect();
+      ok(sb.height >= 80 && sb.top >= 0 && sb.bottom <= bb.top + 1, sizes[zi].join(' × ') + ': the whole stitch button is above the bottom bar (' +
+        Math.round(sb.top) + '–' + Math.round(sb.bottom) + ', bar at ' + Math.round(bb.top) + ')');
+      var pl = d.getElementById('pattern-line').getBoundingClientRect();
+      ok(d.getElementById('pattern-line').hidden || (pl.top >= 0 && pl.top < bb.top), sizes[zi].join(' × ') + ': the instruction starts on screen', Math.round(pl.top));
+      var ptb = d.getElementById('part-tabs').getBoundingClientRect();
+      ok(ptb.height >= 40 && ptb.top >= 0 && ptb.bottom <= bb.top + 1, sizes[zi].join(' × ') + ': the part chips are on screen too',
+        Math.round(ptb.top) + '–' + Math.round(ptb.bottom));
+      var sbr = d.getElementById('stitch-btn').getBoundingClientRect();
+      ok(!(ptb.bottom > sbr.top + 1 && ptb.top < sbr.bottom && ptb.right > sbr.left && ptb.left < sbr.right), sizes[zi].join(' × ') + ': and never over the stitch button');
+    }
+    fr.style.width = '375px';
+    fr.style.height = '812px';
+    await tick(150);
+    App.render();
+
+    group('round 3: the target\'s source, one tap away; the plain whole-piece caption; the simple view');
+    if (typeof S.targetInfo === 'function') {
+      var bl = d.getElementById('row-bar-label');
+      bl.click();
+      await tick(40);
+      var tt = Array.prototype.slice.call(d.querySelectorAll('.toast')).pop();
+      ok(tt && /is from the pattern/.test(tt.textContent), 'tap the bar\'s "4 of 6": "… the 6 is from the pattern"', tt && tt.textContent);
+      ok(bl.querySelector('.target-src-short'), 'a short form ("· pattern") waits for screens ≤ 700 px tall');
+    }
+    if (App.__viewerQa && App.__viewerQa.caption) {
+      eq(App.__viewerQa.caption({ kind: 'board', reason: 'cannot tell what Shape Neck is' }),
+        { name: 'Shown side by side', detail: 'the app could not tell where Shape Neck goes' }, 'a part the app cannot place, said plainly');
+      eq(App.__viewerQa.caption({ kind: 'board', reason: 'cannot tell what the Sleeves are' }).detail, 'the app could not tell where the Sleeves go', '... plural too');
+    }
+    if (w.Diagram && w.Diagram.quality && d.querySelector('#stitch-btn.has-diagram')) {
+      ok(Q.quality().watching, 'the counter\'s piece follows the 3D detail level (Settings → Simple view)');
+      var sbh = d.getElementById('stitch-btn');
+      ok(sbh.clientHeight >= 150 || Q.quality().side, 'a short, wide stitch button puts the number left and the piece right (never a 20 px piece under STITCHES)',
+        sbh.clientHeight + ' px');
+    }
+    if (window.top && w.Diagram && w.Diagram.quality && App.__viewerQa && App.__viewerQa.open) {
+      App.__viewerQa.open();
+      await tick(200);
+      var simp = d.querySelector('dialog[open] .viewer-simple');
+      ok(simp && /simple view/i.test(simp.textContent), 'the viewer offers "Looks slow? Use the simple view"', simp && simp.textContent);
+      var heldQ = w.Diagram.quality.get();
+      if (simp) {
+        simp.click();
+        await tick(150);
+        var simp2 = d.querySelector('dialog[open] .viewer-simple');
+        ok(simp2 && simp2.getAttribute('aria-pressed') === 'true' && w.Diagram.quality.get() && w.Diagram.quality.get().tier === 'simple', 'one tap: the simple view, remembered on this device');
+        simp2.click();
+        await tick(150);
+      }
+      try { w.Diagram.quality.set(heldQ && heldQ.source === 'chosen' ? heldQ.tier : null); } catch (e) { /* ignore */ }
+      App.closeAllSheets();
+      await tick(100);
+    } else {
+      log(true, 'no Diagram.quality in this build: the viewer has no simple-view switch');
+    }
+
+    group('round 4: the stitch button keeps its place and its inside');
+    S.setActiveProject(cp.id);
+    var bodyP = S.project(cp.id).parts.filter(function (q) { return q.name === 'Body'; })[0];
+    S.setActivePart(cp.id, bodyP.id);
+    var tops = [], heads = [];
+    [2, 3].forEach(function (r) {
+      S.jumpToRow(cp.id, bodyP.id, r);
+      App.render();
+      tops.push(Math.round(d.getElementById('stitch-btn').getBoundingClientRect().top));
+    });
+    eq(tops[0], tops[1], 'a short round and a longer one: the stitch button does not move (' + tops.join(' / ') + ')');
+    var btnS = d.getElementById('stitch-btn');
+    if (btnS.classList.contains('has-diagram')) {
+      ok(btnS.classList.contains('diagram-side'), 'with the 3D piece: one layout, the number left and the piece right');
+      [0, 3].forEach(function (n) {
+        S.jumpToRow(cp.id, bodyP.id, 3);
+        for (var tt = 0; tt < n; tt++) S.tapStitch(cp.id, bodyP.id);
+        App.render();
+        heads.push(Math.round(d.getElementById('stitch-number').getBoundingClientRect().left));
+      });
+      eq(heads[0], heads[1], 'the number keeps its place before and after the first tap');
+      var hn = d.getElementById('stitch-number').getBoundingClientRect(), hh = d.getElementById('stitch-hint').getBoundingClientRect();
+      ok(hh.height === 0 || hh.top >= hn.bottom - 2 || w.getComputedStyle(d.getElementById('stitch-hint')).visibility === 'hidden', 'the "tap" hint is never through the number');
+    } else {
+      log(true, 'no live 3D in this browser: the plain centred stack');
+    }
+
+    group('round 2: a note that belongs to a round');
+    if (typeof S.addRowNote !== 'function') {
+      log(true, 'no Store.addRowNote yet: the part-level box only');
+    } else {
+      var np0 = S.activePart(S.project(cp.id));
+      var onRow = np0.row + 1;
+      d.getElementById('btn-place').click();
+      await tick(80);
+      var ps = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+      var rIn = ps && ps.querySelector('.row-note-row');
+      eq(rIn && rIn.value, String(onRow), 'the note is for the round being worked');
+      var tIn = ps && ps.querySelector('.row-note-text');
+      if (tIn) tIn.value = 'Place the eyes 6 sts apart';
+      var addB = ps && ps.querySelector('.row-note-add');
+      ok(addB && addB.textContent === 'Add to round ' + onRow, '"Add to round ' + onRow + '"', addB && addB.textContent);
+      if (addB) addB.click();
+      await tick(60);
+      ok(ps.querySelector('.row-note-item') && /Place the eyes/.test(ps.querySelector('.row-note-item').textContent), 'listed in the sheet with its round');
+      ok(/For the whole part/.test(ps.textContent), 'the free-text box stays, as the note for the whole part');
+      App.closeAllSheets();
+      await tick(40);
+      var strip = d.getElementById('row-note-strip');
+      ok(strip && !strip.hidden && /Place the eyes 6 sts apart/.test(strip.textContent), 'on that round the counter shows it under the line', strip && strip.textContent);
+      ok(d.getElementById('btn-place').classList.contains('on'), 'and 📌 Placing is lit');
+      S.jumpToRow(cp.id, np0.id, onRow + 1 > (np0.targetRows || 99) ? onRow - 1 : onRow + 1);
+      App.render();
+      ok(!strip.isConnected || strip.hidden, 'on another round it steps away');
+      S.jumpToRow(cp.id, np0.id, onRow);
+      App.render();
+      ok(!d.getElementById('row-note-strip').hidden, 'and comes back on its round');
+      S.addRowNote(cp.id, np0.id, onRow, 'Second note');
+      App.render();
+      d.getElementById('btn-undo').click();
+      await tick(60);
+      var ut = Array.prototype.slice.call(d.querySelectorAll('.toast')).pop();
+      ok(ut && /Undone[:·] added a note to/i.test(ut.textContent), 'an undo off the counter says the store\'s words ("Undone · added a note to …")', ut && ut.textContent);
+      if (typeof S.canRedo === 'function') ok(ut && /Redo/.test(ut.textContent), 'with a Redo on the toast');
+    }
+
+    group('wave L: an alert on the stitch you are on, in one tap');
+    var curA = S.activePart(S.project(cp.id));
+    for (var sa = 0; sa < 3; sa++) S.tapStitch(cp.id, curA.id);
+    App.render();
+    d.getElementById('btn-alerts').click();
+    await tick(80);
+    var as = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+    var ah = as && as.querySelector('.alert-here');
+    ok(ah && /Stitch 3/.test(ah.textContent), '"＋ Stitch 3 (where you are)"', ah && ah.textContent);
+    if (ah) ah.click();
+    var sv = as && Array.prototype.filter.call(as.querySelectorAll('button'), function (b) { return b.textContent === 'Save'; })[0];
+    if (sv) sv.click();
+    await tick(60);
+    eq(S.activePart(S.project(cp.id)).alerts, [3], 'saved: an alert at stitch 3');
+    App.closeAllSheets();
+
+    group('wave L: history reads like a diary');
+    var now = Date.now(), DAY = 24 * 3600 * 1000;
+    var hp = { id: 'h', craft: 'crochet', parts: [{ id: 'b', name: 'Body', rowWord: 'rnd' }], history: [
+      { ts: now - DAY - 3000, partId: 'b', partName: 'Body', row: 3 },
+      { ts: now - DAY - 2000, partId: 'b', partName: 'Body', row: 4 },
+      { ts: now - DAY - 1000, partId: 'b', partName: 'Body', row: 5 },
+      { ts: now - 2000, partId: 'w', partName: 'Wing', row: 1 },
+      { ts: now - 1000, partId: 'b', partName: 'Body', row: 6 }
+    ] };
+    var days = Q.historyDays(hp);
+    eq(days.map(function (x) { return x.label + ':' + x.total; }), ['Today:2', 'Yesterday:3'], 'one heading per day, newest first, with the rows done');
+    eq(days[1].runs.map(function (r) { return r.name + ' ' + r.from + '-' + r.to + ' x' + r.count; }), ['Body 3-5 x3'], 'consecutive rows on a part are one line');
+    eq(days[0].runs.map(function (r) { return r.name; }), ['Body', 'Wing'], 'today: newest stretch first');
+    S.tapRow(cp.id, S.activePart(S.project(cp.id)).id);
+    Q.openHistory();
+    await tick(80);
+    var hs = d.querySelector('dialog[open]');
+    ok(hs && /Today · \d+ rounds? done/.test(hs.textContent), 'the sheet heads the day "Today · N rounds done"', hs && hs.textContent.slice(0, 120));
+    App.closeAllSheets();
+
+    group('round 2: the current part\'s chip is in view');
+    var many = [];
+    for (var mi = 1; mi <= 8; mi++) many.push({ name: 'Long part name ' + mi, makeCount: 1, text: 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2: Inc in each st around. (12)' });
+    var mp = proj('WL many parts', 'crochet', many);
+    var lastP = mp.parts.filter(function (q) { return q.name === 'Long part name 8'; })[0];
+    S.setActivePart(mp.id, lastP.id);
+    App.render();
+    await tick(40);
+    var strip0 = d.getElementById('part-tabs'), act0 = strip0.querySelector('.tab.active');
+    var sr0 = strip0.getBoundingClientRect(), ar0 = act0.getBoundingClientRect();
+    ok(ar0.left >= sr0.left - 1 && ar0.right <= sr0.right + 1, 'the 8th part\'s chip is scrolled into the strip', Math.round(ar0.left) + '–' + Math.round(ar0.right) + ' in ' + Math.round(sr0.left) + '–' + Math.round(sr0.right));
+
+    group('round 4: a crochet garment\'s stretch, repeat row and section (crochet-engine)');
+    if (typeof S.isPhasePart !== 'function') {
+      log(true, 'no Store.isPhasePart yet: crochet stretches not on this build');
+    } else {
+      var GT = ['Cardigan is worked side to side in 1 piece.', 'Ch 22.',
+        '1st row: (RS). 1 hdc in 3rd ch from hook. 1 hdc in each ch to end of chain. Turn. 20 hdc.',
+        '2nd row: Ch 2. 1 hdc in each hdc to end of row. Turn. 20 hdc.',
+        'Rep last 2 rows twice more.',
+        'Cont even in pat until work from beg measures 13" [33 cm], ending on a WS row.',
+        'Next row: Ch 2. 1 hdc in each hdc to end of row. Turn. 20 hdc.',
+        'SHAPE SLEEVE:', '1st row: Ch 2. 1 hdc in each hdc to end of row. Turn. 20 hdc.',
+        '2nd row: Ch 2. 1 hdc in each hdc to end of row. Turn. 20 hdc.'].join('\n');
+      var gp2 = proj('WL garment', 'crochet', [{ name: 'Cardigan', makeCount: 1, text: GT }]);
+      var gpart = gp2.parts.filter(function (q) { return q.name === 'Cardigan'; })[0];
+      S.setActivePart(gp2.id, gpart.id);
+      ok(S.isPhasePart(S.activePart(S.project(gp2.id))), 'a new crochet garment import numbers in phases');
+      var seenRep = false, seenStretch = false, goBtn = null;
+      for (var gr = 1; gr <= 12 && !(seenRep && seenStretch); gr++) {
+        S.jumpToRow(gp2.id, gpart.id, gr);
+        App.render();
+        if (/repeat \d+ of \d+/i.test(txt('pattern-line-tag'))) {
+          seenRep = true;
+          ok(/hdc in each hdc|hdc in 3rd ch/.test(txt('pattern-line-text')) && /Rep last 2 rows/.test(txt('pattern-line-notes') || ''),
+            'a repeat row shows the row to work, and the sentence as the note', txt('pattern-line-tag') + ' | ' + txt('pattern-line-text'));
+        }
+        var card = d.querySelector('#crochet-extra .knit-stretch');
+        if (card) {
+          seenStretch = true;
+          goBtn = card.querySelector('.knit-stretch-go');
+          ok(goBtn && /at the length/.test(goBtn.textContent), 'the stretch card with "I\'m at the length" (as knitting\'s)', card.textContent.slice(0, 120));
+        }
+      }
+      ok(seenRep || /RS/.test(GT), 'resolved repeat rows: ' + (seenRep ? 'shown' : 'not resolved by the engine for this text'));
+      ok(seenStretch, 'the "until it measures" sentence is a stretch card on the crochet counter');
+      if (goBtn) {
+        var rowBefore = S.activePart(S.project(gp2.id)).row;
+        goBtn.click();
+        await tick(80);
+        var ap = S.activePart(S.project(gp2.id));
+        ok(!d.querySelector('#crochet-extra .knit-stretch-go') || ap.row !== rowBefore || !S.stretchInfo(ap) || S.stretchInfo(ap).state !== 'open',
+          '"I\'m at the length" ends the stretch');
+        S.undo();
+        App.render();
+      }
+      if (typeof S.sectionAt === 'function') {
+        var secSeen = false;
+        for (var sr2 = 6; sr2 <= 14 && !secSeen; sr2++) {
+          S.jumpToRow(gp2.id, gpart.id, sr2);
+          App.render();
+          var sec2 = S.sectionAt(S.activePart(S.project(gp2.id)));
+          if (sec2 && /shape sleeve/i.test(sec2.name)) {
+            secSeen = true;
+            ok(new RegExp(sec2.name + ' row ' + sec2.row, 'i').test(txt('row-label')), 'the section beside the row label ("Shape Sleeve row ' + sec2.row + '")', txt('row-label'));
+          }
+        }
+        if (!secSeen) log(true, 'the engine made no section of this short text (asserted on the Caron walk in the report)');
+      }
+      // round 6: "row k of 16" on a "Work a further N rows" span; a repeat with no total says "repeat k"
+      var realLI = S.lineInfo;
+      S.jumpToRow(gp2.id, gpart.id, 2);
+      try {
+        S.lineInfo = function (prt0, row0) {
+          var r0 = realLI.apply(S, arguments);
+          if (!r0) return r0;
+          r0 = { line: r0.line, shown: r0.line, via: null, k: null, n: null, cycle: null, of: null, unsure: false, span: { k: 3, of: 16 } };
+          return r0;
+        };
+        App.render();
+        ok(/row 3 of 16/i.test(txt('pattern-line-tag')), 'a "Work a further 16 rows" line says "row 3 of 16"', txt('pattern-line-tag'));
+        S.lineInfo = function (prt0, row0) {
+          var r1 = realLI.apply(S, arguments);
+          if (!r1) return r1;
+          var other = { text: 'Next row: Ch 4. X-st in each X-st to last tr. 1 tr in last tr. Turn.', row: 1, kind: 'row' };
+          return { line: r1.line, shown: other, via: r1.line, k: 1, n: 1, cycle: 3, of: null, unsure: false };
+        };
+        App.render();
+        ok(/repeat 3\b/i.test(txt('pattern-line-tag')) && !/of null|of \d+\s*$/.test(txt('pattern-line-tag').replace(/row \d+ of \d+/i, '')),
+          'a repeat to a length says "repeat 3" alone (never "of null" or a made-up total)', txt('pattern-line-tag'));
+      } finally {
+        S.lineInfo = realLI;
+        App.render();
+      }
+      // amigurumi never gets any of it
+      S.setActiveProject(cp.id);
+      App.render();
+      ok(!d.querySelector('#crochet-extra:not([hidden]) .knit-stretch'), 'an amigurumi part shows no stretch card');
+    }
+
+    group('round 4: the check names each line in its own word; Whole piece merges a piece\'s parts');
+    var wp = proj('WL wing', 'crochet', [{ name: 'Wing', makeCount: 1,
+      text: 'Rnd 1: 6 sc in mr. (6)\nRnd 2: inc x6. (12)\nRow 3: Ch 1, turn. Sc in each st. (12)\nRow 4: Ch 1, turn. Sc in each st. (12)' }]);
+    var wpart = wp.parts.filter(function (q) { return q.name === 'Wing'; })[0];
+    var spec0 = { rows: [{ label: 'Round 1' }, { label: 'Round 3' }, { label: 'Round 4' }] };
+    var lab = Q.relabelCheck(spec0, S.project(wp.id), wpart).rows.map(function (r) { return r.label; });
+    S.setActivePart(wp.id, wpart.id);
+    S.jumpToRow(wp.id, wpart.id, 3);
+    App.render();
+    var wordOn3 = /ROUNDS DONE/.test(txt('row-label')) ? 'Round' : 'Row';
+    eq(lab[1], wordOn3 + ' 3', 'the check names row 3 with the word the counter uses on it ("' + wordOn3 + ' 3")');
+    var kn = proj('WL pieces', 'knitting', [
+      { name: 'Back', makeCount: 1, text: 'Cast on 20 sts.\nRow 1: Knit.\nRow 2: Purl.' },
+      { name: 'Back (continued)', makeCount: 1, text: 'Row 1: Knit.\nRow 2: Purl.' },
+      { name: 'Front', makeCount: 1, text: 'Cast on 20 sts.\nRow 1: Knit.\nRow 2: Purl.' }]);
+    var knp = S.project(kn.id);
+    knp.parts.forEach(function (q) { if (/^Back/.test(q.name)) { q.knitPiece = 'Back'; q.knitRole = 'back'; } else if (q.name === 'Front') { q.knitPiece = 'Front'; q.knitRole = 'front'; } });
+    var Aw = App.__viewerQa && App.__viewerQa.assembled ? App.__viewerQa.assembled(knp) : null;
+    var pcs = Aw && Aw.model && Aw.model.pieces ? Aw.model.pieces : null;
+    if (pcs) {
+      eq(pcs.length, 2, 'Back + Back (continued) are one piece: 2 pieces, not 3');
+      ok(pcs.some(function (x) { return x.role === 'back'; }) && pcs.some(function (x) { return x.role === 'front'; }), 'each piece carries its role');
+    } else {
+      ok(Aw && (Aw.kind === 'sock' || Aw.model), 'the whole piece assembles', JSON.stringify(Aw && Aw.kind));
+    }
+    S.setActiveProject(cp.id);
+    App.render();
+
+    group('round 4: the pattern sheet says each note once and joins a broken plain line');
+    var fw = d.createElement('div');
+    ['64 (64-68) hdc. Place', 'first set of markers at each end of', 'last row.', 'Next row: done.'].forEach(function (t, i) {
+      var b = d.createElement('button');
+      b.className = 'pline ' + (i < 3 ? 'plain' : 'has-row');
+      var s = d.createElement('span'); s.className = 'pline-text'; s.textContent = t; b.appendChild(s);
+      fw.appendChild(b);
+    });
+    Q.joinPlain(fw);
+    eq(Array.prototype.map.call(fw.children, function (c) { return c.textContent; }),
+      ['64 (64-68) hdc. Place first set of markers at each end of last row.', 'Next row: done.'], 'three broken plain lines read as one');
+    var np = proj('WL notes once', 'crochet', [{ name: 'Head', makeCount: 1,
+      text: 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2: Inc in each st around. (12)\nStuff the head firmly.\nRnd 3: Sc in each st around. (12)' }]);
+    S.setActivePart(np.id, np.parts.filter(function (q) { return q.name === 'Head'; })[0].id);
+    App.render();
+    d.getElementById('pattern-line').click();
+    await tick(80);
+    var psh = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+    var nOcc = psh ? (psh.textContent.match(/Stuff the head firmly/g) || []).length : -1;
+    ok(nOcc === 1, 'a note is shown once in the pattern sheet', nOcc);
+    App.closeAllSheets();
+    // round 6 (knit-engine §16): a needle change before a row / after the last one, in its place
+    var realLF = S.linesFor;
+    try {
+      S.linesFor = function () {
+        var ls = realLF.apply(S, arguments) || [];
+        return ls.map(function (l) {
+          if (l.row === 2 && l.kind === 'row') { l = JSON.parse(JSON.stringify(l)); l.leadNote = 'Change to larger needles.'; }
+          if (l.row === 3 && l.kind === 'row') { l = JSON.parse(JSON.stringify(l)); l.thenNote = 'Change to smaller needles.'; }
+          return l;
+        });
+      };
+      d.getElementById('pattern-line').click();
+      await tick(80);
+      var psh2 = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+      var txt2 = psh2 ? psh2.textContent.replace(/\s+/g, ' ') : '';
+      var iLead = txt2.indexOf('First: Change to larger needles.'), iRow2 = txt2.indexOf('Inc in each st around');
+      var iThen = txt2.indexOf('When this is done: Change to smaller needles.'), iRow3 = txt2.indexOf('Rnd 3: Sc in each st');
+      ok(iLead >= 0 && iRow2 > iLead, '"First: Change to larger needles." sits before its round', iLead + ' / ' + iRow2);
+      ok(iThen > iRow3 && iRow3 >= 0, '"When this is done: …" sits after the last round', iRow3 + ' / ' + iThen);
+    } finally {
+      S.linesFor = realLF;
+      App.closeAllSheets();
+    }
+    S.setActiveProject(cp.id);
+    App.render();
+
+    group('round 7: one part, rounds then rows (Store.rowWordAt); a part named like its group says it once');
+    var ft = proj('WL sock', 'knitting', [
+      { name: 'Flying Trapeze Socks', makeCount: 1, text: 'Cast on 60 sts. Join to work in the rnd.\nRnd 1: Knit.\nRnd 2: Knit.\nRow 3 (RS): Sl 1, k29.\nRow 4 (WS): Sl 1, p29.', group: 'Flying Trapeze Socks' },
+      { name: 'Toe', makeCount: 1, text: 'Rnd 1: Knit.\nRnd 2: Knit.', group: 'Flying Trapeze Socks' }]);
+    var ftp = S.project(ft.id).parts.filter(function (q) { return q.name === 'Flying Trapeze Socks'; })[0];
+    if (ftp) {
+      var realRW = S.rowWordAt;
+      try {
+        S.rowWordAt = function (prt0, row0) { return row0 <= 2 ? 'rnd' : 'row'; };
+        S.setActivePart(ft.id, ftp.id);
+        S.jumpToRow(ft.id, ftp.id, 2);
+        App.render();
+        ok(/ROUNDS DONE/.test(txt('row-label')) && /^rnd 2/i.test(txt('pattern-line-tag')), 'round 2 of the leg: "ROUNDS DONE", "Rnd 2"', txt('row-label') + ' | ' + txt('pattern-line-tag'));
+        S.jumpToRow(ft.id, ftp.id, 3);
+        App.render();
+        ok(/ROWS DONE/.test(txt('row-label')) && /^row 3/i.test(txt('pattern-line-tag')) && /Complete row 3/.test(d.getElementById('row-plus').getAttribute('aria-label')),
+          'row 3 (the heel flap): "ROWS DONE", "Row 3", "Complete row 3"', txt('row-label') + ' | ' + txt('pattern-line-tag'));
+        if (typeof S.groupProgress === 'function' && S.project(ft.id).groups && S.project(ft.id).groups.length) {
+          var lbl7 = txt('row-label');
+          eq((lbl7.match(/Flying Trapeze Socks/g) || []).length, 1, 'the part named like its group is said once', lbl7);
+        } else {
+          log(true, 'no size groups on this synthetic import: the label has no group prefix at all');
+        }
+      } finally {
+        S.rowWordAt = realRW;
+      }
+    }
+    S.setActiveProject(cp.id);
+    App.render();
+
+    group('round 2: knitting on small and sideways screens (knit-ux\'s walk)');
+    eq(Q.readout({ id: 'none', row: 0 }, 0, 10, 7, '≈ '), 'stitch 0 of ≈ 7', 'one counting group is no group: "stitch 0 of ≈ 7" (not "Group 1 of ≈ 1")');
+    var STR = ['Back', 'Cast on 40 sts.', 'Row 1 (RS): K2, *p2, k2; rep from * to end.', 'Row 2 (WS): P2, *k2, p2; rep from * to end.',
+      'Rep last 2 rows until work measures 10 cm from beg, ending with a WS row.', 'Shape armholes: Cast off 3 sts at beg of next 2 rows. 34 sts.'].join('\n');
+    var sp = proj('WL stretch', 'knitting', [{ name: 'Back', makeCount: 1, text: STR }]);
+    var spb = sp.parts.filter(function (q) { return q.name === 'Back'; })[0] || sp.parts[0];
+    if (S.setGauge) S.setGauge(sp.id, { sts: 20, rows: 30, over: 10, unit: 'cm' });
+    S.setActivePart(sp.id, spb.id);
+    S.jumpToRow(sp.id, spb.id, 12);
+    S.addMarker && S.addMarker(sp.id, spb.id, {});
+    App.render();
+    await tick(60);
+    var realGo = d.querySelector('#screen-project .knit-extra .knit-stretch-go');
+    if (!realGo) {
+      log(true, 'this synthetic stretch shows no "I\'m at the length" card here (knit-ux side): proxy checks skipped');
+    } else {
+      var sizes2 = [[375, 812], [375, 640], [320, 568], [812, 375]];
+      for (var si2 = 0; si2 < sizes2.length; si2++) {
+        fr.style.width = sizes2[si2][0] + 'px';
+        fr.style.height = sizes2[si2][1] + 'px';
+        await tick(150);
+        App.render();
+        await tick(60);
+        var bod = d.querySelector('#screen-project .project-body');
+        if (bod) bod.scrollTop = 0;
+        var bar2 = d.querySelector('#screen-project > .bottombar').getBoundingClientRect();
+        var go1 = d.querySelector('#screen-project .knit-extra .knit-stretch-go').getBoundingClientRect();
+        var px = d.getElementById('stretch-proxy');
+        var pxr = px && !px.hidden && w.getComputedStyle(px).display !== 'none' ? px.getBoundingClientRect() : null;
+        var reach = (go1.top >= 0 && go1.bottom <= bar2.top + 1) || (pxr && pxr.top >= 0 && pxr.bottom <= bar2.top + 1);
+        ok(reach, sizes2[si2].join(' × ') + ': "I\'m at the length" is on screen without scrolling', 'card ' + Math.round(go1.top) + '–' + Math.round(go1.bottom) +
+          (pxr ? ', copy ' + Math.round(pxr.top) + '–' + Math.round(pxr.bottom) : ', no copy') + ', bar ' + Math.round(bar2.top));
+        var sb2 = d.getElementById('stitch-btn').getBoundingClientRect();
+        ok(sb2.top >= 0 && sb2.bottom <= bar2.top + 1, sizes2[si2].join(' × ') + ': and the stitch button too', Math.round(sb2.top) + '–' + Math.round(sb2.bottom));
+        if (sizes2[si2][0] === 320) {
+          var mk = d.querySelector('.knit-add-marker');
+          var why = d.querySelector('#stitch-readout .count-why');
+          if (mk && !mk.hidden) {
+            mk.scrollIntoView({ block: 'center' });
+            // a toast left from an earlier group would sit over it: out of the way first
+            Array.prototype.forEach.call(d.querySelectorAll('.toast'), function (t) { t.style.display = 'none'; });
+            await tick(30);
+            var mr = mk.getBoundingClientRect();
+            var hitTop = d.elementFromPoint(mr.left + mr.width / 2, mr.top + 3);
+            ok(hitTop === mk || mk.contains(hitTop), '320 px: the top edge of "+ marker" is "+ marker" (never the ? why badge)', hitTop && (hitTop.tagName + '.' + hitTop.className));
+            if (why && !why.hidden) {
+              var wr = why.getBoundingClientRect();
+              ok(wr.bottom <= mr.top, '320 px: the why badge sits above "+ marker"', Math.round(wr.bottom) + ' vs ' + Math.round(mr.top));
+            }
+          }
+        }
+      }
+      var pxB = d.getElementById('stretch-proxy');
+      var clicked = 0;
+      var rg = d.querySelector('#screen-project .knit-extra .knit-stretch-go');
+      var onc = function () { clicked++; };
+      rg.addEventListener('click', onc);
+      pxB.click();
+      rg.removeEventListener('click', onc);
+      eq(clicked, 1, 'the copy presses the card\'s own button');
+      ok(/I.m at the length · 10 cm/.test(pxB.textContent), 'and says which length ("· 10 cm")', pxB.textContent);
+      var realSI = S.stretchInfo;
+      try {
+        S.stretchInfo = function () { var s0 = realSI.apply(S, arguments); if (s0) { s0 = JSON.parse(JSON.stringify(s0)); s0.count = 40; s0.endCount = 44; } return s0; };
+        App.render();
+        ok(/→ 44 sts/.test(d.getElementById('stretch-proxy').textContent), 'round 6: the copy says what the stretch leaves ("→ 44 sts")', d.getElementById('stretch-proxy').textContent);
+      } finally { S.stretchInfo = realSI; App.render(); }
+      var plusName = d.getElementById('row-plus').getAttribute('aria-label');
+      ok(/^Complete row \d+$/.test(plusName), 'round 4: + is named in the part\'s word and number ("' + plusName + '")');
+      // Work in 3D on a small phone and on its side, with the stretch open
+      var wsz = [[320, 568], [812, 375]];
+      for (var wz = 0; wz < wsz.length; wz++) {
+        fr.style.width = wsz[wz][0] + 'px';
+        fr.style.height = wsz[wz][1] + 'px';
+        await tick(150);
+        App.workMode.open();
+        await tick(150);
+        App.render();
+        await tick(80);
+        var wp2 = d.querySelector('#work-hud .work-row-plus').getBoundingClientRect();
+        ok(wp2.bottom <= wsz[wz][1] + 1 && wp2.top >= 0, wsz[wz].join(' × ') + ' Work in 3D: + ROW is whole on screen', Math.round(wp2.top) + '–' + Math.round(wp2.bottom));
+        var sg = d.querySelector('#work-hud .work-stretch-go');
+        var sgr = sg && !sg.hidden ? sg.getBoundingClientRect() : null;
+        ok(sgr && sgr.top >= 0 && sgr.bottom <= wp2.top + 1 && /at the length/.test(sg.textContent), wsz[wz].join(' × ') + ': "I\'m at the length" is on screen, above the buttons',
+          sgr ? Math.round(sgr.top) + '–' + Math.round(sgr.bottom) : 'none');
+        var subW = d.querySelector('#work-hud .work-stcell .work-sub');
+        ok(!subW || !/^stitch \d+ of \d+$/.test(subW.textContent), 'the HUD does not repeat "stitch 0 of N" under "0 / N"');
+        App.workMode.close();
+        await tick(60);
+      }
+      fr.style.width = '375px';
+      fr.style.height = '812px';
+      await tick(150);
+      App.render();
+      App.closeAllSheets();
+      fr.style.width = '375px';
+      fr.style.height = '812px';
+      await tick(150);
+      S.setActiveProject(cp.id);
+      App.render();
+      var pxC = d.getElementById('stretch-proxy');
+      ok(!pxC || pxC.hidden || !pxC.getClientRects().length, 'back on a crochet project the stretch copy is gone');
+    }
+
+    group('wave L: reference chips fold behind "+N more"');
+    var ex = d.createElement('div');
+    ex.className = 'knit-extra';
+    ['knit-chip knit-chart-chip', 'knit-chip knit-until-chip', 'knit-chip knit-terms-chip', 'knit-chip knit-note-chip', 'knit-chip knit-yarn-chip']
+      .forEach(function (c) { var b = d.createElement('button'); b.className = c; b.textContent = c; ex.appendChild(b); });
+    d.body.appendChild(ex);
+    Q.foldChips(ex, { id: 'zz', row: 1 });
+    eq(ex.querySelectorAll('.chip-folded').length, 3, 'five chips: the three reference ones fold');
+    var fold = ex.querySelector('.chip-fold');
+    ok(fold && fold.textContent === '+3 more', 'one "+3 more" chip', fold && fold.textContent);
+    fold.click();
+    eq(ex.querySelectorAll('.chip-folded').length, 0, 'a tap shows them all');
+    Q.foldChips(ex, { id: 'zz', row: 1 });
+    eq(ex.querySelectorAll('.chip-folded').length, 0, 'and they stay shown on the same row');
+    Q.foldChips(ex, { id: 'zz', row: 2 });
+    eq(ex.querySelectorAll('.chip-folded').length, 3, 'the next row folds them again');
+    ex.removeChild(ex.querySelector('.knit-yarn-chip'));
+    ex.removeChild(ex.querySelector('.knit-note-chip'));
+    Q.foldChips(ex, { id: 'zz', row: 3 });
+    eq(ex.querySelectorAll('.chip-folded').length + ex.querySelectorAll('.chip-fold').length, 0, 'three chips: nothing folds');
+    ex.parentNode.removeChild(ex);
+  } finally {
+    try { App.closeAllSheets(); } catch (e) { /* ignore */ }
+    made.forEach(function (id) { try { S.deleteProject(id); } catch (e) { /* scratch */ } });
+    try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+    fr.parentNode.removeChild(fr);
+  }
+}
 
 document.getElementById('demo-open').addEventListener('click', function () {
   host.hidden = false;

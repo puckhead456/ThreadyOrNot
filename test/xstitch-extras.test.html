@@ -182,7 +182,7 @@ function testSheetA11y(main) {
   var s = T.lastSheet();
   var dlg = s && s.root ? s.root.closest('dialog') : null;
   assertTrue(dlg && dlg.open, 'the sheet is an open <dialog>');
-  assertTrue(dlg && dlg.getAttribute('aria-labelledby') && document.getElementById(dlg.getAttribute('aria-labelledby')).textContent === 'Print what’s left', 'it is named by its title');
+  assertTrue(dlg && dlg.getAttribute('aria-labelledby') && document.getElementById(dlg.getAttribute('aria-labelledby')).textContent === 'Print the chart', 'it is named by its title');
   assertTrue(dlg && dlg.contains(document.activeElement), 'focus moved into the sheet');
   dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   assertTrue(!document.body.contains(dlg) && T.lastSheet() === null, 'Escape closes it');
@@ -196,7 +196,7 @@ function testSheetA11y(main) {
   var used = null;
   var fakeCtx = { openSheet: function (conf) { used = conf; var body = document.createElement('div'); conf.build(body, { close: function () { conf.onClose(); } }); return {}; }, toast: function () {} };
   E.open('print', main, { ctx: fakeCtx });
-  assertTrue(used && used.title === 'Print what’s left' && /xse-sheet-print/.test(used.cls) && used.subject === main.id, 'with opts.ctx the shell\'s openSheet builds it (title, class, subject)');
+  assertTrue(used && used.title === 'Print the chart' && /xse-sheet-print/.test(used.cls) && used.subject === main.id, 'with opts.ctx the shell\'s openSheet builds it (title, class, subject)');
   E.close();
   T.useEnv(null, null);
 }
@@ -273,6 +273,8 @@ function testPace(main) {
 function testFabric(main) {
   group('#17 fabric, hoop and frame');
   E.open('fabric', main);
+  var plan0 = q('.xse-plan'), cnt0 = q('input.xse-num');
+  assertTrue(plan0 && cnt0 && (plan0.compareDocumentPosition(cnt0) & Node.DOCUMENT_POSITION_FOLLOWING), 'wave L: the answer (stitched size, cut size) comes before the fabric settings');
   var plan = X.fabricPlan({ w: 40, h: 30, count: 14, over: 1, margin: 'frame' });
   var t = sheetText();
   assertTrue(t.indexOf('≈ ' + plan.design.wIn + ' × ' + plan.design.hIn + ' in') >= 0, 'stitched size ≈ ' + plan.design.wIn + ' × ' + plan.design.hIn + ' in');
@@ -322,6 +324,8 @@ function testKit(P) {
   assertTrue(/need ≈ \d/.test(text(r310)) && /you have 3/.test(text(r310)), 'need is ≈, owned comes from the profile', text(r310));
   if (aside.length) assertTrue(/set aside for Other WIP/.test(text(r310)), 'what the other project holds is said', text(r310));
   assertTrue(/Buy ≈|covers/.test(sheetText()), 'a ≈ total to buy');
+  var firstIn = q('input');
+  assertTrue(q('.xse-big-line') && firstIn && (q('.xse-big-line').compareDocumentPosition(firstIn) & Node.DOCUMENT_POSITION_FOLLOWING), 'wave L: the answer (Buy ≈ N) comes before the switches');
   var ta = q('textarea.xse-copy');
   assertEqual(ta.value, T.shoppingText(k.mine, 'Test sampler'), 'the shopping list is shown as text to copy');
   assertTrue(/≈ skeins/.test(ta.value) && /^- DMC/m.test(ta.value), 'the list is plain text, marked ≈');
@@ -402,6 +406,22 @@ function testGrow(main) {
     assertTrue(/before the app kept a record/.test(T.dateAt(info, 0.05)), 'dateAt: the start is "before the app kept a record"');
     E.close();
     assertTrue(!s.rec.tl || true, 'closing destroys the renderer');
+    /* wave L (xs-ux): the picture and Play come before the note */
+    E.open('grow', main);
+    var order = qa('.xse-canvas-wrap, .xse-player, .xse-grow-note').map(function (n) { return n.className.split(' ')[0]; });
+    assertEqual(order, ['xse-canvas-wrap', 'xse-player', 'xse-note'], 'the picture, then Play, then the note on the order (first screenful answers it)');
+    E.close();
+    /* wave L: when the renderer cannot start, a kind still picture instead */
+    var m0 = window.XSRender.mount;
+    window.XSRender.mount = function () { throw new Error('no GPU here'); };
+    E.open('grow', main);
+    var cv = q('canvas.xse-canvas');
+    assertTrue(cv && cv.width > 0 && cv.getAttribute('aria-label') === 'Your piece as it is today', 'no renderer: the piece is painted flat as it is today');
+    assertTrue(/needs graphics this device does not offer/.test(text(q('.xse-grow-note'))) && !/could not start/.test(text(q('.xse-grow-note'))),
+      'and says why, kindly', text(q('.xse-grow-note')));
+    assertTrue(q('.xse-player').hidden, 'with no replay controls to press');
+    E.close();
+    window.XSRender.mount = m0;
   });
 }
 

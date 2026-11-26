@@ -334,6 +334,7 @@ var TEXT_FIXTURES = [
       eq(X.finishedSize({ w: k.design.w, h: k.design.h, count: k.fabric.count, over: k.fabric.over }).wIn,
         28, n + ': so the app computes the same 28 in the sheet prints');
       eq(k.strandsDefault, 2, n + ': strands default to 2');
+      eq([k.from.strands, k.from.bsStrands, k.from.over], ['app', 'app', 'worked-out'], n + ': wave L: no strand count is printed, so 2 strands is the app\'s usual (said as such); over two is worked out from the doubled size on linen');
       log(k.confidence >= 0.85, n + ': confidence at least 0.85', 'got ' + k.confidence);
     }
   },
@@ -689,23 +690,89 @@ var TEXT_FIXTURES = [
       eq(byKind(k, 'back').length, 2, n + ': two backstitch rows');
       eq(byKind(k, 'knot').length, 1, n + ': one French-knot row');
       eq(k.entries.length, 17, n + ': seventeen key rows');
+      eq([k.design.w, k.design.h], [79, 40], n + ': wave L: "Max stitch count 40 (h) x 79 (w)" read as 79 wide by 40 high');
+      eq(k.from, { strands: 'pattern', bsStrands: 'pattern', knotStrands: 'pattern', fabricCount: 'pattern', over: 'app' }, n + ': wave L: strands, backstitch and knot strands and the 14 count are printed; over one is the app\'s usual');
+      eq(k.mentions.map(function (m) { return m.what; }).filter(function (w) { return w !== 'long stitch' && w !== 'half stitches' && w !== 'beads'; }), ['fractionals', 'backstitch', 'french knots'], n + ': wave L: it says before any chart is read that it contains fractionals, backstitch and French knots');
+      eq(k.mentions[0].line, 'Contains fractionals', n + ': quoted as printed (the chart glyphs glued onto that line left out)');
+      eq(k.entries.filter(function (e) { return e.alt && e.alt.length === 2; }).length, 17, n + ': wave L: every row keeps its printed Anchor and Madeira codes');
     } },
   { name: 'xs-fqs-celebration-sampler', label: 'FQS sampler over 5 pages, AuriFloss key',
     check: function (n, k) {
       eq([k.design.w, k.design.h], [138, 172], n + ': the stated design size');
       eq([k.fabric.count, k.fabric.over], [32, 2], n + ': 32-count linen over two');
+      eq([k.entries.length, k.entries.every(function (e) { return e.brand === 'AuriFloss' && e.skeins === 1 && e.hexFrom === null; })], [18, true],
+        n + ': wave L: 18 of the 19 printed AuriFloss spools come through the reading-order text (the extractor loses "2000"; the layout read below gets all 19), colour not known');
+      log(!k.warnings.some(function (w) { return /the key prints/.test(w); }) && k.warnings.some(function (w) { return /19 colour names but 18 thread numbers were read/.test(w); }),
+        n + ': the warning says what was read, never that the pattern is at fault', k.warnings.join(' | '));
+      eq(k.entries.every(function (e) { return e.qtyUnit === 'spool' && e.qty === 1; }), true, n + ': wave L: the column says "Spools": 1 spool each, never "1 skein"');
     } },
   { name: 'xs-anchor-new-home', label: 'Anchor-only key (4-digit numbers in a column)',
     check: function (n, k) {
       eq([k.design.w, k.design.h], [72, 66], n + ': the stated design size');
       eq(k.entries.filter(function (e) { return e.brand === 'DMC' && /^0/.test(e.code); }).length, 0,
         n + ': no Anchor number with a leading zero is read as a DMC code');
-      /* KNOWN (audit): the key is a column of Anchor numbers with no symbols; none read today */
-      if (k.entries.length && k.entries.every(function (e) { return e.brand === 'Anchor' && /^\d{1,4}$/.test(e.code); })) {
-        log(true, n + ': Anchor rows read');
-      } else {
-        warn('KNOWN: ' + n + ' reads ' + k.entries.length + ' rows (' + k.warnings.join(' | ') + '); the Anchor column is not read yet');
-      }
+      /* wave L: the Anchor column reads (it was the audit's KNOWN) */
+      eq(k.entries.map(function (e) { return e.brand + ' ' + e.code; }),
+        ['Anchor 0074', 'Anchor 0041', 'Anchor 0185', 'Anchor 0001', 'Anchor 0401', 'Anchor 0398', 'Anchor 0240', 'Anchor 1045'],
+        n + ': all eight Anchor threads, codes exactly as printed (all eight from the key column, as its materials line lists them)');
+      eq(k.entries.filter(function (e) { return e.fromMaterials; }).map(function (e) { return e.code; }), [],
+        n + ': every row comes from the key itself (the extractor keeps the rows in the page margin now), so none is marked as from the materials list');
+      eq(k.entries.every(function (e) { return e.hex === null && e.hexFrom === null; }), true, n + ': no Anchor colour is made up');
+      eq(k.entries.every(function (e) { return e.qty === 1 && e.qtyUnit === 'spool'; }), true, n + ': "Floss Spools: 1 of each color": each thread 1 spool, the pattern\'s own unit');
+    } },
+
+  /* Wave L (xs-core): every new cross-stitch fixture gets a look and assertions */
+  { name: 'xs-anchor-holiday-sampler', label: 'Anchor-only, key column not in the text: the materials line', check: function (n, k) {
+      eq([k.design.w, k.design.h], [73, 86], n + ': the stated design size');
+      eq(k.entries.map(function (e) { return e.code; }), ['0168', '0046', '0001'], n + ': three Anchor threads from the materials line');
+      eq(k.entries.every(function (e) { return e.brand === 'Anchor' && e.fromMaterials && e.hexFrom === null; }), true, n + ': marked as such, colour not known');
+    } },
+  { name: 'xs-anchor-monarch-butterfly', label: 'Anchor-only key column + materials', check: function (n, k) {
+      eq([k.design.w, k.design.h], [64, 42], n + ': the stated design size');
+      eq(k.entries.map(function (e) { return e.code; }), ['0351', '0001', '0297', '0330', '0328', '0334', '0403'], n + ': seven Anchor threads');
+      eq(k.entries.filter(function (e) { return e.fromMaterials; }).length, 0, n + ': all seven from the key column (its materials line names the same seven), none from the materials list');
+    } },
+  { name: 'xs-anchor-tea-time', label: 'Anchor-only key column', check: function (n, k) {
+      eq(k.entries.map(function (e) { return e.code; }), ['0400', '0398', '0001', '1066', '0167', '0241', '0008', '0006', '0289', '0943'], n + ': ten Anchor threads in key order (the materials line names the same ten)');
+      eq(k.entries.every(function (e) { return e.kind === 'cross'; }), true, n + ': the "Symbol Backstitch" caption is not taken for a backstitch section');
+    } },
+  { name: 'xs-anchor-halloween-sampler', label: 'Anchor-only, the materials line', check: function (n, k) {
+      eq(k.entries.map(function (e) { return e.code; }), ['0403', '0398', '0001', '0111', '0238', '0314'], n + ': six Anchor threads');
+    } },
+  { name: 'xs-anchor-gardening', label: 'Anchor-only, the materials line', check: function (n, k) {
+      eq(k.entries.length, 8, n + ': eight Anchor threads');
+      eq(k.entries[0].code, '0400', n + ': leading zeros kept');
+    } },
+  { name: 'xs-fqs-moonbeams', label: 'FQS: DMC + Classic Colorworks table', check: function (n, k) {
+      eq(k.entries.map(function (e) { return [e.code, e.name, e.skeins, e.alt && e.alt[0].name]; }),
+        [['321', 'Red', 1, 'Ribbon Red'], ['761', 'Pink', 1, 'Cobbled Peach'], ['733', 'Green', 1, 'Bean Sprout'], ['3848', 'Aqua', 1, 'Caribbean Waters'], ['3865', 'White', 2, 'Bamboo']],
+        n + ': five rows: DMC code, the pattern\'s name, skeins, the Classic Colorworks name');
+    } },
+  { name: 'xs-fqs-haunted-halloween', label: 'FQS: Classic Colorworks first, then DMC', check: function (n, k) {
+      eq(k.entries.map(function (e) { return e.code; }), ['722', '19', '3862', '310', '535', 'B5200'], n + ': six DMC codes');
+      eq(k.entries.every(function (e) { return e.alt && e.alt[0].mixed === true; }), true, n + ': the run-together description + Classic Colorworks words are flagged, not split');
+    } },
+  { name: 'xs-fqs-granny-square', label: 'FQS: AuriFloss with DMC equivalents', check: function (n, k) {
+      eq(k.entries.length, 15, n + ': fifteen AuriFloss rows');
+      eq(k.entries.every(function (e) { return e.brand === 'AuriFloss' && e.alt[0].brand === 'DMC' && e.hexFrom === 'pattern-dmc'; }), true,
+        n + ': each with the DMC equivalent the pattern prints, which gives its colour (and says so)');
+      eq([k.entries[0].code, k.entries[0].alt[0].code, k.entries[0].name], ['1103', '816', 'Barn Red'], n + ': Barn Red 1103 / 816');
+    } },
+  { name: 'xs-wocs-floral-bunting', label: 'WOCS: triple key with glyph soup glued on, beads', check: function (n, k) {
+      eq(byKind(k, 'cross').length, 14, n + ': fourteen cross rows read through the chart glyphs glued in front');
+      eq(byKind(k, 'bead').map(function (e) { return e.brand + ' ' + e.code; }), ['Mill Hill 02011'], n + ': the bead under "Mill Hill seed beads" keeps its brand and code');
+      eq(k.entries.filter(function (e) { return e.brand === 'DMC' && !e.hex; }).length, 0, n + ': no DMC row without a colour (no glyph-run codes)');
+    } },
+  { name: 'xs-wocs-alphabet', label: 'WOCS: sampler alphabet, triple key', check: function (n, k) {
+      eq(k.entries.map(function (e) { return e.kind + ' ' + e.code; }), ['cross Blanc', 'cross 321', 'cross 743', 'cross 993', 'cross 3705', 'cross 3847', 'back 321', 'back 3847'], n + ': eight rows');
+      eq(k.entries[1].alt, [{ brand: 'Anchor', code: '9046' }, { brand: 'Madeira', code: '510' }], n + ': Anchor and Madeira kept per row');
+    } },
+  { name: 'xs-wocs-animals', label: 'WOCS: two-page chart, triple key', check: function (n, k) {
+      eq(byKind(k, 'cross').length, 14, n + ': fourteen cross rows');
+    } },
+  { name: 'xs-wocs-new-baby', label: 'WOCS: key + photos', check: function (n, k) {
+      eq(byKind(k, 'cross').length, 13, n + ': thirteen cross rows');
+      eq(byKind(k, 'back').length, 2, n + ': two backstitch rows');
     } }
 ];
 
@@ -1477,6 +1544,180 @@ function runFoxyGlyphs() {
     });
   });
 }
+chain = chain.then(function () { h('h2', 'Magazine symbol charts over tinted squares (wave L, readSymbolChart)'); return runSymbolCharts(); });
+
+/**
+ * Wave L §2–5. The WOCS / Gathered charts: one symbol-font glyph per stitch
+ * over a tint of the thread, backstitch strokes, knot dots. The keys print no
+ * stitch counts, so the truth here is the stated design size, the two
+ * witnesses (glyph and tint) agreeing, and the printed key rows each
+ * reaching the chart. `want` is what the fixture must read.
+ */
+var SYMBOL_CHARTS = [
+  { name: 'xs-wocs-robin', want: { w: 49, h: 56, joined: false, sizeOk: false, unresolved: 0, minAgree: 1, back: ['Blanc', '3799'], knots: 3 },
+    note: 'one page; the printed "Max stitch count 40 (h) x 79 (w)" is not what the page shows (two motifs, 49 x 56 of squares): the size check says so' },
+  { name: 'xs-wocs-teatime-clock', want: { w: 128, h: 128, joined: true, sizeOk: true, unresolved: 0, minAgree: 0.85, back: ['3799'], knotsMin: 30 } },
+  { name: 'xs-wocs-animals', want: { w: 125, h: 81, joined: true, unresolved: 0, minAgree: 0.85, back: ['3799'] } },
+  { name: 'xs-wocs-kawaii', want: { w: 97, h: 99, joined: true, sizeOk: false, unresolved: 2, minAgree: 0.85 },
+    note: 'two symbols (DMC 782 / 783) whose glyph and tint point at different rows stay placeholders' },
+  { name: 'xs-wocs-new-baby', want: { w: 71, h: 38, joined: false, unresolved: 0, minAgree: 1, back: ['310', '3803'] } },
+  { name: 'xs-wocs-floral-bunting', want: { joined: false, unresolvedMax: 2, beadsMin: 30 },
+    note: 'four pages with no ruler numbers: the fullest page alone, and said' },
+  { name: 'xs-wocs-alphabet', want: { joined: false }, note: 'alphabet motifs on three pages, no rulers: page 1 alone' },
+  { name: 'xs-wocs-caterpillars', want: { none: true }, note: 'the grid is a picture: not this reader\'s' }
+];
+var symbolLedger = [];
+function runSymbolCharts() {
+  var c = Promise.resolve();
+  SYMBOL_CHARTS.forEach(function (fx) {
+    c = c.then(function () {
+      h('h3', fx.name + ' - readSymbolChart');
+      if (!X.readSymbolChart) { log(false, 'readSymbolChart exists'); return null; }
+      return loadChartDoc(fx.name).then(function (loaded) {
+        if (!loaded || loaded.heavy) { skip(fx.name + ' symbol chart'); return null; }
+        var key = keyResults[fx.name] || null, t0 = performance.now();
+        return X.readSymbolChart(loaded.doc, { key: key, rereadKey: true }).then(function (r) {
+          var ms = Math.round(performance.now() - t0), n = fx.name, w = fx.want;
+          info(r.w + ' x ' + r.h + ' · ' + r.filled + ' squares · ' + r.classes + ' symbols, ' + r.matched + ' matched · ' +
+            (r.verify ? 'glyph/tint agree ' + r.verify.agree + ' / ' + r.verify.cells : '') + ' · backstitch ' + r.back.length +
+            ' steps, knots/beads ' + r.knots.length + ', fractionals ' + r.part.length + ' · ' + ms + ' ms');
+          r.warnings.forEach(function (x) { warn(x); });
+          if (fx.note) info(fx.note);
+          if (w.none) { eq(r.ok, false, n + ': no symbol-font chart, said so'); symbolLedger.push([n, 'not read (picture grid)', '', '', '']); return; }
+          if (w.w) eq([r.w, r.h], [w.w, w.h], n + ': reads ' + w.w + ' x ' + w.h);
+          if (w.joined !== undefined) eq(r.join.joined, w.joined, n + (w.joined ? ': its pages are joined by their ruler numbers' : ': not joined (one page, or no rulers to place the others)'));
+          if (w.joined) eq(r.join.conflicts, 0, n + ': the overlap printed on both pages agrees square for square');
+          if (w.sizeOk !== undefined) eq(r.join.sizeOk, w.sizeOk, n + ': the joined size ' + (w.sizeOk ? 'is' : 'is not') + ' the stated design size');
+          if (w.unresolved !== undefined) eq(r.unresolved.length, w.unresolved, n + ': ' + w.unresolved + ' symbols left as "not sure" placeholders');
+          if (w.unresolvedMax !== undefined) log(r.unresolved.length <= w.unresolvedMax, n + ': at most ' + w.unresolvedMax + ' placeholders', String(r.unresolved.length));
+          if (w.minAgree) {
+            var ag = r.verify.cells ? r.verify.agree / r.verify.cells : 0;
+            log(ag >= w.minAgree, n + ': glyph and tint agree on at least ' + Math.round(w.minAgree * 100) + '% of squares', (ag * 100).toFixed(1) + '%');
+          }
+          (w.back || []).forEach(function (code) {
+            var bi = -1;
+            r.key.entries.forEach(function (e, ei) { if (bi < 0 && e.kind === 'back' && e.code === code) bi = ei; });
+            var nb = r.back.filter(function (b) { return b.i === bi; }).length;
+            log(bi >= 0 && nb > 0, n + ': backstitch read for its DMC ' + code + ' row', nb + ' steps');
+          });
+          if (w.knots !== undefined) eq(r.knots.filter(function (k) { return k.t === 'knot'; }).length, w.knots, n + ': ' + w.knots + ' French knots');
+          if (w.knotsMin) log(r.knots.length >= w.knotsMin, n + ': French knots read', String(r.knots.length));
+          if (w.beadsMin) log(r.knots.filter(function (k) { return k.t === 'bead'; }).length >= w.beadsMin, n + ': beads read in the bead row', String(r.knots.length));
+          /* every square of a matched symbol is a key colour; placeholders are never counted as a key colour */
+          var bad = 0;
+          for (var i = 0; i < r.cells.length; i++) if (r.cells[i] >= r.key.entries.length && !r.palette[r.cells[i]].unresolved) bad++;
+          eq(bad, 0, n + ': every read square is a key colour or an explicit placeholder');
+          /* round trip: the read survives the model and OXS */
+          var d = X.normalize({ palette: r.palette, chart: { w: r.w, h: r.h, cells: r.cells, back: r.back, knots: r.knots, part: r.part } }, null);
+          var o = X.parseOXS(X.toOXS(d));
+          eq([o.data.chart.back.length, o.data.chart.knots.length], [d.chart.back.length, d.chart.knots.length], n + ': backstitch and knots round-trip through OXS');
+          var ag2 = r.verify && r.verify.cells ? (r.verify.agree / r.verify.cells * 100).toFixed(1) + '%' : '-';
+          symbolLedger.push([n, r.join.sizeOk === true ? 'read exactly (stated size)' : r.unresolved.length ? 'close (' + r.unresolved.length + ' not sure)' : r.join.joined || r.w ? 'read (no counts printed to check)' : 'not read',
+            r.w + ' x ' + r.h, ag2, r.back.length + ' / ' + r.knots.length + ' / ' + r.part.length]);
+          try { loaded.doc.destroy(); } catch (e) { /* ignore */ }
+        });
+      });
+    });
+  });
+  return c.then(function () {
+    h('h3', 'Ledger');
+    table(symbolLedger, ['fixture', 'verdict', 'size', 'glyph = tint', 'backstitch steps / knots+beads / fractionals']);
+    h('h2', 'Charts whose symbols are drawn (wave L, readDrawnSymbolChart)');
+    return runDrawnCharts();
+  }).then(function () {
+    h('h2', 'Keys read from the PDF\'s layout (wave L, readKeyFromPdf)');
+    return runLayoutKeys();
+  });
+}
+
+/* The FQS sampler prints 19 AuriFloss rows (name, number, spool count on one
+   line); the reading-order text loses "2000". The layout read keeps each row. */
+function runLayoutKeys() {
+  var n = 'xs-fqs-celebration-sampler';
+  h('h3', n + ' - readKeyFromPdf');
+  if (!X.readKeyFromPdf) { log(false, 'readKeyFromPdf exists'); return Promise.resolve(); }
+  return loadChartDoc(n).then(function (loaded) {
+    if (!loaded || loaded.heavy) { skip(n + ' layout key'); return null; }
+    return X.readKeyFromPdf(loaded.doc, {}).then(function (r) {
+      var k = r.key;
+      info(k.entries.map(function (e) { return e.code + ' ' + e.name; }).join(' · '));
+      k.warnings.forEach(function (w) { warn(w); });
+      eq(k.entries.length, 19, n + ': all 19 printed AuriFloss threads');
+      var ls = k.entries.filter(function (e) { return e.code === '2000'; })[0];
+      eq(ls ? [ls.brand, ls.name, ls.skeins, ls.qty, ls.qtyUnit] : null, ['AuriFloss', 'Light Sand', 1, 1, 'spool'], n + ': including 2000 Light Sand, which the reading-order text loses (1 spool, as printed)');
+      eq(k.entries.every(function (e) { return e.qtyUnit === 'spool' && e.qty === 1; }), true, n + ': every row keeps the pattern\'s own unit: 1 spool, not "1 skein"');
+      eq(k.entries.filter(function (e) { return !e.name; }).length, 0, n + ': every row keeps its own printed name');
+      eq([k.entries[0].code, k.entries[0].name, k.entries[18].code, k.entries[18].name], ['2270', 'Paprika', '6732', 'Earl Grey'], n + ': first and last rows as printed');
+      eq(X.betterKey(keyResults[n] || X.parseKey(''), k), k, n + ': betterKey prefers the layout read here');
+      try { loaded.doc.destroy(); } catch (e) { /* ignore */ }
+    });
+  });
+}
+
+/* The Yarnspirations / Anchor charts: black vector symbols in a ruled
+   grid, the key drawing each symbol in a box beside its number. `want`
+   holds the size of the drawn design (measured on the page picture) and
+   what must hold; the counts are a regression record (the keys print none). */
+var DRAWN_CHARTS = [
+  { name: 'xs-anchor-new-home', want: { w: 61, h: 58, matchedMin: 7, holdersMax: 30, back: '0401',
+    counts: { '0074': 820, '0185': 498, '0001': 192, '0398': 132, '0240': 125, '1045': 93, '0041': 24 } },
+    note: 'the stated 72 x 66 is not the drawn design (61 x 58 squares, measured on the page): said, not hidden' },
+  { name: 'xs-anchor-monarch-butterfly', want: { w: 63, h: 42, matchedMin: 7, holdersMax: 20, back: '0403' } },
+  { name: 'xs-anchor-tea-time', want: { w: 54, h: 53, matchedMin: 9, holdersMax: 40, keyColours: 10 },
+    note: 'the key also draws each thread\'s colour (used, "from the pattern\'s key"); its black backstitch rows (solid / dashed / dotted) share one ink and are left out, and said' },
+  { name: 'xs-anchor-gardening', want: { w: 54, h: 53, matchedMin: 8, holdersMax: 60, keyColours: 8 },
+    note: 'stated 54 x 54; two backstitch rows share one ink and are left out, and said' },
+  { name: 'xs-anchor-holiday-sampler', want: { none: true, why: /not text in this PDF/ }, note: 'its key labels and numbers are drawn as outlines, not text: nothing ties a symbol to a number for sure' },
+  { name: 'xs-anchor-halloween-sampler', want: { none: true, why: /not text in this PDF/ }, note: 'its key labels and numbers are drawn as outlines, not text: nothing ties a symbol to a number for sure' }
+];
+function runDrawnCharts() {
+  var c = Promise.resolve();
+  DRAWN_CHARTS.forEach(function (fx) {
+    c = c.then(function () {
+      h('h3', fx.name + ' - readDrawnSymbolChart');
+      if (!X.readDrawnSymbolChart) { log(false, 'readDrawnSymbolChart exists'); return null; }
+      var key = keyResults[fx.name];
+      if (!key) { skip(fx.name + ' drawn chart (no key parsed)'); return null; }
+      return loadChartDoc(fx.name).then(function (loaded) {
+        if (!loaded || loaded.heavy) { skip(fx.name + ' drawn chart'); return null; }
+        var t0 = performance.now();
+        return X.readDrawnSymbolChart(loaded.doc, { key: key }).then(function (r) {
+          var n = fx.name, w = fx.want, holders = 0;
+          (r.unresolved || []).forEach(function (u) { holders += u.cells; });
+          info(r.w + ' x ' + r.h + ' · ' + r.filled + ' squares · ' + r.matched + ' shapes matched · ' + holders + ' squares not sure · backstitch ' + r.back.length + ' steps · ' + Math.round(performance.now() - t0) + ' ms');
+          r.warnings.forEach(function (x) { warn(x); });
+          if (fx.note) info(fx.note);
+          if (w.none) {
+            eq(r.ok, false, n + ': not read, and said so (' + (r.warnings[0] || '') + ')');
+            if (w.why) log(w.why.test(r.warnings.join(' | ')), n + ': with the reason in words', r.warnings.join(' | '));
+            return;
+          }
+          eq([r.w, r.h], [w.w, w.h], n + ': the drawn design reads ' + w.w + ' x ' + w.h);
+          var keyRows = r.palette.filter(function (p, pi) { return pi < r.key.entries.length && p.kind === 'cross' && p.stitchCount > 0; }).length;
+          log(keyRows >= w.matchedMin, n + ': at least ' + w.matchedMin + ' key threads found on the chart by shape', String(keyRows));
+          log(holders <= w.holdersMax, n + ': squares not matched for sure stay few (' + holders + ' ≤ ' + w.holdersMax + ') and are placeholders, never a guess');
+          var bi = -1;
+          r.key.entries.forEach(function (e, ei) { if (bi < 0 && e.kind === 'back' && e.code === w.back) bi = ei; });
+          if (w.back) log(bi >= 0 && r.back.filter(function (b) { return b.i === bi; }).length > 0, n + ': the key\'s backstitch line makes ' + w.back + ' a backstitch thread, and its lines are read');
+          var withGlyph = r.palette.filter(function (p, pi) { return pi < r.key.entries.length && p.kind === 'cross' && p.glyph && p.glyph.clean; }).length;
+          log(withGlyph >= w.matchedMin, n + ': the key rows carry the pattern\'s own drawn symbols (palette[i].glyph)', String(withGlyph));
+          if (w.keyColours) eq(r.palette.filter(function (p, pi) { return pi < r.key.entries.length && p.kind === 'cross' && p.hexFrom === 'pattern-key'; }).length, w.keyColours, n + ': every thread takes its colour from the swatch the key draws ("from the pattern\'s own key")');
+          if (w.counts) {
+            var got = {};
+            r.palette.forEach(function (p, pi) { if (pi < r.key.entries.length && p.kind === 'cross') got[p.code] = p.stitchCount; });
+            Object.keys(w.counts).forEach(function (code) { eq(got[code], w.counts[code], n + ': Anchor ' + code + ' reads ' + w.counts[code] + ' squares (regression record)'); });
+          }
+          var bad = 0;
+          for (var i = 0; i < r.cells.length; i++) if (r.cells[i] >= r.key.entries.length && !r.palette[r.cells[i]].unresolved) bad++;
+          eq(bad, 0, n + ': every read square is a key thread or an explicit placeholder');
+          try { loaded.doc.destroy(); } catch (e) { /* ignore */ }
+        });
+      });
+    });
+  });
+  return c;
+}
+
 chain
   .catch(function (e) { log(false, 'fixture run threw', String(e && e.message ? e.message : e)); })
   .then(finish);

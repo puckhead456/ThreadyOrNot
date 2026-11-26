@@ -58,7 +58,7 @@
 (function () {
 
   var W = typeof window !== 'undefined' ? window : self;
-  var VERSION = '2.0.0';
+  var VERSION = '2.1.0';
 
   /* largest picture handed to the core; bigger sources are drawn down */
   var MAX_PIXELS = 16000000;
@@ -1054,6 +1054,269 @@
       return out;
     }
 
+    /**
+     * growGrid(d, w, h, L, ground) -> { lat, size, grew: {l,r,t,b} } | null
+     * Wave L. The box a lattice was fitted in can be too small (a segmenter
+     * region that missed an edge) or too big (a caption, a ruler band or a
+     * key panel taken in). With grid lines on both axes the grid itself says
+     * where it ends: a column belongs to the chart when the line on its far
+     * side is drawn AND the horizontal lines cross it, like the columns in
+     * the middle. Each side is moved out one square at a time while that
+     * holds, and in while the outermost square fails it.
+     */
+    var GROWDBG = null;
+    /* a line through (x, y) running across direction (dx, dy): darker than
+       both sides, or a light gap between filled squares */
+    function lineAtPx(d, w, h, x, y, dx, dy, off, gl) {
+      x = Math.round(x - 0.5); y = Math.round(y - 0.5);
+      if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return false;
+      var m = 255, M = 0;
+      for (var u = -1; u <= 1; u++) { var v = lumAt(d, w, h, x + u * dx, y + u * dy); if (v < m) m = v; if (v > M) M = v; }
+      var a = lumAt(d, w, h, x - off * dx, y - off * dy), b = lumAt(d, w, h, x + off * dx, y + off * dy);
+      return m < Math.min(a, b, gl + 8) - 12 || M > Math.max(a, b) + 14;
+    }
+    /**
+     * halfLines(d, w, h, lat, nx, ny, ground) -> { x: share, y: share }
+     * Wave L. How often a grid line shows half way between the lattice's
+     * lines: a page whose faint lines were missed (every other line bold)
+     * shows them there, as often as on the lattice lines themselves.
+     */
+    function halfLines(d, w, h, lat, nx, ny, ground) {
+      var gl = (ground.r * 77 + ground.g * 150 + ground.b * 29) / 256, res = {}, ax;
+      /* only where the paper shows on both sides (no symbol, no fill), and the
+         line must run on (a symbol's stroke is short; a grid line is not) */
+      function at2(x, y) { return lumAt(d, w, h, Math.round(x), Math.round(y)); }
+      for (var t = 0; t < 2; t++) {
+        ax = t ? 'y' : 'x';
+        var p = ax === 'x' ? lat.pitchX : lat.pitchY, q = ax === 'x' ? lat.pitchY : lat.pitchX, n1 = ax === 'x' ? nx : ny, n2 = ax === 'x' ? ny : nx;
+        var off = Math.max(1, Math.round(p * 0.2)), hit = 0, on = 0, seen = 0;
+        var s1 = Math.max(1, Math.floor(n1 / 30)), s2 = Math.max(1, Math.floor(n2 / 20));
+        for (var i = 0; i < n1; i += s1) for (var j = 0; j < n2; j += s2) {
+          var a1 = (ax === 'x' ? lat.y0 : lat.x0) + (j + 0.25) * q, a2 = a1 + 0.5 * q;
+          var mid = (ax === 'x' ? lat.x0 : lat.y0) + (i + 0.5) * p, at = (ax === 'x' ? lat.x0 : lat.y0) + i * p;
+          var sideL = ax === 'x' ? at2(mid - 0.3 * p, a1) : at2(a1, mid - 0.3 * p), sideR = ax === 'x' ? at2(mid + 0.3 * p, a1) : at2(a1, mid + 0.3 * p);
+          if (sideL < gl - 25 || sideR < gl - 25) continue;
+          seen++;
+          if (ax === 'x') {
+            if (lineAtPx(d, w, h, mid, a1, 1, 0, off, gl) && lineAtPx(d, w, h, mid, a2, 1, 0, off, gl)) hit++;
+            if (lineAtPx(d, w, h, at, a1, 1, 0, off, gl)) on++;
+          } else {
+            if (lineAtPx(d, w, h, a1, mid, 0, 1, off, gl) && lineAtPx(d, w, h, a2, mid, 0, 1, off, gl)) hit++;
+            if (lineAtPx(d, w, h, a1, at, 0, 1, off, gl)) on++;
+          }
+        }
+        res[ax] = seen >= 20 ? hit / seen : 0; res[ax + 'On'] = seen ? on / seen : 0; res[ax + 'N'] = seen;
+      }
+      return res;
+    }
+    function growGrid(d, w, h, L, ground, maxGrow) {
+      var lat = L.lat, nx = L.size.w, ny = L.size.h;
+      if (nx < 6 || ny < 6) return null;
+      var px = lat.pitchX, py = lat.pitchY, offX = Math.max(2, Math.round(px * 0.4)), offY = Math.max(2, Math.round(py * 0.4));
+      var gl = (ground.r * 77 + ground.g * 150 + ground.b * 29) / 256;
+      /* a line through (x, y) running across direction (dx, dy): darker than both sides */
+      function isLine(x, y, dx, dy, off) {
+        x = Math.round(x - 0.5); y = Math.round(y - 0.5);
+        if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) return false;
+        /* a line drawn a pixel or two off the fitted lattice (pitch rounding over many squares) still counts */
+        var m = 255, M = 0, R9 = Math.max(1, Math.round((dx ? px : py) * 0.12));
+        for (var u = -R9; u <= R9; u++) { var v = lumAt(d, w, h, x + u * dx, y + u * dy); if (v < m) m = v; if (v > M) M = v; }
+        var a = lumAt(d, w, h, x - off * dx, y - off * dy), b = lumAt(d, w, h, x + off * dx, y + off * dy);
+        /* a dark line, or a light gap between filled squares */
+        return m < Math.min(a, b, gl + 8) - 12 || M > Math.max(a, b) + 14;
+      }
+      var e = { l: 0, r: nx, t: 0, b: ny };   /* in squares of the fitted lattice */
+      function span(lo, hi) { var n = hi - lo, st2 = Math.max(1, Math.floor(n / 60)), a = []; for (var j = lo; j < hi; j += st2) a.push(j); return a; }
+      /* vertical line k over rows [e.t, e.b) */
+      /* a symbol centred in the square can hide the line at mid-square: look near its ends too */
+      function presV(k) { var s = span(e.t, e.b), c = 0; for (var i = 0; i < s.length; i++) { var X = lat.x0 + k * px; if (isLine(X, lat.y0 + (s[i] + 0.5) * py, 1, 0, offX) || isLine(X, lat.y0 + (s[i] + 0.12) * py, 1, 0, offX) || isLine(X, lat.y0 + (s[i] + 0.88) * py, 1, 0, offX)) c++; } return c / s.length; }
+      function presH(k) { var s = span(e.l, e.r), c = 0; for (var i = 0; i < s.length; i++) { var Y = lat.y0 + k * py; if (isLine(lat.x0 + (s[i] + 0.5) * px, Y, 0, 1, offY) || isLine(lat.x0 + (s[i] + 0.12) * px, Y, 0, 1, offY) || isLine(lat.x0 + (s[i] + 0.88) * px, Y, 0, 1, offY)) c++; } return c / s.length; }
+      /* column k (between lines k and k+1) crossed by the horizontal lines */
+      function crossC(k) { var s = span(e.t, e.b + 1), c = 0; for (var i = 0; i < s.length; i++) if (isLine(lat.x0 + (k + 0.5) * px, lat.y0 + s[i] * py, 0, 1, offY)) c++; return c / s.length; }
+      function crossR(k) { var s = span(e.l, e.r + 1), c = 0; for (var i = 0; i < s.length; i++) if (isLine(lat.x0 + s[i] * px, lat.y0 + (k + 0.5) * py, 1, 0, offX)) c++; return c / s.length; }
+      function med(f, lo, hi) { var v = [], st3 = Math.max(1, Math.floor((hi - lo) / 9)); for (var k = lo; k < hi; k += st3) v.push(f(k)); v.sort(function (a, b) { return a - b; }); return v[v.length >> 1]; }
+      var refC = med(crossC, nx >> 2, nx - (nx >> 2)), refR = med(crossR, ny >> 2, ny - (ny >> 2));
+      var refV = med(presV, nx >> 2, nx - (nx >> 2)), refH = med(presH, ny >> 2, ny - (ny >> 2));
+      GROWDBG = [refC, refR, refV, refH].map(function (v) { return Math.round(v * 100) / 100; });
+      if (refC < 0.4 || refR < 0.4 || refV < 0.4 || refH < 0.4) return null;
+      var okC = function (k) { return crossC(k) >= refC * 0.5; }, okR = function (k) { return crossR(k) >= refR * 0.5; };
+      /* a column (row) of coloured squares is chart even where the grid lines
+         do not show over the fills: captions, margins and ruler bands are not coloured */
+      function chromaAt(X, Y) { X = Math.max(0, Math.min(w - 1, Math.round(X))); Y = Math.max(0, Math.min(h - 1, Math.round(Y))); var o = (Y * w + X) * 4; return Math.max(d[o], d[o + 1], d[o + 2]) - Math.min(d[o], d[o + 1], d[o + 2]); }
+      function colourC(k) { var s = span(e.t, e.b), c = 0; for (var i = 0; i < s.length; i++) if (chromaAt(lat.x0 + (k + 0.5) * px, lat.y0 + (s[i] + 0.5) * py) > 40) c++; return c >= s.length * 0.3; }
+      function colourR(k) { var s = span(e.l, e.r), c = 0; for (var i = 0; i < s.length; i++) if (chromaAt(lat.x0 + (s[i] + 0.5) * px, lat.y0 + (k + 0.5) * py) > 40) c++; return c >= s.length * 0.3; }
+      var lim = maxGrow || 40, grew = { l: 0, r: 0, t: 0, b: 0 }, changed = true, guard = 0;
+      while (changed && guard++ < 400) {
+        changed = false;
+        /* in: the outermost square is not chart */
+        if (e.r - e.l > 6 && !okC(e.l) && !colourC(e.l)) { e.l++; grew.l--; changed = true; }
+        if (e.r - e.l > 6 && !okC(e.r - 1) && !colourC(e.r - 1)) { e.r--; grew.r--; changed = true; }
+        if (e.b - e.t > 6 && !okR(e.t) && !colourR(e.t)) { e.t++; grew.t--; changed = true; }
+        if (e.b - e.t > 6 && !okR(e.b - 1) && !colourR(e.b - 1)) { e.b--; grew.b--; changed = true; }
+        if (changed) continue;
+        /* out: the next square is crossed like the middle ones and closed by its line (or crossed
+           as strongly as the middle: a symbol row can hide its closing line) */
+        var outC = function (k, lineK) { var c = crossC(k); return (c >= refC * 0.5 || colourC(k)) && (presV(lineK) >= refV * 0.5 || c >= refC * 0.85); };
+        var outR = function (k, lineK) { var c = crossR(k); return (c >= refR * 0.5 || colourR(k)) && (presH(lineK) >= refH * 0.5 || c >= refR * 0.85); };
+        if (grew.l < lim && lat.x0 + (e.l - 1) * px >= 1 && outC(e.l - 1, e.l - 1)) { e.l--; grew.l++; changed = true; }
+        if (grew.r < lim && lat.x0 + (e.r + 1) * px <= w - 2 && outC(e.r, e.r + 1)) { e.r++; grew.r++; changed = true; }
+        if (grew.t < lim && lat.y0 + (e.t - 1) * py >= 1 && outR(e.t - 1, e.t - 1)) { e.t--; grew.t++; changed = true; }
+        if (grew.b < lim && lat.y0 + (e.b + 1) * py <= h - 2 && outR(e.b, e.b + 1)) { e.b++; grew.b++; changed = true; }
+      }
+      GROWDBG.push([e.l, e.t, e.r, e.b, crossR(e.b), colourR(e.b), presH(e.b + 1), crossR(e.b - 1), lat.y0 + e.b * py, h]);
+      if (!grew.l && !grew.r && !grew.t && !grew.b) return null;
+      return { lat: { x0: lat.x0 + e.l * px, y0: lat.y0 + e.t * py, pitchX: px, pitchY: py }, size: { w: e.r - e.l, h: e.b - e.t }, grew: grew };
+    }
+
+    /**
+     * designArea(d, w, h, lat, gw, gh, assign, ground, skip) -> Area | null
+     * Wave L. Inside the grid read, where is the design? Publishers print the
+     * grid past the design (Tiny Modernist: two squares round a coloured
+     * frame; a magazine page gridded edge to edge with the key printed over
+     * it). Three kinds of evidence, strongest first:
+     *   frame   a coloured line drawn round the design on grid lines, with
+     *           no stitches outside it
+     *   marks   the centre arrows printed outside the grid: the design is
+     *           symmetric about them
+     *   stitches the stitched squares, when empty grid runs on past them on
+     *           every side
+     * skip: Uint8Array(gw*gh), 1 = not chart (a key panel the grid lines do
+     * not cross). Area = { l, t, r, b (exclusive), how, detail, centre }.
+     */
+    function designArea(d, w, h, lat, gw, gh, assign, ground, skip, gridded) {
+      var n = gw * gh, i, x, y;
+      if (gw < 8 || gh < 8) return null;
+      /* fabric: the class that fills the outer ring */
+      var ringC = {}, ringN = 0;
+      for (x = 0; x < gw; x++) { ringC[assign[x]] = (ringC[assign[x]] || 0) + 1; ringC[assign[n - gw + x]] = (ringC[assign[n - gw + x]] || 0) + 1; ringN += 2; }
+      for (y = 1; y < gh - 1; y++) { ringC[assign[y * gw]] = (ringC[assign[y * gw]] || 0) + 1; ringC[assign[y * gw + gw - 1]] = (ringC[assign[y * gw + gw - 1]] || 0) + 1; ringN += 2; }
+      var fab = null, fabN = 0;
+      for (var kq in ringC) if (ringC.hasOwnProperty(kq) && ringC[kq] > fabN) { fabN = ringC[kq]; fab = +kq; }
+      var fabShare = fabN / ringN;
+      var st = new Uint8Array(n), tot = 0;
+      for (i = 0; i < n; i++) if (assign[i] >= 0 && assign[i] !== fab && !(skip && skip[i])) { st[i] = 1; tot++; }
+      if (!tot) return null;
+      /* a stitched square on a gridded chart has the grid drawn round it; a
+         key panel or a block of text printed over the grid does not */
+      var gl6 = (ground.r * 77 + ground.g * 150 + ground.b * 29) / 256, linedN = 0, lined = new Uint8Array(n);
+      var o6x = Math.max(2, Math.round(lat.pitchX * 0.3)), o6y = Math.max(2, Math.round(lat.pitchY * 0.3));
+      function edgeLine(X, Y, dx, dy, off) {
+        X = Math.round(X - 0.5); Y = Math.round(Y - 0.5);
+        if (X < 1 || Y < 1 || X >= w - 1 || Y >= h - 1) return false;
+        var m = 255, M = 0;
+        for (var u = -1; u <= 1; u++) { var v = lumAt(d, w, h, X + u * dx, Y + u * dy); if (v < m) m = v; if (v > M) M = v; }
+        var a = lumAt(d, w, h, X - off * dx, Y - off * dy), b = lumAt(d, w, h, X + off * dx, Y + off * dy);
+        return m < Math.min(a, b, gl6 + 8) - 12 || M > Math.max(a, b) + 14;
+      }
+      for (y = 0; y < gh; y++) for (x = 0; x < gw; x++) {
+        if (!st[y * gw + x]) continue;
+        var cxp = lat.x0 + (x + 0.5) * lat.pitchX, cyp = lat.y0 + (y + 0.5) * lat.pitchY, sides = 0;
+        if (edgeLine(lat.x0 + x * lat.pitchX, cyp, 1, 0, o6x)) sides++;
+        if (edgeLine(lat.x0 + (x + 1) * lat.pitchX, cyp, 1, 0, o6x)) sides++;
+        if (edgeLine(cxp, lat.y0 + y * lat.pitchY, 0, 1, o6y)) sides++;
+        if (edgeLine(cxp, lat.y0 + (y + 1) * lat.pitchY, 0, 1, o6y)) sides++;
+        if (sides >= 2) { lined[y * gw + x] = 1; linedN++; }
+      }
+      /* per connected piece of stitches: a piece the grid hardly shows on
+         (a key panel, a title band printed over the grid) is not chart, when
+         the grid shows on the rest */
+      var comp = new Int32Array(n).fill(-1), pieces = [], stk6 = [];
+      for (i = 0; i < n; i++) {
+        if (!st[i] || comp[i] >= 0) continue;
+        var pc = { n: 0, lined: 0, cells: [] }, id6 = pieces.length;
+        comp[i] = id6; stk6.length = 0; stk6.push(i);
+        while (stk6.length) {
+          var c6 = stk6.pop(), cx6 = c6 % gw, cy6 = (c6 / gw) | 0;
+          pc.n++; pc.lined += lined[c6]; pc.cells.push(c6);
+          for (var dy6 = -1; dy6 <= 1; dy6++) for (var dx6 = -1; dx6 <= 1; dx6++) {
+            var nx6 = cx6 + dx6, ny6 = cy6 + dy6;
+            if (nx6 < 0 || ny6 < 0 || nx6 >= gw || ny6 >= gh) continue;
+            var j6 = ny6 * gw + nx6;
+            if (st[j6] && comp[j6] < 0) { comp[j6] = id6; stk6.push(j6); }
+          }
+        }
+        pieces.push(pc);
+      }
+      var linedPieces = 0, linedCells = 0;
+      for (i = 0; i < pieces.length; i++) if (pieces[i].lined >= pieces[i].n * 0.35) { linedPieces++; linedCells += pieces[i].n; }
+      if (linedCells >= tot * 0.3 && linedCells < tot) {
+        for (i = 0; i < pieces.length; i++) {
+          if (pieces[i].lined >= pieces[i].n * 0.35) continue;
+          for (var q6 = 0; q6 < pieces[i].cells.length; q6++) { st[pieces[i].cells[q6]] = 0; tot--; }
+        }
+      }
+      var sx0 = gw, sx1 = -1, sy0 = gh, sy1 = -1;
+      for (y = 0; y < gh; y++) for (x = 0; x < gw; x++) if (st[y * gw + x]) { if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y; }
+      function outside(l, t, r, b) { var c = 0; for (var yy = 0; yy < gh; yy++) for (var xx = 0; xx < gw; xx++) if (st[yy * gw + xx] && (xx < l || xx >= r || yy < t || yy >= b)) c++; return c; }
+      /* 1. a coloured frame on grid lines */
+      function rgbAt(px, py) { px = Math.max(0, Math.min(w - 1, Math.round(px))); py = Math.max(0, Math.min(h - 1, Math.round(py))); var o = (py * w + px) * 4; return [d[o], d[o + 1], d[o + 2]]; }
+      function dist(a, b) { return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]); }
+      function stroke(axis, k, lo, hi) {
+        var m = hi - lo, stp = Math.max(1, Math.floor(m / 50)), hit = 0, seen = 0, p = axis === 'x' ? lat.pitchX : lat.pitchY, off = Math.max(2, p * 0.4);
+        for (var j = lo; j < hi; j += stp) {
+          var along = axis === 'x' ? lat.y0 + (j + 0.5) * lat.pitchY : lat.x0 + (j + 0.5) * lat.pitchX;
+          var at = (axis === 'x' ? lat.x0 : lat.y0) + k * p - 0.5, best = null, bc = -1;
+          for (var u = -1; u <= 1; u++) {
+            var c = axis === 'x' ? rgbAt(at + u, along) : rgbAt(along, at + u);
+            var ch = Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+            if (ch > bc) { bc = ch; best = c; }
+          }
+          var sa = axis === 'x' ? rgbAt(at - off, along) : rgbAt(along, at - off), sb = axis === 'x' ? rgbAt(at + off, along) : rgbAt(along, at + off);
+          seen++;
+          if (bc >= 40 && dist(best, sa) >= 60 && dist(best, sb) >= 60) hit++;
+        }
+        return seen ? hit / seen : 0;
+      }
+      var area = null;
+      var fx = [], fy = [];
+      for (x = -3; x <= gw + 3; x++) if (x <= 6 || x >= gw - 6) { var sxk = stroke('x', x, 0, gh); if (sxk >= 0.6) fx.push(x); }
+      for (y = -3; y <= gh + 3; y++) if (y <= 6 || y >= gh - 6) { var syk = stroke('y', y, 0, gw); if (syk >= 0.6) fy.push(y); }
+      var fl = null, fr = null, ft = null, fb = null;
+      for (i = 0; i < fx.length; i++) { if (fx[i] <= 6 && fl === null) fl = fx[i]; if (fx[i] >= gw - 6) fr = fx[i]; }
+      for (i = 0; i < fy.length; i++) { if (fy[i] <= 6 && ft === null) ft = fy[i]; if (fy[i] >= gh - 6) fb = fy[i]; }
+      var dbg = { fx: fx, fy: fy, ext: [sx0, sy0, sx1 + 1, sy1 + 1], fab: fabShare, lined: [linedN, tot] };
+      if (fl !== null && fr !== null && fr > fl + 6 && ft !== null && fb !== null && fb > ft + 6 && (fl !== 0 || ft !== 0 || fr !== gw || fb !== gh)) {
+        var outN = outside(fl, ft, fr, fb);
+        dbg.frame = [fl, ft, fr, fb, outN];
+        if (outN <= Math.max(2, tot * 0.002)) {
+          var inside = fl >= 0 && ft >= 0 && fr <= gw && fb <= gh;
+          area = { l: fl, t: ft, r: fr, b: fb, how: 'frame', detail: inside ? 'The design sits inside a coloured frame drawn ' + plural(fl + gw - fr, 'column') + ' and ' + plural(ft + gh - fb, 'row') + ' in from the edge of the grid; the grid outside it was left out.' : 'The design is the area inside the coloured frame drawn round it.' };
+        }
+      }
+      /* 2. the stitches, when blank grid runs on past them on every side */
+      if (!area && gridded && fabShare >= 0.85 && sx0 >= 2 && sy0 >= 2 && gw - 1 - sx1 >= 2 && gh - 1 - sy1 >= 2) {
+        area = { l: sx0, t: sy0, r: sx1 + 1, b: sy1 + 1, how: 'stitches', detail: 'The grid goes on past the stitches on every side (' + plural(sx0 + gw - 1 - sx1, 'empty column') + ', ' + plural(sy0 + gh - 1 - sy1, 'empty row') + '); the chart read is the stitched area.' };
+      }
+      if (area) area.dbg = dbg;
+      return area || { none: true, dbg: dbg };
+    }
+    /**
+     * overlapBands(paper, gw, gh) -> { l, t, r, b } (squares) | null
+     * Wave L. A chart printed over several pages often shades the rows or
+     * columns it repeats from the page before (grey paper under the symbols,
+     * "OVERLAP" written down the band). paper: each square's paper colour
+     * (Lab, before the ink was taken as the colour).
+     */
+    function overlapBands(paper, gw, gh) {
+      if (!paper || gw < 8 || gh < 8) return null;
+      function grey(i) { var L = paper[i * 3], C = Math.sqrt(paper[i * 3 + 1] * paper[i * 3 + 1] + paper[i * 3 + 2] * paper[i * 3 + 2]); return L > 55 && L < 93 && C < 8; }
+      function colShare(x) { var c = 0; for (var y = 0; y < gh; y++) if (grey(y * gw + x)) c++; return c / gh; }
+      function rowShare(y) { var c = 0; for (var x = 0; x < gw; x++) if (grey(y * gw + x)) c++; return c / gw; }
+      var res = { l: 0, t: 0, r: 0, b: 0 }, k;
+      for (k = 0; k < Math.min(12, gw >> 2) && colShare(k) >= 0.7; k++) res.l++;
+      for (k = 0; k < Math.min(12, gw >> 2) && colShare(gw - 1 - k) >= 0.7; k++) res.r++;
+      for (k = 0; k < Math.min(12, gh >> 2) && rowShare(k) >= 0.7; k++) res.t++;
+      for (k = 0; k < Math.min(12, gh >> 2) && rowShare(gh - 1 - k) >= 0.7; k++) res.b++;
+      /* a band is narrow and stands out from the page next to it */
+      if (res.l && colShare(res.l) >= 0.3) res.l = 0;
+      if (res.r && colShare(gw - 1 - res.r) >= 0.3) res.r = 0;
+      if (res.t && rowShare(res.t) >= 0.3) res.t = 0;
+      if (res.b && rowShare(gh - 1 - res.b) >= 0.3) res.b = 0;
+      return (res.l || res.t || res.r || res.b) ? res : null;
+    }
+
+    function plural(nn, word) { return nn + ' ' + word + (nn === 1 ? '' : 's'); }
+
     /** bold lines: { bold: [k], phase, share } | null */
     function boldOf(ink, n) {
       if (n < 12) return null;
@@ -1100,7 +1363,7 @@
      * publisher drew round the design) is trimmed off.
      */
     function sizeEvidence(d, w, h, L, ground, declared, mayTrim, sg, sw) {
-      var ev = [], lat = L.lat, gw = L.size.w, gh = L.size.h, factor = 1, trimmed = null, crossDbg = null;
+      var ev = [], lat = L.lat, gw = L.size.w, gh = L.size.h, factor = 1, trimmed = null, crossDbg = null, unl = null;
       var gl = (ground.r * 77 + ground.g * 150 + ground.b * 29) / 256;
       function r1(v) { return Math.round(v * 10) / 10; }
       /* bold lines and the frame */
@@ -1249,6 +1512,7 @@
         }
         /* the biggest connected unlined block */
         var seenU = new Uint8Array(un.length), bigU = 0, stkU = [];
+        unl = null;
         for (var iu = 0; iu < un.length; iu++) {
           if (!un[iu] || seenU[iu]) continue;
           var nU = 0, ux0 = nx3, ux1 = -1, uy0 = ny3, uy1 = -1;
@@ -1260,7 +1524,7 @@
             var nbU = [pux > 0 ? pu - 1 : -1, pux < nx3 - 1 ? pu + 1 : -1, puy > 0 ? pu - nx3 : -1, puy < ny3 - 1 ? pu + nx3 : -1];
             for (var zu = 0; zu < 4; zu++) if (nbU[zu] >= 0 && un[nbU[zu]] && !seenU[nbU[zu]]) { seenU[nbU[zu]] = 1; stkU.push(nbU[zu]); }
           }
-          if (ux1 - ux0 >= 3 && uy1 - uy0 >= 3 && nU > bigU) bigU = nU;
+          if (ux1 - ux0 >= 3 && uy1 - uy0 >= 3 && nU > bigU) { bigU = nU; unl = { x0: ux0 * sx3, y0: uy0 * sy3, x1: Math.min(gw, (ux1 + 1) * sx3), y1: Math.min(gh, (uy1 + 1) * sy3), share: 0 }; }
         }
         if (bigU / un.length >= 0.05) {
           ev.push({ kind: 'region', ok: false, detail: 'About ' + Math.round(bigU / un.length * 100) + ' % of the box read is a block the grid lines do not cross (a key panel, a picture or text), not chart squares: the chart is probably smaller than the box.' });
@@ -1287,7 +1551,7 @@
       for (var i = 0; i < ev.length; i++) { if (ev[i].ok === false) bad++; else if (ev[i].ok === true && ev[i].kind !== 'region') good++; }
       var dbgB = { bx: bx ? bx.bold.slice(0, 40) : null, by: by ? by.bold.slice(0, 40) : null, n: [gw, gh], cross: crossDbg, lines: [!!L.linesX, !!L.linesY] };
       var bph = { x: bx && bx.phase !== null && bx.share >= 0.7 ? bx.phase : null, y: by && by.phase !== null && by.share >= 0.7 ? by.phase : null };
-      return { dbg: dbgB, boldPhase: bph, evidence: ev, verdict: declared ? (bad ? 'doubtful' : 'checked') : (bad ? 'doubtful' : 'consistent'), factor: factor, trimmed: trimmed, good: good };
+      return { unlined: unl, dbg: dbgB, boldPhase: bph, evidence: ev, verdict: declared ? (bad ? 'doubtful' : 'checked') : (bad ? 'doubtful' : 'consistent'), factor: factor, trimmed: trimmed, good: good };
     }
 
     /* ================================================================ *
@@ -1736,6 +2000,7 @@
     /**
      * lattice(img, rect, opts) -> { lat, size, sizeSource, conf, alternatives, why }
      */
+    var PITCH_HINT = null;
     function findLattice(d, w, h, rect, size, userLat, quick) {
       if (userLat) {
         var uw = size ? size.w : Math.max(1, Math.round(rect.w / userLat.pitchX));
@@ -1759,12 +2024,14 @@
       var lpX = periodOf(px, maxPx, widen(px.freq)), lpY = periodOf(py, maxPy, widen(py.freq));
       if (lpX && lpX.conf >= 0.5) perX = lpX;
       if (lpY && lpY.conf >= 0.5) perY = lpY;
+      /* wave L: the square size known from elsewhere (the other pages of the same chart) */
+      if (PITCH_HINT) { perX = { p: PITCH_HINT, conf: 1, half: 0, dbl: 0 }; perY = { p: PITCH_HINT, conf: 1, half: 0, dbl: 0 }; }
       /* the picture compared with itself shifted by one pitch: a stitched X
          or a symbol across the middle of every square repeats at half the
          pitch in a profile (grid lines included: a "+" is a line too), but
          only the whole square lands on itself */
       var osDone = false;
-      if (!size) {
+      if (!size && !PITCH_HINT) {
         if (perX) perX = { p: wholeSquare(d, w, h, rect, 'x', perX.p), conf: perX.conf, half: perX.half, dbl: perX.dbl };
         if (perY) perY = { p: wholeSquare(d, w, h, rect, 'y', perY.p), conf: perY.conf, half: perY.half, dbl: perY.dbl };
         /* and a page that is itself drawn in half squares (each stitch as
@@ -1806,7 +2073,7 @@
       if (linesY && size) exY = fitRun(exY, size.h);
       if (linesX && (!size || exX.n === size.w)) { rect.x = exX.a; rect.w = exX.b - exX.a; } else linesX = false;
       if (linesY && (!size || exY.n === size.h)) { rect.y = exY.a; rect.h = exY.b - exY.a; } else linesY = false;
-      var nx, ny, p0x, p0y, src, conf, alternatives = [];
+      var nx, ny, p0x, p0y, src, conf, alternatives = [], declCheck = null;
       if (size) {
         nx = size.w; ny = size.h;
         p0x = rect.w / nx; p0y = rect.h / ny;
@@ -1817,6 +2084,14 @@
         var agreeX = ax < 0.03 ? 1 : (perX && Math.abs(perX.p * 2 - p0x) / p0x < 0.03 ? 0.7 : 0.4);
         var agreeY = ay < 0.03 ? 1 : (perY && Math.abs(perY.p * 2 - p0y) / p0y < 0.03 ? 0.7 : 0.4);
         conf = Math.min(agreeX, agreeY);
+        /* wave L: what the picture itself says the size is, for the stitcher who typed one */
+        var near = function (per, pd) { if (!per) return null; var bm = per.p, be = 1e9; for (var m9 = 1; m9 <= 4; m9++) { var e9 = Math.abs(Math.log(per.p * m9 / pd)); if (e9 < be) { be = e9; bm = per.p * m9; } } return bm; };
+        var mpx = near(perX, rect.w / size.w), mpy = near(perY, rect.h / size.h);
+        if (mpx && !mpy) mpy = mpx; if (mpy && !mpx) mpx = mpy;
+        declCheck = mpx ? {
+          measured: { w: Math.max(1, Math.round(rect.w / mpx)), h: Math.max(1, Math.round(rect.h / mpy)) },
+          pitch: { x: mpx, y: mpy }
+        } : null;
       } else {
         if (!perX && !perY) return { lat: null, why: 'no-grid' };
         var ppx = perX ? perX.p : perY.p, ppy = perY ? perY.p : perX.p;
@@ -1845,7 +2120,7 @@
       var fx = bestComb(px, nx, rect.x, p0x, solidRect && !linesX);
       var fy = bestComb(py, ny, rect.y, p0y, solidRect && !linesY);
       var lat = { x0: fx.x0, y0: fy.x0, pitchX: fx.p, pitchY: fy.p }, reuse = null;
-      if (src === 'detected' && !osDone && (!linesX || !linesY) && nx * ny <= 400000) {
+      if (src === 'detected' && !osDone && !PITCH_HINT && (!linesX || !linesY) && nx * ny <= 400000) {
         /* a fraction of the true pitch read as the pitch: whole columns
            (rows) of squares that never differ from their neighbour */
         var os = overSegment(d, w, h, lat, nx, ny);
@@ -1876,7 +2151,7 @@
         lat: lat, size: { w: nx, h: ny }, sizeSource: src, conf: conf, alternatives: alternatives,
         rect: rect, why: null, perX: perX ? perX.p : null, perY: perY ? perY.p : null,
         linesX: linesX, linesY: linesY, exX: exX ? [exX.a, exX.b, exX.n, exX.mean] : null, exY: exY ? [exY.a, exY.b, exY.n, exY.mean] : null,
-        combX: fx.contrast, combY: fy.contrast
+        combX: fx.contrast, combY: fy.contrast, declCheck: declCheck
       };
     }
 
@@ -1893,9 +2168,9 @@
       var n = gw * gh;
       var lab = new Float32Array(n * 3);
       var coh = new Float32Array(n);
-      var spread = new Float32Array(n), ink = new Float32Array(n);
+      var spread = new Float32Array(n), ink = new Float32Array(n), inkLab = new Float32Array(n * 3);
       var tight = new Float32Array(n);
-      var px = new Float32Array(64 * 3), cen = new Uint8Array(64);
+      var px = new Float32Array(64 * 3), cen = new Uint8Array(64), fdv = new Float32Array(64);
       var tmp = new Float32Array(3);
       var cenOff = 0, cenN = 0, outOff = 0, outN = 0;
       /* small squares: stay well clear of the blurred edges; big ones: take
@@ -1904,7 +2179,8 @@
       /* ring mode (squares carrying a big symbol): only the band between the
          grid line and the symbol, where the square's own colour shows */
       if (ring) mshare = 0.12;
-      var per = ring ? 8 : 5;
+      /* wave L: big squares get a denser look (a thin coloured symbol must not slip between the samples) */
+      var per = ring ? 8 : (Math.min(lat.pitchX, lat.pitchY) >= 14 ? 7 : 5);
       var R2 = 12 * 12;
       var gridDiff = 0, gridN = 0;
       for (var cy = 0; cy < gh; cy++) {
@@ -1983,16 +2259,23 @@
           }
           tight[ci] = tg / m12;
           /* spread: how far the rest of the window sits from the mode */
-          var sp = 0, inkN = 0;
+          var sp = 0, inkN = 0, inkMax = 0;
           for (j = 0; j < k; j++) {
             var fL = px[j * 3] - lab[ci * 3], fa = px[j * 3 + 1] - lab[ci * 3 + 1], fb = px[j * 3 + 2] - lab[ci * 3 + 2];
             var fd = Math.sqrt(fL * fL + fa * fa + fb * fb);
             sp += fd;
-            if (fd > 30) inkN++;
+            if (fd > 30) { inkN++; if (fd > inkMax) inkMax = fd; }
+            fdv[j] = fd;
             if (cen[j]) { cenN++; if (fd > 30) cenOff++; } else { outN++; if (fd > 30) outOff++; }
           }
           spread[ci] = sp / k;
           ink[ci] = inkN / k;
+          if (inkN) {
+            /* the ink's core: the pixels nearly as far from the paper as the farthest (anti-aliased edges are paper and ink mixed) */
+            var iN = 0;
+            for (j = 0; j < k; j++) if (fdv[j] >= inkMax * 0.75 && fdv[j] > 30) { inkLab[ci * 3] += px[j * 3]; inkLab[ci * 3 + 1] += px[j * 3 + 1]; inkLab[ci * 3 + 2] += px[j * 3 + 2]; iN++; }
+            inkLab[ci * 3] /= iN; inkLab[ci * 3 + 1] /= iN; inkLab[ci * 3 + 2] /= iN;
+          }
           /* grid-line probe on a sparse subset: the boundary pixel vs centre */
           if ((ci % 7) === 0 && lat.pitchX >= 5) {
             var bx = Math.round(xa), by = Math.round((ya + yb) / 2 - 0.5);
@@ -2023,7 +2306,7 @@
       nd.sort(function (a, b) { return a - b; });
       var cellNoise = nd.length >= 20 ? nd[nd.length >> 2] / 1.556 : (ns.length ? ns[ns.length >> 1] : 0);
       var noise = ns.length ? ns[ns.length >> 1] : 0;
-      return { lab: lab, coh: coh, spread: spread, ink: ink, noise: noise, cellNoise: cellNoise,
+      return { lab: lab, coh: coh, spread: spread, ink: ink, inkLab: inkLab, noise: noise, cellNoise: cellNoise,
         centreInk: cenN ? cenOff / cenN : 0, ringInk: outN ? outOff / outN : 0, gridDark: gridN ? gridDiff / gridN : 0 };
     }
 
@@ -2298,6 +2581,14 @@
         for (i = 0; i < k; i++) if (entryOf[i] < 0) byBorder.push(i);
         byBorder.sort(function (a, b) { return cls[b].border - cls[a].border || cls[b].n - cls[a].n; });
         for (i = 0; i < byBorder.length && i < 3; i++) fabCands.push(byBorder[i]);
+        /* wave L: the key's counts say how many squares are unstitched; the
+           class of that size is a candidate even when the design runs to
+           every edge (little fabric on the border) */
+        if (fabricWant > 0) {
+          var nearF = -1, nd = Infinity;
+          for (i = 0; i < byBorder.length; i++) { var df = Math.abs(cls[byBorder[i]].n - fabricWant); if (df < nd) { nd = df; nearF = byBorder[i]; } }
+          if (nearF >= 0 && fabCands.indexOf(nearF) < 0 && nd <= Math.max(3, fabricWant * 0.02)) fabCands.push(nearF);
+        }
         if (fabricWant >= 0 && fabricWant < total * 0.02) fabCands.push(-1);
         if (!fabCands.length) fabCands.push(-1);
       }
@@ -2730,6 +3021,48 @@
       var n = gw * gh;
       var tA = now();
       var smp = sampleCells(d, w, h, lat, gw, gh, null, 0, 0, ring);
+      /* wave L: coloured symbols on a white (or pale tinted) square, the Fat
+         Quarter Shop look. The square's main colour is the paper; the
+         thread's colour is in the symbol's ink. Taken when most marked
+         squares carry coloured ink on a pale ground. */
+      if (!ring && o.mode !== 'symbol' && o.inkColour !== false) {
+        var marked = 0, colourInk = 0;
+        for (var q1 = 0; q1 < n; q1++) {
+          if (smp.ink[q1] < 0.1) continue;
+          marked++;
+          var cI = Math.sqrt(smp.inkLab[q1 * 3 + 1] * smp.inkLab[q1 * 3 + 1] + smp.inkLab[q1 * 3 + 2] * smp.inkLab[q1 * 3 + 2]);
+          var cG = Math.sqrt(smp.lab[q1 * 3 + 1] * smp.lab[q1 * 3 + 1] + smp.lab[q1 * 3 + 2] * smp.lab[q1 * 3 + 2]);
+          if (cI > 18 && cG < 16 && smp.lab[q1 * 3] > 75) colourInk++;
+        }
+        if (marked >= n * 0.05 && colourInk >= marked * 0.6) {
+          smp.inkMode = true;
+          smp.paperLab = smp.lab.slice(0);
+          /* the page's own paper: the lightest common paper colour */
+          var wL = 0, wa = 0, wb = 0, wn = 0;
+          for (q1 = 0; q1 < n; q1++) if (smp.ink[q1] < 0.08 && smp.lab[q1 * 3] > 93) { wL += smp.lab[q1 * 3]; wa += smp.lab[q1 * 3 + 1]; wb += smp.lab[q1 * 3 + 2]; wn++; }
+          var white = wn ? labToRgb(wL / wn, wa / wn, wb / wn) : [255, 255, 255], tmpL = new Float32Array(3);
+          for (q1 = 0; q1 < n; q1++) {
+            var pL = smp.lab[q1 * 3], pC = Math.sqrt(smp.lab[q1 * 3 + 1] * smp.lab[q1 * 3 + 1] + smp.lab[q1 * 3 + 2] * smp.lab[q1 * 3 + 2]);
+            /* grey-shaded paper (a printed overlap band): the shading is laid
+               over the ink like a multiply, so it is divided back out, and an
+               empty shaded square is plain paper */
+            var shaded = pL > 55 && pL < 93 && pC < 8 && wn;
+            if (smp.ink[q1] < 0.08) {
+              if (shaded) { smp.lab[q1 * 3] = wL / wn; smp.lab[q1 * 3 + 1] = wa / wn; smp.lab[q1 * 3 + 2] = wb / wn; }
+              continue;
+            }
+            if (shaded && o.bandMultiply) {
+              var pr = labToRgb(smp.lab[q1 * 3], smp.lab[q1 * 3 + 1], smp.lab[q1 * 3 + 2]), ir = labToRgb(smp.inkLab[q1 * 3], smp.inkLab[q1 * 3 + 1], smp.inkLab[q1 * 3 + 2]);
+              labOf(Math.round(clamp(ir[0] * white[0] / Math.max(1, pr[0]), 0, 255)), Math.round(clamp(ir[1] * white[1] / Math.max(1, pr[1]), 0, 255)), Math.round(clamp(ir[2] * white[2] / Math.max(1, pr[2]), 0, 255)), tmpL, 0);
+              smp.lab[q1 * 3] = tmpL[0]; smp.lab[q1 * 3 + 1] = tmpL[1]; smp.lab[q1 * 3 + 2] = tmpL[2];
+              continue;
+            }
+            smp.lab[q1 * 3] = smp.inkLab[q1 * 3]; smp.lab[q1 * 3 + 1] = smp.inkLab[q1 * 3 + 1]; smp.lab[q1 * 3 + 2] = smp.inkLab[q1 * 3 + 2];
+          }
+          /* ink means blend into the paper at their edges: forgive more */
+          smp.noise = Math.max(smp.noise, 2.5);
+        }
+      }
       var tB = now();
       var nUse = 0;
       for (var j = 0; j < o.entries.length; j++) if (o.entries[j].use) nUse++;
@@ -2894,6 +3227,52 @@
       return b[0] + (b[1] - b[0]) * clamp(local, 0, 1);
     }
 
+    /**
+     * resample(d, w, h, s) -> { d, w, h }: the picture drawn at s (< 1) by
+     * area averaging (every source pixel lands in the output pixels it
+     * covers, in proportion), so thin grid lines fade evenly instead of
+     * dropping out the way nearest-pixel sampling drops them.
+     */
+    function resample(d, w, h, s) {
+      var W2 = Math.max(1, Math.round(w * s)), H2 = Math.max(1, Math.round(h * s));
+      var sx = w / W2, sy = h / H2;
+      /* columns first: per output column, the source span and edge weights */
+      var x0s = new Int32Array(W2), x1s = new Int32Array(W2), wa = new Float32Array(W2), wb = new Float32Array(W2);
+      for (var X = 0; X < W2; X++) {
+        var a = X * sx, b = (X + 1) * sx;
+        x0s[X] = Math.floor(a); x1s[X] = Math.min(w - 1, Math.ceil(b) - 1);
+        wa[X] = 1 - (a - x0s[X]); wb[X] = b - Math.floor(b) || 1;
+        if (x0s[X] === x1s[X]) { wa[X] = b - a; wb[X] = b - a; }
+      }
+      var tmp = new Float32Array(W2 * h * 3), x, y, c, o, t;
+      for (y = 0; y < h; y++) {
+        var row = y * w * 4, tr = y * W2 * 3;
+        for (X = 0; X < W2; X++) {
+          var r = 0, g = 0, bl = 0, ws = 0;
+          for (x = x0s[X]; x <= x1s[X]; x++) {
+            var f = x === x0s[X] ? wa[X] : (x === x1s[X] ? wb[X] : 1);
+            o = row + x * 4; r += d[o] * f; g += d[o + 1] * f; bl += d[o + 2] * f; ws += f;
+          }
+          t = tr + X * 3; tmp[t] = r / ws; tmp[t + 1] = g / ws; tmp[t + 2] = bl / ws;
+        }
+      }
+      var out = new Uint8ClampedArray(W2 * H2 * 4);
+      for (var Y = 0; Y < H2; Y++) {
+        var ay = Y * sy, by = (Y + 1) * sy, y0 = Math.floor(ay), y1 = Math.min(h - 1, Math.ceil(by) - 1);
+        var fa = y0 === y1 ? by - ay : 1 - (ay - y0), fb = y0 === y1 ? by - ay : (by - Math.floor(by) || 1);
+        for (X = 0; X < W2; X++) {
+          var R = 0, G = 0, Bq = 0, Wq = 0;
+          for (y = y0; y <= y1; y++) {
+            var fy = y === y0 ? fa : (y === y1 ? fb : 1);
+            t = (y * W2 + X) * 3; R += tmp[t] * fy; G += tmp[t + 1] * fy; Bq += tmp[t + 2] * fy; Wq += fy;
+          }
+          o = (Y * W2 + X) * 4;
+          out[o] = R / Wq; out[o + 1] = G / Wq; out[o + 2] = Bq / Wq; out[o + 3] = 255;
+        }
+      }
+      return { d: out, w: W2, h: H2 };
+    }
+
     function fail(reason, message, extra) {
       var r = { ok: false, reason: reason, message: message };
       if (extra) for (var k in extra) if (extra.hasOwnProperty(k)) r[k] = extra[k];
@@ -2907,7 +3286,8 @@
      *   fabric 'auto'|'none', fabricLab, mode, maxColors, assign
      */
     function createJob(job) {
-      var o = job.opts;
+      var o = {}, ok0;
+      for (ok0 in job.opts) if (job.opts.hasOwnProperty(ok0)) o[ok0] = job.opts[ok0];
       var d = new Uint8ClampedArray(job.buf);
       var w = job.w, h = job.h;
       var st = {
@@ -2919,11 +3299,58 @@
       function addT(t) { if (!t) return; st.times.sample += t.sample; st.times.cluster += t.cluster; st.times.match += t.match; }
       function out(phase, local) { return { done: false, phase: phase, pct: pctOf(phase, local) }; }
       function done(res) {
+        if (st.ws) res.workScale = st.ws;
         res.times = st.times;
         res.coreMs = now() - st.t0;
         res.warnings = st.warnings;
         st.stage = 'done';
         return { done: true, phase: 'match', pct: 100, result: res };
+      }
+
+      /* wave L: the design inside the grid read (a frame, or the stitches with
+         blank grid past them on every side). When it is smaller, the lattice
+         is cut to it and the squares are read again (once). */
+      function toDesign(assign) {
+        if (st.designDone || o.size || o.lattice || o.crop || o.design === false) return false;
+        st.designDone = true;
+        var gw5 = st.L.size.w, gh5 = st.L.size.h, skip = null, un5 = st.ev && st.ev.unlined;
+        if (un5) {
+          skip = new Uint8Array(gw5 * gh5);
+          for (var y5 = un5.y0; y5 < un5.y1; y5++) for (var x5 = un5.x0; x5 < un5.x1; x5++) skip[y5 * gw5 + x5] = 1;
+        }
+        /* a grid drawn with a heavy border all round is the chart's own edge (a page of a bigger chart): its blank squares are chart */
+        var bd5 = st.ev && st.ev.dbg, ob5 = !!(bd5 && bd5.bx && bd5.by && bd5.bx.indexOf(0) >= 0 && bd5.bx.indexOf(gw5) >= 0 && bd5.by.indexOf(0) >= 0 && bd5.by.indexOf(gh5) >= 0);
+        var ar = designArea(d, w, h, st.L.lat, gw5, gh5, assign, st.ground, skip, !!(st.L.linesX && st.L.linesY) && !ob5);
+        st.designDbg = ar ? ar.dbg : null;
+        if (!ar || ar.none) return false;
+        if (ar.l === 0 && ar.t === 0 && ar.r === gw5 && ar.b === gh5) return false;
+        if (ar.r - ar.l < 4 || ar.b - ar.t < 4) return false;
+        var lt = st.L.lat;
+        st.L.lat = { x0: lt.x0 + ar.l * lt.pitchX, y0: lt.y0 + ar.t * lt.pitchY, pitchX: lt.pitchX, pitchY: lt.pitchY };
+        st.L.size = { w: ar.r - ar.l, h: ar.b - ar.t };
+        st.L.design = { how: ar.how, cut: { l: ar.l, t: ar.t, r: gw5 - ar.r, b: gh5 - ar.b } };
+        st.ev0 = st.ev ? st.ev.evidence : null;
+        var sev5 = sizeEvidence(d, w, h, st.L, st.ground, false, false, null, null);
+        /* the box now ends inside the grid on purpose: grid lines going on past it are expected */
+        var evs = [{ kind: 'region', ok: true, detail: ar.detail }];
+        for (var q5 = 0; q5 < sev5.evidence.length; q5++) if (sev5.evidence[q5].kind !== 'edges') evs.push(sev5.evidence[q5]);
+        /* the stitched area alone is a guess at the design's edges: it stands
+           only when something else on the page agrees (the thick every-10
+           lines falling on multiples of 10 from its edges) */
+        if (ar.how === 'stitches') {
+          var bold5 = null; for (q5 = 0; q5 < evs.length; q5++) if (evs[q5].kind === 'bold10') bold5 = evs[q5].ok;
+          if (bold5 !== true) evs.push({ kind: 'region', ok: false, detail: 'This size is where the stitches end; nothing else on the page confirms it. If the pattern prints its size in stitches, type it.' });
+        }
+        var bad5 = 0; for (q5 = 0; q5 < evs.length; q5++) if (evs[q5].ok === false) bad5++;
+        st.ev = { evidence: evs, verdict: bad5 ? 'doubtful' : 'consistent', boldPhase: sev5.boldPhase, unlined: null, factor: 1 };
+        var oldEv = {};
+        if (st.ev0) for (q5 = 0; q5 < st.ev0.length; q5++) oldEv[st.ev0[q5].detail] = true;
+        st.warnings = st.warnings.filter(function (s5) { return !oldEv[s5]; });
+        for (q5 = 0; q5 < evs.length; q5++) if (evs[q5].ok === false) st.warnings.push(evs[q5].detail);
+        st.rect = { x: st.L.lat.x0, y: st.L.lat.y0, w: st.L.lat.pitchX * st.L.size.w, h: st.L.lat.pitchY * st.L.size.h };
+        st.regions = regionsOut(st, st.rect, { x: lt.pitchX, y: lt.pitchY });
+        st.stage = 'sample';
+        return true;
       }
 
       function step() {
@@ -2932,6 +3359,35 @@
             if (!(w > 0 && h > 0) || d.length < w * h * 4) return done(fail('no-image', 'There is no picture to read.'));
             if (w < 12 || h < 12) return done(fail('too-small', 'This picture is too small to read. Try a bigger picture of the chart.'));
             st.ground = groundOf(d, w, h);
+            /* the working scale: the reader is tuned for squares of about 15
+               to 28 px. A page drawn bigger (a PDF rendered 3,200 or 4,000 px
+               wide) is read at about 22 px a square, so the caller's choice of
+               render width does not change the answer. Everything returned is
+               put back into the caller's pixels on the main thread. */
+            if (!st.wsDone) {
+              st.wsDone = true;
+              if (!o.lattice && o.workScale !== false && w * h > 1500000) {
+                var given = typeof o.workScale === 'number';
+                var sgW = given ? null : segment(d, w, h, st.ground), pW = given ? 22 / o.workScale : (sgW && sgW.pitch);
+                /* a black-and-white symbol chart keeps its own scale: its symbols
+                   are read stroke by stroke, and averaging thins them */
+                var chroma = 0, seenC = 0;
+                if (!given) for (var ci9 = 0; ci9 < w * h; ci9 += 97) {
+                  var o9 = ci9 * 4, mx9 = Math.max(d[o9], d[o9 + 1], d[o9 + 2]), mn9 = Math.min(d[o9], d[o9 + 1], d[o9 + 2]);
+                  seenC++; if (mx9 - mn9 > 40) chroma++;
+                }
+                if (!given && chroma < seenC * 0.02) pW = null;
+                if (pW && pW > 30) {
+                  var wsc = 22 / pW;
+                  var rs0 = resample(d, w, h, wsc);
+                  d = rs0.d; w = rs0.w; h = rs0.h;
+                  wsc = w / job.w;
+                  st.ws = wsc;
+                  if (o.crop) o.crop = { x: o.crop.x * wsc, y: o.crop.y * wsc, w: o.crop.w * wsc, h: o.crop.h * wsc };
+                  st.ground = groundOf(d, w, h);
+                } else st.seg0 = sgW;
+              }
+            }
             if (o.crop) {
               st.rect = { x: o.crop.x, y: o.crop.y, w: o.crop.w, h: o.crop.h };
               st.rectFrom = 'given';
@@ -2945,7 +3401,7 @@
                  above holds more than the lattice region, the rest is masked
                  out and the box found again. */
               if (o.segment !== false) {
-                var sg = segment(d, w, h, st.ground);
+                var sg = st.seg0 || segment(d, w, h, st.ground);
                 /* a key is looked for only where it can matter: no chart, or a box that holds more than the chart */
                 var needSw = !sg.chart || sg.chart.cells < 150 || !rr || rr.w * rr.h > sg.chart.box.w * sg.chart.box.h * 1.15;
                 for (var ri2 = 0; ri2 < sg.regions.length && !needSw; ri2++) if (sg.regions[ri2].kind === 'text' && sg.regions[ri2].tiles >= 8) needSw = true;
@@ -2956,7 +3412,7 @@
                 /* swatches no bigger than the chart's own squares are squares */
                 if (swc && (swc.size < 12 || (sg.pitch && swc.size < sg.pitch * 1.15))) swc = st.swatches = null;   /* chart squares, not swatches */
                 if (swc && (!sc0 || sc0.cells < 150) && (!rr || !sc0 || boxOverlap(swc.box, sc0.box) < 0.5)) {
-                  return done(fail('looks-like-a-key', 'This looks like a colour key (' + swc.rows + ' rows of colour swatches with text), not a chart. ' +
+                  return done(fail('looks-like-a-key', 'This looks like a colour key (colour swatches with text beside them), not a chart. ' +
                     'Add it as the key, and read the chart from a picture of the chart itself.', { regions: regionsOut(st, null) }));
                 }
                 st.segNote = 'swatches ' + JSON.stringify(swc) + ' ' + (sc0 ? ('lat ' + sc0.lat + ' seg ' + JSON.stringify(sc0.box) + ' J ' + (rr ? JSON.stringify({ x: Math.round(rr.x), y: Math.round(rr.y), w: Math.round(rr.w), h: Math.round(rr.h) }) : 'none')) : 'no chart region');
@@ -2970,6 +3426,7 @@
                   var aJ = rr.w * rr.h, aS = sc0.box.w * sc0.box.h;
                   if (aS >= aJ * 0.3 && aJ > aS * 1.15) {
                     var rm = locate(d, w, h, st.ground, o.size, sg.mask);
+                    if (rm) st.rectM = rm;
                     st.segNote += ' masked ' + (rm ? JSON.stringify({ x: Math.round(rm.x), y: Math.round(rm.y), w: Math.round(rm.w), h: Math.round(rm.h) }) + ' cutOk ' + cutIsNotLattice(sg, rr, rm) : 'none');
                     /* what the mask took away must not be lattice itself (a
                        chart edge the tiles missed, a ruler band glued on) */
@@ -3005,12 +3462,13 @@
           }
 
           case 'lattice': {
+            PITCH_HINT = o.pitch > 2 ? o.pitch * (st.ws || 1) : null;
             var L = findLattice(d, w, h, st.rect, o.size, o.lattice, o.kind === 'detect');
             if (!L.lat) {
               if (L.why === 'too-small') {
                 return done(fail('too-small', 'The squares in this picture are too small to read (under 3 pixels each). Try a bigger picture, or zoom in on the chart before taking the screenshot.'));
               }
-              return done(fail('no-grid', 'I could not find a grid of squares in this picture. Try cropping to just the chart, or type the chart size.'));
+              return done(fail('no-grid', 'No grid of squares was found in this picture. Crop to just the chart, or type the chart size.'));
             }
             var pmin = Math.min(L.lat.pitchX, L.lat.pitchY);
             if (pmin < 3) {
@@ -3022,11 +3480,77 @@
               return done(fail('no-grid', 'The grid found would be ' + L.size.w + ' x ' + L.size.h + ' squares, which is not a real chart. Try cropping to just the chart, or type the chart size.'));
             }
             if (L.size.w < 2 || L.size.h < 2) {
-              return done(fail('no-grid', 'I could not find a grid of squares in this picture. Try cropping to just the chart, or type the chart size.'));
+              return done(fail('no-grid', 'No grid of squares was found in this picture. Crop to just the chart, or type the chart size.'));
             }
             if (st.aspectOff) L.conf = Math.round(L.conf * 0.6 * 100) / 100;
+            /* wave L: where grid lines run on both axes, the grid says where it ends */
+            var growOk = !o.size && !o.lattice && !o.crop && o.grow !== false;
+            var grow = function (L1) {
+              /* grid lines that run over only part of a box too big for them (a
+                 page with a border round it taken as the chart): fit again
+                 where the lines run */
+              if (growOk && (!L1.linesX || !L1.linesY) && L1.exX && L1.exY && L1.exX[3] >= 0.7 && L1.exY[3] >= 0.7 &&
+                  L1.exX[2] >= 10 && L1.exY[2] >= 10 && L1.rect) {
+                var sub = { x: L1.exX[0], y: L1.exY[0], w: L1.exX[1] - L1.exX[0], h: L1.exY[1] - L1.exY[0] };
+                if (sub.w * sub.h < L1.rect.w * L1.rect.h * 0.9) {
+                  var L3 = findLattice(d, w, h, sub, null, null, o.kind === 'detect');
+                  if (L3.lat && L3.linesX && L3.linesY && Math.min(L3.lat.pitchX, L3.lat.pitchY) >= 3) { L3.refit = true; L1 = L3; }
+                }
+              }
+              if (!growOk || (!L1.linesX && !L1.linesY)) return L1;
+              /* squares are square: one axis read at twice (three times) the
+                 other's pitch has missed every other line */
+              /* faint lines half way between the lines found: the squares are half as big */
+              /* only for big squares (a missed line doubles the square; KG pages at 15-25 px show symbol strokes there) */
+              if (o.halfLines !== false && !PITCH_HINT && Math.min(L1.lat.pitchX, L1.lat.pitchY) >= (o.halfLines ? 12 : 30) && L1.size.w * L1.size.h <= 250000) {
+                var hl = halfLines(d, w, h, L1.lat, L1.size.w, L1.size.h, st.ground);
+                var hx2 = hl.x >= 0.6 && hl.x >= hl.xOn * 0.8, hy2 = hl.y >= 0.6 && hl.y >= hl.yOn * 0.8;
+                st.halfDbg = hl;
+                if (hx2 || hy2) {
+                  var bxH = { x: L1.lat.x0, y: L1.lat.y0, w: L1.lat.pitchX * L1.size.w, h: L1.lat.pitchY * L1.size.h };
+                  var LH = findLattice(d, w, h, bxH, { w: L1.size.w * (hx2 ? 2 : 1), h: L1.size.h * (hy2 ? 2 : 1) }, null, o.kind === 'detect');
+                  /* the colours must change on the smaller squares somewhere: pairs of columns that never differ are one square */
+                  var osH = LH.lat ? overSegment(d, w, h, LH.lat, LH.size.w, LH.size.h) : null;
+                  st.halfDbg.os = osH ? [osH.x.m, osH.y.m] : null;
+                  if (LH.lat && !(hx2 && osH.x.m > 1) && !(hy2 && osH.y.m > 1)) { LH.sizeSource = 'detected'; LH.conf = L1.conf; LH.alternatives = L1.alternatives; LH.halved = true; L1 = LH; }
+                }
+              }
+              var rq = L1.lat.pitchY / L1.lat.pitchX;
+              /* the smaller pitch is the square (a missed line only ever makes a pitch bigger) */
+              for (var mq = 0; mq < 1; mq++) {
+                var sz = null, ext9 = { w: L1.lat.pitchX * L1.size.w, h: L1.lat.pitchY * L1.size.h };
+                if (rq > 1.9) sz = { w: L1.size.w, h: Math.round(ext9.h / L1.lat.pitchX) };
+                else if (rq < 1 / 1.9) sz = { w: Math.round(ext9.w / L1.lat.pitchY), h: L1.size.h };
+                if (!sz) continue;
+                var bx9 = { x: L1.lat.x0, y: L1.lat.y0, w: L1.lat.pitchX * L1.size.w, h: L1.lat.pitchY * L1.size.h };
+                var L4 = findLattice(d, w, h, bx9, sz, null, o.kind === 'detect');
+                if (L4.lat && Math.abs(L4.lat.pitchX / L4.lat.pitchY - 1) < 0.03) {
+                  L4.sizeSource = 'detected'; L4.conf = L1.conf; L4.alternatives = L1.alternatives; L4.squared = true;
+                  L1 = L4;
+                }
+                break;
+              }
+              if (!L1.linesX || !L1.linesY) return L1;
+              var gg = growGrid(d, w, h, L1, st.ground);
+              if (gg) { L1.lat = gg.lat; L1.size = gg.size; L1.grew = gg.grew; }
+              return L1;
+            };
+            L = grow(L);
+            /* wave L: no grid lines found in the box (a key panel or text taken in
+               spoils the profile): the segmenter's chart region and the masked box
+               are fitted too, and one with grid lines on both axes is taken */
+            if (growOk && (!L.linesX || !L.linesY)) {
+              var altsG = [st.rectS, st.rectM];
+              for (var ag = 0; ag < altsG.length; ag++) {
+                if (!altsG[ag]) continue;
+                var LG = findLattice(d, w, h, altsG[ag], null, null, o.kind === 'detect');
+                if (!LG.lat || Math.min(LG.lat.pitchX, LG.lat.pitchY) < 3) continue;
+                LG = grow(LG);
+                if (LG.linesX && LG.linesY) { L = LG; st.segUsed = 'lines'; break; }
+              }
+            }
             /* the lattice's own evidence for its size */
-            var sev = sizeEvidence(d, w, h, L, st.ground, !!o.size, !o.size && !o.lattice, st.seg, st.swatches);
+            var sev = sizeEvidence(d, w, h, L, st.ground, !!o.size, !o.size && !o.lattice && o.design !== false, st.seg, st.swatches);
             /* the masked box cut a grid that goes on: the segmenter was wrong, use the plain box */
             if ((st.rectS || st.rectJ) && st.rectFrom !== 'given' && !o.lattice && (evBad(sev, 'edges') || evBad(sev, 'square') || evBad(sev, 'region') || (st.segTentative && evBad(sev, 'bold10')))) {
               /* every candidate box is judged by its own evidence; the one with
@@ -3037,7 +3561,8 @@
                 if (!alts[ai]) continue;
                 var LJ = findLattice(d, w, h, alts[ai], o.size, o.lattice, o.kind === 'detect');
                 if (!LJ.lat || Math.min(LJ.lat.pitchX, LJ.lat.pitchY) < 3) continue;
-                var sevJ = sizeEvidence(d, w, h, LJ, st.ground, !!o.size, !o.size && !o.lattice, st.seg, st.swatches);
+                LJ = grow(LJ);
+                var sevJ = sizeEvidence(d, w, h, LJ, st.ground, !!o.size, !o.size && !o.lattice && o.design !== false, st.seg, st.swatches);
                 if (nBad(sevJ) < bestBad) { L = LJ; sev = sevJ; bestBad = nBad(sevJ); st.segUsed = ai === 0 ? 'region' : false; }
               }
             }
@@ -3055,15 +3580,21 @@
                 ok: true, reason: null, message: null,
                 crop: st.rect, lattice: L.lat, size: L.size, sizeSource: L.sizeSource,
                 confidence: L.conf, alternatives: L.alternatives, style: 'unknown',
-                regions: st.regions, sizeEvidence: sev.evidence, sizeVerdict: sev.verdict,
-                debug: { perX: L.perX, perY: L.perY, combX: L.combX, combY: L.combY, ground: st.ground, segUsed: !!st.segUsed, segNote: st.segNote || null, times: st.times, segT: st.seg ? st.seg.tms : null, bold: sev.dbg,
+                regions: st.regions, sizeEvidence: sev.evidence, sizeVerdict: sev.verdict, declCheck: L.declCheck || null,
+                debug: { half: st.halfDbg || null, grow: [GROWDBG, L.grew || null], ws: st.ws || 1, perX: L.perX, perY: L.perY, combX: L.combX, combY: L.combY, ground: st.ground, segUsed: !!st.segUsed, segNote: st.segNote || null, times: st.times, segT: st.seg ? st.seg.tms : null, bold: sev.dbg,
                   segMs: st.seg && st.seg.tms ? Math.round(st.seg.tms.end) : null }
               };
               if (L.size.w * L.size.h <= 40000) {
                 var sm = sampleCells(d, w, h, L.lat, L.size.w, L.size.h, null);
                 var cq = cluster(sm.lab, L.size.w * L.size.h, 0, o.maxColors || 60, sm.noise);
                 det.style = styleOf(sm, cq, L.size.w * L.size.h, L.lat);
+                /* the same design area read() will settle on */
+                if (toDesign(cq.assign)) {
+                  det.crop = st.rect; det.lattice = st.L.lat; det.size = st.L.size; det.regions = st.regions;
+                  det.sizeEvidence = st.ev.evidence; det.sizeVerdict = st.ev.verdict;
+                }
               }
+              det.debug.design = st.designDbg || null;
               return done(det);
             }
             st.stage = 'sample';
@@ -3110,12 +3641,12 @@
               r = readColour(d, w, h, lat, g2w, g2h, o);
               addT(r.t);
               r.lat = lat;
-              r.style = styleOf(r.smp, r.cl, g2w * g2h, lat);
+              r.style = r.smp.inkMode ? 'symbols-colour' : styleOf(r.smp, r.cl, g2w * g2h, lat);
               /* a symbol in every square that covers its middle (a filled heart,
                  a bold diamond): read the square from the band round the
                  symbol instead. A stitched X has thread in the middle and
                  gaps at the sides, the other way about. */
-              if (r.style !== 'symbols-bw' && Math.min(lat.pitchX, lat.pitchY) >= 9 &&
+              if (r.style !== 'symbols-bw' && !r.smp.inkMode && Math.min(lat.pitchX, lat.pitchY) >= 9 &&
                   r.smp.centreInk > Math.max(0.08, r.smp.ringInk * 1.8)) {
                 var rr2 = readColour(d, w, h, lat, g2w, g2h, o, true);
                 addT(rr2.t);
@@ -3149,10 +3680,11 @@
               if (o.entries[se].count > 0 && (!symMin || o.entries[se].count < symMin)) symMin = o.entries[se].count;
             }
             var cs = clusterShapes(sd.desc, sd.ink, n3, symN, symMin);
+            if (toDesign(cs.assign)) return out('sample', 0.5);
             var symCap = o.maxColors || Math.max(60, symN + 10);
             if (cs.k > symCap) {
               return done(fail('too-many-colors', 'This chart seems to use ' + cs.k + ' different symbols, more than the ' + symCap +
-                ' I can sort out. Try a sharper or bigger picture.'));
+                ' the app can tell apart. Crop to just the chart, or use a sharper or bigger picture.'));
             }
             var mm = matchByCount(cs.counts, cs.k, o.entries, o.assign);
             mark('cluster');
@@ -3178,7 +3710,7 @@
               confidence: st.L.conf, alternatives: st.L.alternatives, style: 'symbols-bw',
               classOf: cells3, classes: classes3, fabricClass: -1, cellConf: conf3, lowCells: low3,
               ground: st.ground, glyphSrc: true,
-              regions: st.regions, sizeEvidence: st.ev ? st.ev.evidence : [], sizeVerdict: st.ev ? st.ev.verdict : null, boldPhase: st.ev ? st.ev.boldPhase : null
+              regions: st.regions, sizeEvidence: st.ev ? st.ev.evidence : [], sizeVerdict: st.ev ? st.ev.verdict : null, boldPhase: st.ev ? st.ev.boldPhase : null, designArea: st.L.design || null, designDbg: st.designDbg || null, grew: st.L.grew || null, declCheck: st.L.declCheck || null
             });
           }
 
@@ -3192,6 +3724,7 @@
               return done(fail('too-many-colors', 'This picture has more than ' + (o.maxColors || 60) + ' distinct colours' +
                 (o.maxColors ? ', more than you allowed' : ' and they do not sit in flat squares') + ', so it does not look like a chart. If it is a photo, use "turn a photo into a chart" instead.'));
             }
+            if (toDesign(b.cl.assign)) return out('sample', 0.5);
             var cf = confidences(b.smp.lab, n4, b.cl.cent, b.cl.k, b.cl.assign, b.smp.coh);
             var classes = [];
             for (var c4 = 0; c4 < b.cl.k; c4++) {
@@ -3219,8 +3752,8 @@
               confidence: st.L.conf, alternatives: st.L.alternatives, style: b.style,
               classOf: b.cl.assign, classes: classes, fabricClass: b.m.fabric,
               cellConf: cf.conf, lowCells: cf.low, ground: st.ground,
-              candidates: st.cands.length, candidateCost: b.cost, noise: b.smp.noise,
-              regions: st.regions, sizeEvidence: st.ev ? st.ev.evidence : [], sizeVerdict: st.ev ? st.ev.verdict : null, boldPhase: st.ev ? st.ev.boldPhase : null
+              candidates: st.cands.length, candidateCost: b.cost, noise: b.smp.noise, overlapBands: overlapBands(b.smp.paperLab, gw4, gh4),
+              regions: st.regions, sizeEvidence: st.ev ? st.ev.evidence : [], sizeVerdict: st.ev ? st.ev.verdict : null, boldPhase: st.ev ? st.ev.boldPhase : null, designArea: st.L.design || null, designDbg: st.designDbg || null, grew: st.L.grew || null, declCheck: st.L.declCheck || null
             });
           }
 
@@ -3408,6 +3941,27 @@
       }
       if (isBitmap(source) || isCanvas(source)) {
         if (!source.width || !source.height) { reject(new Error('no-image')); return; }
+        /* wave L: a 2D canvas small enough to read as it is gives its pixels
+           straight away (no second canvas of the same size: a phone's memory) */
+        if (isCanvas(source) && source.width * source.height <= MAX_PIXELS && typeof source.getContext === 'function') {
+          var c2d = null;
+          try { c2d = source.getContext('2d'); } catch (e0) { c2d = null; }
+          if (c2d) {
+            var idd = null;
+            try { idd = c2d.getImageData(0, 0, source.width, source.height); } catch (e1) { idd = null; }
+            if (idd) {
+              var dd = idd.data;
+              for (var j = 3; j < dd.length; j += 4) {
+                var al = dd[j];
+                if (al === 255) continue;
+                var fa = al / 255;
+                dd[j - 3] = Math.round(dd[j - 3] * fa + 255 * (1 - fa)); dd[j - 2] = Math.round(dd[j - 2] * fa + 255 * (1 - fa)); dd[j - 1] = Math.round(dd[j - 1] * fa + 255 * (1 - fa)); dd[j] = 255;
+              }
+              resolve({ buf: dd.buffer, w: source.width, h: source.height, scale: 1 });
+              return;
+            }
+          }
+        }
         draw(source, source.width, source.height);
         return;
       }
@@ -3601,7 +4155,9 @@
     return {
       crop: crop, size: size, lattice: lattice, entries: entries,
       fabric: fabric, fabricLab: fabricLab, mode: mode, maxColors: maxColors, assign: assign,
-      noWorker: !!raw.noWorker, segment: raw.segment !== false,
+      pitch: numOr(raw.pitch, 0) > 2 ? numOr(raw.pitch, 0) * s : null,
+      halfLines: raw.halfLines === true ? true : (raw.halfLines === false ? false : null),
+      noWorker: !!raw.noWorker, segment: raw.segment !== false, workScale: (typeof raw.workScale === 'number' && raw.workScale > 0 && raw.workScale < 1) ? raw.workScale : raw.workScale !== false, design: raw.design !== false, grow: raw.grow !== false,
       rectify: raw.rectify === 'on' || raw.rectify === true ? 'on' : (raw.rectify === 'off' || raw.rectify === false ? 'off' : 'auto'),
       flatten: raw.flatten === false ? false : (raw.flatten === true ? true : 'auto'),
       symbols: normSymbols(raw.symbols, keyIn)
@@ -3674,7 +4230,7 @@
     var summary;
     var label = function (r) { return (r.brand ? r.brand + ' ' : '') + r.code; };
     if (!hasCounts) {
-      summary = 'Read ' + fmt(readTotal) + ' stitches. The key gives no stitch counts to check them against.';
+      summary = 'Read ' + fmt(readTotal) + ' stitches. ' + (keyIn.length ? 'The key gives no stitch counts to check them against.' : 'There is no colour key to check them against; the colours are named by the nearest DMC thread.');
     } else if (verdict === 'exact') {
       summary = 'All ' + rowsWith + ' colours match the key exactly (' + fmt(expectedTotal) + ' stitches).';
     } else if (verdict === 'close') {
@@ -3872,13 +4428,15 @@
       ms: 0,
       regions: unscaleRegions(core.regions, s), region: chosenId(core.regions),
       sizeEvidence: core.sizeEvidence || [], sizeVerdict: core.sizeVerdict || null, rectified: null, boldPhase: core.boldPhase || null,
+      designArea: core.designArea || null, overlapBands: core.overlapBands || null,
       data: data, cells: cells, classes: classes, check: check,
       cellConf: core.cellConf, lowCells: core.lowCells, preview: preview,
       stats: {
         ms: 0, worker: !!t.worker, colors: classes.length, mode: core.mode,
         phases: { decode: r1(t.decode), locate: r1(times.locate), lattice: r1(times.lattice), sample: r1(times.sample),
           cluster: r1(times.cluster), match: r1(times.match), assemble: 0 },
-        candidates: core.candidates || 1, noise: core.noise === undefined ? null : Math.round(core.noise * 100) / 100, warnings: warnings, scale: s
+        candidates: core.candidates || 1, noise: core.noise === undefined ? null : Math.round(core.noise * 100) / 100, warnings: warnings, scale: s,
+        debug: { design: core.designDbg || null, grew: core.grew || null }
       }
     };
   }
@@ -3924,9 +4482,13 @@
         job.settled = true;
         delete jobs[token];
         res.token = token;
+        try { Object.defineProperty(res, "_from", { value: { source: source, opts: raw, kind: kind }, enumerable: false }); } catch (eF) { /* frozen */ }
         settle(res);
       },
-      resolveCancelled: function () { job.done({ ok: false, reason: 'cancelled', message: MSG.cancelled }); },
+      resolveCancelled: function () {
+        if (job.slow) job.done({ ok: false, reason: 'too-slow', message: 'Reading this picture took longer than ' + Math.max(1, Math.ceil(numOr(raw.budgetMs, kind === 'detect' ? 30000 : 60000) / 1000)) + ' seconds and was stopped. Crop to just the chart (or one page of it), or type its size, and try again.' });
+        else job.done({ ok: false, reason: 'cancelled', message: MSG.cancelled });
+      },
       fail: function (reason, message) {
         job.done({ ok: false, reason: reason, message: message || MSG[reason] || 'That picture could not be read.' });
       },
@@ -3949,10 +4511,26 @@
       }
     };
     jobs[token] = job;
+    /* wave L: the caller's AbortSignal stops the work for real (the worker
+       is terminated), and every read has its own time budget */
+    var sig = raw.signal;
+    if (sig && typeof sig === 'object') {
+      if (sig.aborted) { job.cancelled = true; job.resolveCancelled(); return promise; }
+      if (typeof sig.addEventListener === 'function') sig.addEventListener('abort', function () { cancel(token); });
+    }
+    var budget = numOr(raw.budgetMs, kind === 'detect' ? 30000 : 60000);
+    if (budget > 0) {
+      var bt = W.setTimeout(function () {
+        if (job.settled) return;
+        job.slow = true;
+        cancel(token);
+      }, budget);
+      promise.then(function () { W.clearTimeout(bt); });
+    }
 
     if (!W.XStitch) { job.fail('no-image', 'The cross-stitch module is not loaded.'); return promise; }
     job.emit('decode', 1);
-    toPixels(source).then(function (px) {
+    pixelsFor(source, raw._reuse, raw._noCache).then(function (px) {
       if (job.cancelled) { job.resolveCancelled(); return; }
       job.px = px;
       job.t.decode = nowMs() - job.t0;
@@ -3978,7 +4556,28 @@
     return promise;
   }
 
+  /* wave L: the last picture decoded is kept (one only), so a correction
+     re-read (reread) does not decode the same picture again */
+  var lastPx = null;
+  function pixelsFor(source, reuse, noCache) {
+    if (reuse && lastPx && lastPx.src === source) return Promise.resolve(lastPx.px);
+    return toPixels(source).then(function (px) {
+      if (source && typeof source === 'object' && !noCache) lastPx = { src: source, px: px };
+      return px;
+    });
+  }
+
+  /* a result read at the core's own working scale, back into the decoded picture's pixels */
+  function fromWorkScale(res) {
+    var k = res && res.workScale;
+    if (!k || k === 1) return;
+    if (res.crop) res.crop = unscaleRect(res.crop, k);
+    if (res.lattice) res.lattice = unscaleLat(res.lattice, k);
+    if (res.regions) res.regions = unscaleRegions(res.regions, k).map(function (r, i) { r.tiles = res.regions[i].tiles; return r; });
+  }
+
   function finishResult(job, res, raw) {
+    fromWorkScale(res);
     var s = job.px.scale || 1;
     var ms = Math.round((nowMs() - job.t0) * 10) / 10;
     if (!res || !res.ok) {
@@ -3998,15 +4597,30 @@
         alternatives: res.alternatives || [], style: res.style, ms: ms,
         regions: unscaleRegions(res.regions, s), region: chosenId(res.regions),
         sizeEvidence: res.sizeEvidence || [], sizeVerdict: res.sizeVerdict || null, rectified: job.rectified || null,
-        stats: { worker: !!job.t.worker, warnings: (res.warnings || []).slice(), debug: res.debug || null }
+        sizeCheck: sizeCheckOf(raw, res, { size: res.size }),
+        stats: { worker: !!job.t.worker, warnings: (res.warnings || []).slice(), debug: res.debug || null, workScale: res.workScale || 1 }
       };
     }
     var tA = nowMs();
     var out = assemble(res, raw, job.px, job.t);
     out.stats.phases.assemble = Math.round((nowMs() - tA) * 10) / 10;
     if (job.workerNote) out.stats.warnings.push(job.workerNote);
+    out.stats.workScale = res.workScale || 1;
+    out.sizeCheck = sizeCheckOf(raw, res, out);
     out.ms = out.stats.ms = Math.round((nowMs() - job.t0) * 10) / 10;
     return out;
+  }
+
+  /* wave L: a size the stitcher typed, against what the squares in the picture say */
+  function sizeCheckOf(raw, res, out) {
+    if (!isObj(raw.size) || !res.declCheck || !out.size) return null;
+    var m = res.declCheck.measured, t = { w: out.size.w, h: out.size.h };
+    var agrees = Math.abs(m.w - t.w) <= 1 && Math.abs(m.h - t.h) <= 1;
+    return {
+      typed: t, measured: { w: m.w, h: m.h }, agrees: agrees,
+      detail: agrees ? 'The squares in the picture fit ' + m.w + ' x ' + m.h + ': the size typed agrees.'
+        : 'The squares in the picture fit about ' + m.w + ' x ' + m.h + ' in this box, not the ' + t.w + ' x ' + t.h + ' typed. Check the size, or drag the box to the edges of the chart.'
+    };
   }
 
   function runOnMain(job) {
@@ -4062,6 +4676,30 @@
     try { return run('read', source, opts, onProgress); }
     catch (e) { return Promise.resolve({ ok: false, reason: 'no-image', message: 'That picture could not be read.' }); }
   }
+  /**
+   * reread(prev, change, onProgress) -> Promise<Result>   (wave L)
+   * The stitcher's correction: the same picture read again with the box they
+   * dragged (change.crop, source px) and / or the size they typed
+   * (change.size {w,h}); change.key / change.fabric / change.mode replace
+   * the earlier ones, anything else is kept from the read being corrected.
+   * The decoded picture and the working scale are reused, so only the box
+   * is read. Same Result as read(), with sizeCheck when a size was typed.
+   */
+  function reread(prev, change, onProgress) {
+    var from = prev && prev._from;
+    if (!from || !from.source) return Promise.resolve({ ok: false, reason: 'no-image', message: 'There is no earlier read of this picture to correct. Read it again from the start.' });
+    change = isObj(change) ? change : {};
+    var o = {}, k;
+    for (k in from.opts) if (from.opts.hasOwnProperty(k) && k !== 'token' && k !== 'region' && k !== 'signal' && k !== '_reuse') o[k] = from.opts[k];
+    for (k in change) if (change.hasOwnProperty(k)) o[k] = change[k];
+    if (change.crop === null) delete o.crop;
+    else if (!o.crop && prev.crop && change.size) o.crop = prev.crop;       /* a typed size alone: the box read before */
+    if (change.size === null) delete o.size;
+    if (prev.stats && prev.stats.workScale && prev.stats.workScale !== 1 && o.workScale !== false) o.workScale = prev.stats.workScale;
+    o._reuse = true;
+    return run(from.kind === 'detect' ? 'detect' : 'read', from.source, o, onProgress);
+  }
+
   function detect(source, opts) {
     try { return run('detect', source, opts, null); }
     catch (e) { return Promise.resolve({ ok: false, reason: 'no-image', message: 'That picture could not be read.' }); }
@@ -4080,6 +4718,26 @@
    * slip), bold-line phase breaking ties; the layout whose seams agree best
    * (and whose size matches the declared one) wins.
    */
+  var HOWRANK = { order: 0, bold10: 1, size: 1, overlap: 2, printed: 3 };
+  /* the agreement of two pages over an overlap of k squares (best of +-2 squares of slip) */
+  /* occ: compare only stitched-or-empty (under a printed grey band the inks print darker and cannot be compared by colour) */
+  function agreeAt(A, B, axis, k, occ) {
+    var best = { ag: -1, info: 0, s: 0 };
+    for (var s = -2; s <= 2; s++) {
+      var same = 0, info = 0, x, y;
+      if (axis === 'x') {
+        for (y = 0; y < A.h; y++) { var yb = y + s; if (yb < 0 || yb >= B.h) continue;
+          for (x = 0; x < k; x++) { var va = A.g[y * A.w + A.w - k + x], vb = B.g[yb * B.w + x]; if (va < 0 && vb < 0) continue; info++; if (occ ? (va >= 0) === (vb >= 0) : va === vb) same++; } }
+      } else {
+        for (y = 0; y < k; y++) for (x = 0; x < A.w; x++) { var xb = x + s; if (xb < 0 || xb >= B.w) continue;
+          var va2 = A.g[(A.h - k + y) * A.w + x], vb2 = B.g[y * B.w + xb]; if (va2 < 0 && vb2 < 0) continue; info++; if (occ ? (va2 >= 0) === (vb2 >= 0) : va2 === vb2) same++; }
+      }
+      var ag = info ? same / info : 0;
+      if (info >= 6 && (ag > best.ag || (ag === best.ag && Math.abs(s) < Math.abs(best.s)))) best = { ag: ag, info: info, s: s };
+    }
+    return best;
+  }
+
   function placeTiles(tiles, opts) {
     var n = tiles.length, best = null;
     function seam(a, b, axis) {
@@ -4087,6 +4745,15 @@
       var A = tiles[a], B = tiles[b], res = { overlap: 0, slip: 0, cells: 0, agree: null, how: 'order' };
       var maxK = Math.floor(Math.min(axis === 'x' ? Math.min(A.w, B.w) : Math.min(A.h, B.h)) / 2);
       var bestK = null;
+      /* wave L: an overlap band the pattern printed (shaded squares at the
+         joining edge) is the overlap; the repeated squares only check it */
+      var band = axis === 'x' ? ((B.bands && B.bands.l) || (A.bands && A.bands.r) || 0) : ((B.bands && B.bands.t) || (A.bands && A.bands.b) || 0);
+      if (band) {
+        var chk = agreeAt(A, B, axis, band, true);
+        res.occ = true;
+        res.overlap = band; res.how = 'printed'; res.cells = chk.info; res.agree = chk.info ? Math.round(chk.ag * 1000) / 1000 : null; res.slip = chk.s;
+        return res;
+      }
       for (var k = 1; k <= maxK; k++) {
         for (var s = -2; s <= 2; s++) {
           var same = 0, info = 0;
@@ -4150,22 +4817,43 @@
           if (cc > 0) {
             var sm = seam(i - 1, i, 'x');
             seams.push({ a: i - 1, b: i, axis: 'x', overlap: sm.overlap, slip: sm.slip, cells: sm.cells, agree: sm.agree, how: sm.how, col: cc });
-            if (!bestX[cc] || (sm.how === 'overlap' && sm.cells > bestX[cc].cells) || (bestX[cc].how === 'order' && sm.how === 'bold10')) bestX[cc] = sm;
+            if (!bestX[cc] || HOWRANK[sm.how] > HOWRANK[bestX[cc].how] || (sm.how === bestX[cc].how && sm.cells > bestX[cc].cells)) bestX[cc] = sm;
           }
           if (r > 0) {
             var sv = seam(i - C, i, 'y');
             seams.push({ a: i - C, b: i, axis: 'y', overlap: sv.overlap, slip: sv.slip, cells: sv.cells, agree: sv.agree, how: sv.how, row: r });
-            if (!bestY[r] || (sv.how === 'overlap' && sv.cells > bestY[r].cells) || (bestY[r].how === 'order' && sv.how === 'bold10')) bestY[r] = sv;
+            if (!bestY[r] || HOWRANK[sv.how] > HOWRANK[bestY[r].how] || (sv.how === bestY[r].how && sv.cells > bestY[r].cells)) bestY[r] = sv;
           }
         }
       }
       for (cc = 1; cc < C; cc++) ovX[cc] = bestX[cc] ? bestX[cc].overlap : 0;
       for (r = 1; r < R; r++) ovY[r] = bestY[r] ? bestY[r].overlap : 0;
+      /* wave L: a declared size settles the one boundary on an axis that has
+         no evidence of its own (the agreement over it is still measured) */
+      if (opts.size) {
+        var fit = function (ov, bestA, nB, tileLen, want, axis) {
+          var weak = [], tot = 0, b9;
+          for (b9 = 1; b9 < nB; b9++) if (!bestA[b9] || HOWRANK[bestA[b9].how] <= 1) weak.push(b9);
+          tot = tileLen(0); for (b9 = 1; b9 < nB; b9++) tot += tileLen(b9) - ov[b9];
+          if (weak.length !== 1 || tot === want) return;
+          var k9 = ov[weak[0]] + (tot - want);
+          if (k9 < 0 || k9 > 20) return;
+          ov[weak[0]] = k9;
+          bestA[weak[0]] = { overlap: k9, how: 'size', cells: 0, agree: null };
+        };
+        fit(ovX, bestX, C, function (b9) { return tiles[b9].w; }, opts.size.w, 'x');
+        fit(ovY, bestY, R, function (b9) { return tiles[b9 * C].h; }, opts.size.h, 'y');
+      }
       /* seams with no evidence of their own take the boundary's overlap */
       for (var sq = 0; sq < seams.length; sq++) {
         var S = seams[sq], bo = S.axis === 'x' ? bestX[S.col] : bestY[S.row];
-        if (S.how !== 'overlap' && bo && bo.how !== 'order') { S.overlap = bo.overlap; S.how = 'from-' + bo.how; }
+        if (S.how !== 'overlap' && S.how !== 'printed' && bo && bo.how !== 'order' && bo !== S) {
+          S.overlap = bo.overlap; S.how = 'from-' + bo.how;
+          var ck = agreeAt(tiles[S.a], tiles[S.b], S.axis, S.overlap, bo.how === 'printed');
+          if (S.overlap > 0 && ck.info) { S.cells = ck.info; S.agree = ck.ag; S.slip = ck.s; }
+        }
         if (S.how === 'overlap') score += S.cells;
+        else if (S.how === 'printed') score += 1000 + S.cells;
         else if (S.agree !== null && S.agree < 0.8) score -= 1;
       }
       var colX = [0], rowYs = [0];
@@ -4193,10 +4881,39 @@
     var t0 = nowMs(), token = raw.token ? String(raw.token) : ('xst' + (++seq)), cancelled = false;
     var list = Array.isArray(sources) ? sources : [];
     var out = new Promise(function (resolve) {
+      var settled = false, res0 = resolve, bt = null;
+      resolve = function (v) { if (settled) return; settled = true; if (bt) W.clearTimeout(bt); res0(v); };
       if (!list.length) { resolve({ ok: false, reason: 'no-image', message: 'There are no pictures to read.' }); return; }
+      /* wave L: one page is never a join */
+      if (list.length < 2) { resolve({ ok: false, reason: 'one-page', message: 'There is only one page, so there is nothing to join. Read that page on its own.' }); return; }
       if (!W.XStitch) { resolve({ ok: false, reason: 'no-image', message: 'The cross-stitch module is not loaded.' }); return; }
+      /* the caller's AbortSignal, and a time budget for the whole join */
+      var stopAll = function () { cancelled = true; for (var j = 0; j < list.length; j++) { cancel(token + '-' + j); cancel(token + '-r' + j); } };
+      var sig = raw.signal;
+      if (sig && typeof sig === 'object') {
+        if (sig.aborted) { resolve({ ok: false, reason: 'cancelled', message: MSG.cancelled }); return; }
+        if (typeof sig.addEventListener === 'function') sig.addEventListener('abort', function () { stopAll(); resolve({ ok: false, reason: 'cancelled', message: MSG.cancelled }); });
+      }
+      var budget = numOr(raw.budgetMs, Math.min(180000, 40000 * list.length));
+      bt = W.setTimeout(function () {
+        stopAll();
+        resolve({ ok: false, reason: 'too-slow', message: 'Joining the pages took longer than ' + Math.max(1, Math.ceil(budget / 1000)) + ' seconds and was stopped (it got to page ' + Math.min(list.length, i + 1) +
+          ' of ' + list.length + '). Read one page at a time, or a picture of the whole design.' });
+      }, budget);
       var reads = [], i = 0;
-      function emit(p) { if (typeof onProgress === 'function') { try { onProgress({ phase: 'tiles', pct: Math.round(p) }); } catch (e) { /* ignore */ } } }
+      /* wave L: a page may be given as a function that draws it (Promise of a
+         canvas / blob): it is drawn only when its turn comes and its canvas
+         is let go straight after, so only one page is in memory at a time */
+      function withPage(j, fn) {
+        var lazy = typeof list[j] === 'function';
+        return Promise.resolve().then(function () { return lazy ? list[j]() : list[j]; }).then(function (src) {
+          return Promise.resolve(fn(src)).then(function (r) {
+            if (lazy && src && isCanvas(src)) { try { src.width = 0; src.height = 0; } catch (e) { /* ignore */ } }
+            return r;
+          });
+        }, function () { return { ok: false, reason: 'no-image', message: 'Page ' + (j + 1) + ' could not be drawn.' }; });
+      }
+      function emit(p, text) { if (typeof onProgress === 'function') { try { onProgress({ phase: 'tiles', pct: Math.round(p), text: text || null }); } catch (e) { /* ignore */ } } }
       function next() {
         if (cancelled) { resolve({ ok: false, reason: 'cancelled', message: MSG.cancelled }); return; }
         if (i >= list.length) { finish(); return; }
@@ -4206,8 +4923,13 @@
         if (raw.mode && !o.mode) o.mode = raw.mode;
         if (raw.maxColors && !o.maxColors) o.maxColors = raw.maxColors;
         if (raw.fabric === 'none' && !o.fabric) o.fabric = 'none';
+        /* a page of a bigger chart: its blank squares are chart too */
+        if (o.design === undefined) o.design = false;
+        if (o.budgetMs === undefined) o.budgetMs = 45000;
         o.token = token + '-' + i;
-        read(list[i], o).then(function (r) { reads.push(r); i++; emit(i / list.length * 90); next(); });
+        emit(i / list.length * 90, 'Reading page ' + (i + 1) + ' of ' + list.length + '…');
+        o._noCache = true;
+        withPage(i, function (src) { return read(src, o); }).then(function (r) { reads.push(r); i++; emit(i / list.length * 90, i < list.length ? 'Reading page ' + (i + 1) + ' of ' + list.length + '…' : 'Joining the pages…'); next(); });
       }
       function finish() {
         /* pages that are not chart (a cover photo, a key page) are left out,
@@ -4223,6 +4945,12 @@
             tiles: reads.map(function (r, j) { return { index: j, ok: r.ok, size: r.size || null, message: r.message || null }; }) });
           return;
         }
+        if (good.length < 2) {
+          resolve({ ok: false, reason: 'one-page', message: 'Only page ' + (good[0] + 1) + ' reads as a chart (the other ' + (left.length === 1 ? 'page does' : 'pages do') +
+            ' not), so there is nothing to join. Read page ' + (good[0] + 1) + ' on its own.', page: good[0],
+            tiles: reads.map(function (r, j) { return { index: j, ok: j === good[0], size: r.size || null, message: j === good[0] ? null : 'Left out: ' + (r.ok ? 'no clear grid of squares on this page' : r.message) }; }) });
+          return;
+        }
         /* every page of one chart has the same squares: a page read at a
            multiple of the common pitch is read again at it */
         var ps = good.map(function (j) { return (reads[j].lattice.pitchX + reads[j].lattice.pitchY) / 2; }).sort(function (a, b) { return a - b; });
@@ -4235,9 +4963,11 @@
         redo.forEach(function (j) {
           chain = chain.then(function () {
             var cr = reads[j].crop, sw = Math.max(1, Math.round(cr.w / med)), sh = Math.max(1, Math.round(cr.h / med));
-            var o2 = { lattice: { x0: cr.x, y0: cr.y, pitchX: cr.w / sw, pitchY: cr.h / sh }, size: { w: sw, h: sh }, token: token + '-r' + j };
+            /* wave L: the whole page again with the other pages' square size, so the grid's own lines give its extent */
+            var o2 = { pitch: med, design: false, token: token + '-r' + j };
             if (raw.mode) o2.mode = raw.mode;
-            return read(list[j], o2).then(function (r2) { if (r2.ok) { r2.repitched = true; reads[j] = r2; } });
+            o2._noCache = true;
+            return withPage(j, function (src) { return read(src, o2); }).then(function (r2) { if (r2.ok) { r2.repitched = true; reads[j] = r2; } });
           });
         });
         chain.then(function () {
@@ -4302,7 +5032,7 @@
         var p = rr.cells[j];
         gg[j] = p < 0 ? (fab === undefined ? -1 : fab) : (tileMaps[i][p] === undefined ? -1 : tileMaps[i][p]);
       }
-      tiles.push({ w: gw, h: gh, g: gg, bx: rr.boldPhase ? rr.boldPhase.x : null, by: rr.boldPhase ? rr.boldPhase.y : null });
+      tiles.push({ w: gw, h: gh, g: gg, bx: rr.boldPhase ? rr.boldPhase.x : null, by: rr.boldPhase ? rr.boldPhase.y : null, bands: rr.overlapBands || null });
     }
     /* the fabric class: the one most pages called fabric; it reads as -1
        for the overlap matching (empty squares say nothing) */
@@ -4386,12 +5116,15 @@
     var res = assemble(core, raw, { scale: 1 }, { worker: false });
     var seams = lay.seams.map(function (s) {
       return { a: s.a, b: s.b, axis: s.axis, overlap: s.overlap, cells: s.cells, agree: s.agree === null ? null : Math.round(s.agree * 1000) / 1000,
-        ok: s.how === 'overlap' ? s.agree >= 0.97 : null, how: s.how };
+        ok: s.how === 'overlap' ? s.agree >= 0.97 : (s.overlap > 0 && s.cells >= 20 && s.agree !== null ? (s.agree >= (/printed/.test(s.how) ? 0.85 : 0.9) ? true : (s.agree < 0.6 ? false : null)) : null), how: s.how,
+        compared: /printed/.test(s.how) ? 'stitched-or-empty' : 'colour' };
     });
     var warn = [];
     if (holes) warn.push(fmt(holes) + ' squares are not on any page');
     var unsure = seams.filter(function (s) { return s.ok === null; }).length;
     if (unsure) warn.push(unsure + ' of the joins between pages could not be checked (no repeated rows or columns)');
+    var against = seams.filter(function (s) { return s.ok === false; }).length;
+    if (against) warn.push(against + (against === 1 ? ' join' : ' joins') + ' between pages read differently on the two pages where they overlap: check the joined chart against the pages');
     if (size && (Wd !== size.w || Hd !== size.h)) warn.push('the pages join to ' + Wd + ' x ' + Hd + ', not the ' + size.w + ' x ' + size.h + ' the pattern gives');
     res.layout = { cols: lay.cols, rows: lay.rows };
     res.tiles = reads.map(function (r2, k2) {
@@ -4404,7 +5137,7 @@
        whose size was doubtful, makes the whole read doubtful; a wrong size
        is "off" in the Check, whatever the colours say */
     var doubtPages = reads.filter(function (r3) { return r3.sizeVerdict === 'doubtful'; }).length;
-    res.sizeVerdict = (size && (Wd !== size.w || Hd !== size.h)) || doubtPages ? 'doubtful' : (size ? 'checked' : 'consistent');
+    res.sizeVerdict = (size && (Wd !== size.w || Hd !== size.h)) || doubtPages || against ? 'doubtful' : (size ? 'checked' : 'consistent');
     res.sizeOff = size && (Wd !== size.w || Hd !== size.h) ? { read: { w: Wd, h: Hd }, expected: size } : null;
     if (doubtPages) res.stats.warnings.push(doubtPages + (doubtPages === 1 ? ' page has' : ' pages have') + ' a doubtful size of its own');
     if (res.sizeOff && res.check) {
@@ -4424,6 +5157,7 @@
     read: read,
     detect: detect,
     readTiles: readTiles,
+    reread: reread,
     cancel: cancel,
     _placeTiles: placeTiles,
 

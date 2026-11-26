@@ -1028,13 +1028,39 @@
       var seen = brandSeen(img, cc, paper, rows, lines, plan, o.tpl, Hd, H);
       res.brandSeen = seen;
       if (seen && seen !== 'DMC') {
-        sol.rows.forEach(function (rd) {
-          rd.status = 'blank'; rd.code = null; rd.text = ''; rd.candidates = []; rd.confidence = 0;
-          rd.evidence = ['brand ' + seen];
-          rd.why = 'this key lists ' + seen + ' numbers; only DMC numbers can be read from a picture';
-          rd.countRead = null; rd.countStatus = 'not-read'; rd.countWhy = 'not read: the key is not DMC';
+        /* wave L: another brand's key is read as that brand. There is no
+           table to check a code against, so each code is read glyph by
+           glyph and is exact only when every digit is a clear match to the
+           font, as printed (leading zeros kept), and no two rows share it */
+        var boxesB = [], whoB = [];
+        sol.rows.forEach(function (rd, ri) {
+          var toks = plan.code && plan.code.byRow ? plan.code.byRow[ri] : null;
+          if (!toks || !toks.length || rows[ri].extra) return;
+          var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          toks.forEach(function (t) { t.g.forEach(function (g) { if (g.x0 < x0) x0 = g.x0; if (g.y0 < y0) y0 = g.y0; if (g.x1 > x1) x1 = g.x1; if (g.y1 > y1) y1 = g.y1; }); });
+          if (!(x1 >= x0)) return;
+          boxesB.push({ x: x0 + img.ox - 1, y: y0 + img.oy - 1, w: x1 - x0 + 3, h: y1 - y0 + 3 }); whoB.push(ri);
         });
-        res.warnings.push('The key lists ' + seen + ' numbers, which cannot be checked; only DMC keys are read from a picture.');
+        var nr = boxesB.length ? readNumbers(img, boxesB, { tpl: o.tpl, zeros: true, loose: true }) : [];
+        var byCode = {};
+        nr.forEach(function (n2) { if (n2.status === 'exact') byCode[n2.text] = (byCode[n2.text] || 0) + 1; });
+        sol.rows.forEach(function (rd) {
+          rd.status = 'blank'; rd.code = null; rd.text = ''; rd.candidates = []; rd.confidence = 0; rd.brand = seen;
+          rd.evidence = ['brand ' + seen];
+          rd.why = 'the ' + seen + ' number on this row could not be read clearly: type it';
+          rd.countRead = null; rd.countStatus = 'not-read'; rd.countWhy = 'not read: only the codes of a ' + seen + ' key are read';
+        });
+        nr.forEach(function (n2, q) {
+          var rd = sol.rows[whoB[q]];
+          if (n2.status === 'exact' && byCode[n2.text] === 1) {
+            rd.status = 'exact'; rd.code = n2.text; rd.text = n2.text; rd.confidence = n2.confidence; rd.why = null;
+            rd.evidence = ['brand ' + seen, 'template'];
+          } else if (n2.text) {
+            rd.status = 'partial'; rd.text = n2.text; rd.candidates = n2.candidates || []; rd.confidence = 0.3;
+            rd.why = byCode[n2.text] > 1 ? 'two rows read as the same ' + seen + ' number: check them' : 'some digits of this ' + seen + ' number are not clear';
+          }
+        });
+        res.warnings.push('This key lists ' + seen + ' threads. Their numbers are read as printed; the colours come from the key\'s own swatches (the app has no ' + seen + ' colour list).');
       }
       /* a left column that does not count 1..n is the symbol column after all */
       if (plan.index) {
@@ -1487,7 +1513,7 @@
             var K = cl[x.cl], d = near[0].asg[x.cl], sec = -2;
             if (!K.tpl) return false;
             for (var dd = 0; dd < 10; dd++) if (dd !== d && K.tpl[dd] > sec) sec = K.tpl[dd];
-            return K.tpl[d] >= 0.6 && K.tpl[d] - sec >= 0.1;
+            return o.loose ? (K.tpl[d] >= 0.45 && K.tpl[d] - sec >= 0.04) : (K.tpl[d] >= 0.6 && K.tpl[d] - sec >= 0.1);
           });
           if (strong) ev.push('template');
           var supported = out.supportShare;
@@ -1793,7 +1819,7 @@
         evalRow: function (ri, strs) {
           if (!strs.length) return 0;
           var v = strs[0];
-          var s = (v.length > 1 && v.charAt(0) === '0') ? -PEN : 0;
+          var s = (v.length > 1 && v.charAt(0) === '0' && !o.zeros) ? -PEN : 0;
           if (o.min !== undefined && +v < o.min) s -= PEN;
           if (o.max !== undefined && +v > o.max) s -= PEN;
           vals[ri] = +v;
@@ -1825,8 +1851,14 @@
           var K = cl[g.cl], d = near[0].asg[g.cl], sec = -2;
           if (!K.tpl) return false;
           for (var dd = 0; dd < 10; dd++) if (dd !== d && K.tpl[dd] > sec) sec = K.tpl[dd];
-          return K.tpl[d] >= 0.6 && K.tpl[d] - sec >= 0.1;
+          return o.loose ? (K.tpl[d] >= 0.45 && K.tpl[d] - sec >= 0.04) : (K.tpl[d] >= 0.6 && K.tpl[d] - sec >= 0.1);
         });
+        if (o.loose && strong && list2.length > 1) {
+          /* every glyph is its font's best match by a clear margin: take the best solution as printed */
+          var t0s = gl.map(function (g) { return near[0].asg[g.cl]; }).join('');
+          r.text = t0s; r.value = +t0s; r.status = 'exact'; r.confidence = 0.6;
+          return r;
+        }
         if (list2.length === 1 && (expect || strong)) {
           r.text = list2[0]; r.value = +list2[0]; r.status = 'exact';
           r.confidence = expect ? (strong ? 0.97 : 0.85) : 0.75;
@@ -2171,24 +2203,25 @@
     var entries = [], rows = [], ex = 0, pa = 0, bl = 0;
     (res.rows || []).forEach(function (r) {
       var rd = r.read || { status: 'blank', text: '', candidates: [], evidence: [] };
-      var exact = rd.status === 'exact' && rd.code;
-      var fl = exact ? table.filter(function (t) { return t.code === rd.code; })[0] : null;
+      var exact = rd.status === 'exact' && rd.code, br = rd.brand || brand, other = br !== brand;
+      var fl = exact && !other ? table.filter(function (t) { return t.code === rd.code; })[0] : null;
       if (rd.status === 'exact') ex++; else if (rd.status === 'partial') pa++; else bl++;
       var cnt = rd.countRead !== undefined ? rd.countRead : null;
       var sym = r.symbol;
       entries.push({
         symbol: '',
-        brand: brand,
+        brand: br,
         code: exact ? rd.code : null,
         name: exact && rd.nameMatched && fl ? fl.name : '',
         hex: exact && fl ? fl.hex : (r.swatchHex || null),
+        hexFrom: exact && fl ? 'dmc-table' : (r.swatchHex ? 'pattern-key' : null),
         strands: null,
         stitchCount: cnt !== null && rd.status !== 'blank' ? cnt : null,
         skeins: null,
         kind: 'cross',
         blendCode: null,
         symbolUnreadable: true,
-        line: (exact ? brand + ' ' + rd.code : (rd.text ? brand + ' ' + rd.text : '?')) + ' (read from the picture)',
+        line: (exact ? br + ' ' + rd.code : (rd.text ? br + ' ' + rd.text : '?')) + ' (read from the picture)',
         glyph: sym ? { w: sym.w, h: sym.h, bits: bitsB64(sym.bits), clean: sym.clean, box: un(sym.box), onSwatch: sym.onSwatch, path: null } : null,
         read: {
           status: rd.status,
@@ -2354,7 +2387,11 @@
       var t = (typeof token === 'object' && token && token.token) ? String(token.token) : String(token);
       if (jobs[t]) ids.push(t);
     }
-    if (!ids.length) return false;
+    if (!ids.length) {
+      var tw = token !== undefined && token !== null && wrapStops[String(typeof token === 'object' && token.token ? token.token : token)];
+      if (tw) { tw(); return true; }
+      return false;
+    }
     ids.forEach(function (id) {
       var job = jobs[id];
       if (!job || job.settled) return;
@@ -2368,10 +2405,67 @@
     return true;
   }
 
-  function read(source, opts, onProgress) {
+  function readPlain(source, opts, onProgress) {
     try { return run('key', source, opts, onProgress); }
     catch (e) { return Promise.resolve({ ok: false, reason: 'no-image', message: 'That picture could not be read.', verdict: 'none', entries: [], rows: [] }); }
   }
+
+  /* the picture's size without decoding it twice where that can be helped */
+  function sourceDims(src) {
+    if (!src) return Promise.resolve(null);
+    if (typeof src.naturalWidth === 'number' && src.naturalWidth) return Promise.resolve({ w: src.naturalWidth, h: src.naturalHeight });
+    if (typeof src.width === 'number' && typeof src.height === 'number' && src.width && !(typeof Blob !== 'undefined' && src instanceof Blob)) return Promise.resolve({ w: src.width, h: src.height });
+    if (typeof Blob !== 'undefined' && src instanceof Blob && typeof W.createImageBitmap === 'function') {
+      return W.createImageBitmap(src).then(function (b) { var d = { w: b.width, h: b.height }; try { b.close(); } catch (e) { /* ignore */ } return d; }, function () { return null; });
+    }
+    return Promise.resolve(null);
+  }
+
+  /**
+   * Wave L: a whole page (a key beside a chart, a photo, text) is not read
+   * blind: the chart reader's page segmenter finds the colour key and only
+   * that box is read. opts.findKey: false reads the whole picture as given.
+   * The result says where the key was found (keyRegion, source px).
+   */
+  function read(source, opts, onProgress) {
+    var o0 = isObj(opts) ? opts : {}, o = {};
+    for (var k0 in o0) if (o0.hasOwnProperty(k0)) o[k0] = o0[k0];
+    if (!o.token) o.token = 'xkrw' + (++wrapSeq);
+    var XR = W.XSRead, stopped = false;
+    if (o.crop || o.findKey === false || !XR || typeof XR.detect !== 'function') return readPlain(source, o, onProgress);
+    var t0 = Date.now();
+    wrapStops[o.token] = function () { stopped = true; };
+    var p = sourceDims(source).then(function (dims) {
+      if (stopped) return cancelledKey();
+      if (!dims || dims.w * dims.h < 1500000) return readPlain(source, o, onProgress);
+      return XR.detect(source, { budgetMs: 8000, signal: o.signal }).then(function (d) {
+        if (stopped) return cancelledKey();
+        var reg = d && Array.isArray(d.regions) ? d.regions.filter(function (q) { return q.kind === 'key'; })[0] : null;
+        if (!reg || reg.box.w * reg.box.h > dims.w * dims.h * 0.6) return readPlain(source, o, onProgress);
+        /* the swatch column and the text to its right; a little margin, more on the right */
+        var b = reg.box, mx = Math.max(6, b.w * 0.03), my = Math.max(8, b.h * 0.06);
+        var crop = { x: Math.max(0, b.x - mx), y: Math.max(0, b.y - my), w: 0, h: 0 };
+        crop.w = Math.min(dims.w, b.x + b.w + Math.max(24, b.w * 0.25)) - crop.x; crop.h = Math.min(dims.h, b.y + b.h + my) - crop.y;
+        var o2 = {}; for (var k in o) if (o.hasOwnProperty(k)) o2[k] = o[k];
+        o2.crop = crop;
+        return readPlain(source, o2, onProgress).then(function (r) {
+          r.keyRegion = crop; r.keyFoundMs = Date.now() - t0;
+          var ex = r.ok ? r.entries.filter(function (e) { return e.code; }).length : 0;
+          if (ex > 0) {
+            if (r.stats && r.stats.warnings) r.stats.warnings.unshift('The colour key was found on the page and read on its own (the rest of the page was left out).');
+            return r;
+          }
+          if (stopped) return cancelledKey();
+          /* nothing sure in that box: the whole picture, as before */
+          return readPlain(source, o, onProgress);
+        });
+      }, function () { return readPlain(source, o, onProgress); });
+    }).then(function (r) { delete wrapStops[o.token]; return r; });
+    p.token = o.token;
+    return p;
+  }
+  var wrapSeq = 0, wrapStops = {};
+  function cancelledKey() { return { ok: false, reason: 'cancelled', message: 'Stopped.', verdict: 'none', entries: [], rows: [] }; }
 
   function readNumbers(source, boxes, opts) {
     var o = {};

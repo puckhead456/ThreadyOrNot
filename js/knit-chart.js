@@ -1376,6 +1376,13 @@
       inner.color = cw[1].toUpperCase();
       return inner;
     }
+    // (wave L) "= Contrast A" / "= Main Color" (Patons keys): a colour, knit
+    var ca = /^=?\s*(?:contrast|colou?r|col)\s+([a-d]|\d)$/.exec(low) || /^=\s*(mc|cc\d*|main colou?r|[a-d])$/.exec(low);
+    if (ca) {
+      out.stitch = 'k'; out.run = 'k'; out.consumes = 1; out.produces = 1;
+      out.color = /^main/.test(ca[1]) ? 'MC' : ca[1].toUpperCase();
+      return out;
+    }
     if (/^(mc|cc\d*|ac\d*|main colou?r|contrast(ing)? colou?r( ?\d+)?)$/.test(low)) {
       var col = low.replace(/main colou?r/, 'mc').replace(/contrast(ing)? colou?r ?/, 'cc');
       out.stitch = 'k'; out.run = 'k'; out.consumes = 1; out.produces = 1; out.color = col.toUpperCase();
@@ -2060,6 +2067,9 @@
     chart.cells = cells;
     chart.spans = spans;
     var start = rowInfo.start + rowInfo.step * minR;
+    // (wave L) row labels the reader only guessed (Patons Chart III read
+    // "rows 4-45" for a 42-row chart): the drawn rows are rows 1..N
+    if (rowInfo.guessed && rowInfo.step === 1) start = 1;
     chart.startRow = start;
     chart.rowStep = rowInfo.step;
     chart.rowNos = cells.map(function (row, i) { return start + i * rowInfo.step; });

@@ -324,15 +324,20 @@ function runWaveF() {
   }
 
   // --- Caron: the tape sentence in the middle of the sleeve (03 #5)
-  var cs = sec('crochet-caron-cuff-cardigan.pdf', 'Shape Sleeve');
+  // (wave L: the one-piece cardigan is one part, "Cardigan")
+  var cs = sec('crochet-caron-cuff-cardigan.pdf', 'Cardigan');
+  log(!T['crochet-caron-cuff-cardigan.pdf'] || !!cs, 'caron: wave F/L - the one-piece cardigan has its "Cardigan" part');
   if (cs) {
     var cl = P.parse(cs.text);
     var cont = cl.filter(function (l) { return /^Cont even in pat until work from beg measures 13/.test(l.text); })[0];
     eq(cont && cont.lengthEstimate && [cont.lengthEstimate.value, cont.lengthEstimate.unit, cont.lengthEstimate.fromStart], [13, 'in', true],
       'caron: wave F - "Cont even in pat until work from" / "beg measures 13"" is read as one length sentence');
+    // wave L: ...and it is a stretch the maker ends ("I'm at the length")
+    eq(cont && cont.stretch && [cont.stretch.open, cont.stretch.ends.kind, cont.stretch.ends.value, cont.until.fromStart], [true, 'length', 13, true],
+      'caron: wave L - the 13" sentence is an open stretch measured from the beginning');
     var n6c = cl.filter(function (l) { return /^Next 6 rows/.test(l.text); })[0];
-    eq(n6c && [n6c.row, !!n6c.approxRow], [25, true],
-      'caron: wave F - the "Next 6 rows" after it stay 25-30 and are marked approximate (13" is from the Cardigan block\'s foundation)');
+    eq(n6c && [n6c.row, !!n6c.approxRow], [32, true],
+      'caron: wave F - the "Next 6 rows" after it stay 32-37 (25-30 before wave L counted the 7 rows above the sleeve shaping) and are marked approximate until the stretch is ended');
   }
 }
 
@@ -1537,9 +1542,13 @@ function runDiagramV2() {
       mesh.length + ' mesh rows, row 4 widths ' +
       rows[3].stitches.slice(0, 6).map(function (s) { return s.w; }).join(','));
     var ls = P.parse(s.text);
-    eq([5, 20, 44, 45].map(function (r) { return P.targetFor(ls, r); }), [405, 405, 405, 405],
-      'sparkling wrap: targetFor still answers 405 for every repeated row');
-  });
+    // wave L (crochet-engine, round 3): the 405 was the reader's open-fill
+    // shortcut, not the pattern's. Ch 406, Row 1 405 sc; Row 2 is 102 sc and
+    // 101 ch-3 sps; Row 3 works "(tr, dc, hdc, sc) in same ch-3 sp" into each
+    // of the 101 sps (101 shells); Row 4 is 101 sc with ch-3 sps between. No
+    // row after Row 1 prints a count, and 405 is none of them: no target.
+    eq([5, 20, 44, 45].map(function (r) { return P.targetFor(ls, r); }), [null, null, null, null],
+      'sparkling wrap: the shell / mesh rows repeated in rows 5-44 have no target (the old 405 was a misreading; the pattern prints none)');  });
 
   // --- Premier simple throw: "Rep Row 2 until it measures 59\"" -------
   //
@@ -1989,7 +1998,12 @@ var NEW_CORPUS = [
     // wave E: "Shape sleeve: 1st row: (RS)." restarts the numbering and now
     // names its block; the old 'Cardigan/1/8' had lost that 1st row and merged
     // the sleeve's rows into the cardigan's, and '/1/4' was a phantom "6th row"
-    expect: ['Cardigan/1/1', 'Shape Sleeve/1/15', 'Shape Left Sleeve/1/2', 'Cuffs/2/2', 'Collar Edging/1/2'],
+    // wave L (crochet-engine): "Note: Cardigan is worked side to side in 1
+    // piece." - one part; "Shape sleeve" / "Shape sides" / "Shape back neck" /
+    // "Shape Left Sleeve" are sections inside it and the numbering goes on
+    // (the old split put the whole body in "Shape Sleeve" and started "Shape
+    // Left Sleeve" at its third row, the tester's friction 8).
+    expect: ['Cardigan/1/18', 'Cuffs/2/2', 'Collar Edging/1/2'],
     dialect: 'us', craft: 'crochet',
     check: function (res, secs) {
       log(res.columnsDetected >= 2,
@@ -2002,22 +2016,26 @@ var NEW_CORPUS = [
       var cz = P.parse(sectionNamed(secs, 'Cardigan').text);
       eq(cz.filter(function (l) { return l.kind === 'setup'; }).map(function (l) { return l.count; }), [40],
         'caron: "Foundation row ... Turn." / "40 (40-44-44-48-48) hdc." is ONE setup of 40 (not a second setup)');
-      eq(P.summary(cz).maxRow, 7, 'caron: "1st row" + "Rep last row for pat 6 times more" -> 7 rows, not 8');
-      var ss = P.parse(sectionNamed(secs, 'Shape Sleeve').text);
-      eq(rowCounts(sectionNamed(secs, 'Shape Sleeve'), [2]), [null],
-        'caron: Shape sleeve 2nd row has no total - the "July 5, 2019" of the page stamp is not one');
+      // wave L: rows 1-7 (1st row + "Rep last row for pat 6 times more"), then the
+      // sleeve shaping's "1st row" is row 8 of the same piece (was: 7 rows, a
+      // part of its own; the old row 1-7 assertion holds as rows 1-7 below)
+      var ss = cz;
+      eq([rowOf(ss, 1).row, rowOf(ss, 7) && rowOf(ss, 7).row, rowOf(ss, 8).row, /^1st row: \(RS\)/.test(rowOf(ss, 8).text)], [1, null, 8, true],
+        'caron: "1st row" is row 1, "Rep last row ... 6 times more" owns 2-7, the sleeve shaping\'s "1st row" is row 8');
+      eq(rowCounts(sectionNamed(secs, 'Cardigan'), [9]), [42],
+        'caron: Shape sleeve 2nd row (row 9) is worked even on the 42 of row 8 (≈, worked out) - the "July 5, 2019" of the page stamp is no total');
       var n6 = ss.filter(function (l) { return /^Next 6 rows/.test(l.text); })[0];
-      eq(n6 ? [n6.row, n6.rowEnd, n6.count] : null, [25, 30, 88],
-        'caron: "Next 6 rows" come after the 24 rows of "Rep last 2 rows 11 times more" (25-30), at 88 hdc');
+      eq(n6 ? [n6.row, n6.rowEnd, n6.stitches] : null, [32, 37, 88],
+        'caron: "Next 6 rows" come after rows 8-9 and the 22 rows of "Rep last 2 rows 11 times more" (32-37), 88 hdc at the end');
       eq(ss.filter(function (l) { return l.kind === 'row' && l.row === 6 && l.rowEnd === 6; }).length, 0,
         'caron: "88 (...) hdc at end of" / "6th row." is no phantom row 6');
       // wave E follow-up: "Work a further 14 (16-16-20-24-28) rows even in pat."
       // (three of them) and "Work 1 row even in pat." are rows of the piece
       var further = ss.filter(function (l) { return l.kind === 'repeat' && /further|Work 1 row/.test(l.text); });
       eq(further.length, 4, 'caron: the three "Work a further N (...) rows even" blocks and "Work 1 row even" are read as repeats');
-      eq(ss.filter(function (l) { return /^Next row: \(RS\)\. Skip first 71/.test(l.text); }).map(function (l) { return l.row; }), [47],
-        'caron: Shape back neck "Next row" comes after rows 31-32 and the 14 further rows -> row 47');
-      eq(P.summary(ss).maxRow, 81, 'caron: Shape Sleeve runs to row 81 with every "work a further" block counted');
+      eq(ss.filter(function (l) { return /^Next row: \(RS\)\. Skip first 71/.test(l.text); }).map(function (l) { return l.row; }), [54],
+        'caron: Shape back neck "Next row" comes after rows 38-39 and the 14 further rows -> row 54 (was 47 before the 7 rows above the sleeve shaping were counted)');
+      eq(P.summary(ss).maxRow, 116, 'caron: the piece runs to row 116 at XS/S (left sleeve 93-94 + 22 repeated rows); the two "until it measures" stretches own no rows');
     }
   },
   {

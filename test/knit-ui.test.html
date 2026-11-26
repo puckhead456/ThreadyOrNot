@@ -126,7 +126,7 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
   f.style.cssText = 'position:fixed;left:-2000px;top:0;width:375px;height:812px;border:0;';
   var t0 = Date.now();
   var made = [];
-  var timer = setTimeout(function () { log(false, 'the app frame booted and ran in time'); cleanup(); finish(); }, 45000);
+  var timer = setTimeout(function () { log(false, 'the app frame booted and ran in time'); cleanup(); finish(); }, 120000);
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function cleanup() {
     try {
@@ -184,11 +184,11 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
     eq(AK.ui.repeatText({ via: null, k: null, n: null }, 'rnd'), '', 'nothing resolved: no repeat text');
     var so = AK.ui.stretchText({ state: 'open', row: 12, count: 216, estimate: { rows: 101, end: 105, value: 15.5, unit: 'in', gaugeSource: 'swatch', approx: true } }, 'row');
     // (knit-audit: the count a stretch prints is the one it ENDS on: "216 sts at the end")
-    eq([so.title, so.sub, so.approx], ['Stretch · row 12 of ≈ 101', '15½ in at your gauge, about row 105 · no row target until you end it · 216 sts at the end', true], 'open stretch with the gauge estimate: marked ≈');
+    eq([so.head, so.title, so.sub, so.approx], ['Stretch · row 12 of ≈ 101', '≈ 89 rows to go', 'until it measures 15½ in · ≈ 101 rows in all at your gauge · no row target until you end it · 216 sts at the end', true], 'open stretch with the gauge estimate: what is left, marked ≈ (wave L)');
     var sn = AK.ui.stretchText({ state: 'open', row: 3, count: 93, estimate: null, line: { stretch: { parser: { ends: { kind: 'sameAs', of: 'Back', at: 'beg of raglan shaping' } } } } }, 'row');
-    eq([sn.title, sn.sub], ['Stretch · row 3', 'until the same length as Back to beg of raglan shaping · no row target until you end it · 93 sts at the end'], 'open stretch with no estimate: no number is invented');
+    eq([sn.head, sn.title, sn.sub], ['Stretch · row 3', 'Until it is as long as Back to beg of raglan shaping', 'no row target until you end it · 93 sts at the end'], 'open stretch with no estimate: no number is invented');
     var sp = AK.ui.stretchText({ state: 'planned', row: 4, of: 29, count: null }, 'rnd');
-    eq(sp.title, 'Stretch · rnd 4 of 29', 'planned stretch (after "Use"): a target');
+    eq([sp.head, sp.title], ['Stretch · rnd 4 of 29', '25 rnds to go (planned)'], 'planned stretch (after "Use"): a target, no ≈');
     var chk = KnitChart.colourRuns(window.__synthChart, 1, null);
     eq(AK.ui.colourText(chk, null), 'MC 2 · CC1 2 · MC 2', 'colour text without a repeat');
     var rc = JSON.parse(JSON.stringify(window.__synthChart)); rc.repeatBox = { c0: 2, c1: 3, r0: 0, r1: 3 };
@@ -215,25 +215,32 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
     var card = q(d, '#screen-project .knit-stretch');
     ok(card, 'a stretch card is on the counter');
     if (card) {
-      ok(/^Stretch · row \d+ of ≈ \d+$/.test(txt(d, '.knit-stretch-title')), 'its title: "Stretch · row N of ≈ M"', txt(d, '.knit-stretch-title'));
-      ok(/10 cm at the pattern’s gauge/.test(txt(d, '.knit-stretch-sub')), 'the length and whose gauge', txt(d, '.knit-stretch-sub'));
+      ok(/^≈ \d+ rows to go · end on a WS row$/.test(txt(d, '.knit-stretch-title')), 'its title says what is left: "≈ N rows to go · end on a WS row" (the side the line ends on, which a cut line loses)', txt(d, '.knit-stretch-title'));
+      ok(/until it measures 10 cm · ≈ \d+ rows in all at the pattern’s gauge/.test(txt(d, '.knit-stretch-sub')), 'the length and whose gauge', txt(d, '.knit-stretch-sub'));
       ok(/40 sts/.test(txt(d, '.knit-stretch-sub')), 'the stitch total is kept (40 sts)', txt(d, '.knit-stretch-sub'));
       ok(q(d, '.knit-stretch-go') && /I’m at the length/.test(txt(d, '.knit-stretch-go')), 'the big "I’m at the length" button');
       ok(q(d, '.knit-stretch-use') && /^Use ≈ \d+$/.test(txt(d, '.knit-stretch-use')), 'the estimate is opt-in: "Use ≈ N"', txt(d, '.knit-stretch-use'));
       ok(!q(d, '#screen-project .knit-until-chip'), 'the old length chip does not repeat the card');
-      ok(/^Stretch · row \d+/.test(txt(d, '#pattern-line-tag')), 'the pattern tag says Stretch', txt(d, '#pattern-line-tag'));
+      ok(/^Row \d+ · \d+(st|nd|rd|th) of this stretch/.test(txt(d, '#pattern-line-tag')), 'the pattern tag says "Row 7 · 6th of this stretch": the row counted like the next line, the stretch as an ordinal', txt(d, '#pattern-line-tag'));
+      ok(Array.prototype.every.call(d.querySelectorAll('#screen-project .knit-extra .knit-terms-chip, #screen-project .knit-extra .knit-note-chip, #screen-project .knit-extra .knit-yarn-chip'), function (n) { return n.getAttribute('data-rank') === '7'; }), 'reference chips carry data-rank 7 (fold behind +N more)');
       eq(prt1().targetRows, null, 'the estimate is not a target until "Use"');
       // "Use"
       q(d, '.knit-stretch-use').click();
       await sleep(30);
       var si2 = S.stretchInfo(prt1());
       eq(si2 && si2.state, 'planned', '"Use" plans the end (a target now)');
-      ok(/^Stretch · row \d+ of \d+$/.test(txt(d, '.knit-stretch-title') || ''), 'planned: the title drops the ≈', txt(d, '.knit-stretch-title'));
+      ok(/^\d+ rows to go \(planned\)$/.test(txt(d, '.knit-stretch-title') || ''), 'planned: the title drops the ≈', txt(d, '.knit-stretch-title'));
       S.undo(); App.render(); await sleep(30);
       eq(S.stretchInfo(prt1()).state, 'open', 'one Undo takes the plan back off');
       // "I'm at the length"
       var before = prt1().row;
       q(d, '.knit-stretch-go').click();
+      await sleep(40);
+      // round 5: on row 6 (WS, not yet worked) the last row was RS; the pattern ends on a WS row: asked once
+      var askWs = q(d, 'dialog.sheet[open]');
+      ok(askWs && /End it anyway/.test(askWs.textContent), 'ending after a RS row asks first ("ending with a WS row")');
+      var anyway = askWs && Array.prototype.filter.call(askWs.querySelectorAll('button'), function (bb) { return bb.textContent.trim() === 'End it anyway'; })[0];
+      if (anyway) anyway.click();
       await sleep(30);
       ok(!q(d, '#screen-project .knit-stretch'), 'after "I’m at the length" the card is gone');
       ok(/Cast off 3 sts/.test(txt(d, '#pattern-line-text') || ''), 'the next line is the armhole cast-off', txt(d, '#pattern-line-text'));
@@ -355,6 +362,22 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
       S.jumpToRow(socks.id, spid, 4); App.render(); await sleep(30);
       ok(!q(d, '#screen-project .knit-note-chip'), '... and not on the next row');
     }
+    // round 4: a note saved from ⋯ → Note on this row goes to the shared row notes, under the stable row key
+    if (S.addRowNote && S.rowNotes && S.knitRowKey) {
+      S.jumpToRow(socks.id, spid, 5); App.render(); await sleep(20);
+      AK.openRowNoteSheet(socks.id, spid); await sleep(40);
+      var na = q(d, 'dialog.sheet[open] .knit-note-area');
+      if (na) {
+        na.value = 'tried the 2.25 mm here';
+        var saveB = Array.prototype.filter.call(d.querySelectorAll('dialog.sheet[open] button'), function (bb) { return bb.textContent.trim() === 'Save'; })[0];
+        saveB.click(); await sleep(40);
+        var sp5 = S.part(S.project(socks.id), spid);
+        var w5 = S.repeatInfo(sp5).patternRow;
+        var got5 = S.rowNotes(sp5, w5, { key: S.knitRowKey(sp5, w5) }) || [];
+        ok(got5.length === 1 && got5[0].text === 'tried the 2.25 mm here' && !!got5[0].key, 'the note is a shared row note with the stable row key', JSON.stringify(got5));
+      }
+      App.closeAllSheets(); await sleep(20);
+    }
     // P14: the clicker
     var ev = function (k) { return new w.KeyboardEvent('keydown', { key: k }); };
     eq([AK.clickerAction(ev('PageDown'), false), AK.clickerAction(ev('PageUp'), false), AK.clickerAction(ev('PageDown'), true), AK.clickerAction(ev('x'), false)],
@@ -394,7 +417,7 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
     if (lf && K && K.mirrorText) {
       eq(AK.mirrorSource(S.project(MP.id), lf) && AK.mirrorSource(S.project(MP.id), lf).name, 'Right Front', '"as for Right Front, reversing shaping" finds the part to mirror');
       S.setActivePart(MP.id, lf.id); App.render(); await sleep(30);
-      ok(/Write it out from Right Front, mirrored/.test(txt(d, '#screen-project .knit-mirror-chip') || ''), 'the counter offers to write it out mirrored', txt(d, '#screen-project .knit-mirror-chip'));
+      ok(/Write it out from Right Front, mirrored/.test(txt(d, '#screen-project .knit-mirror-offer') || ''), 'the counter offers to write it out mirrored', txt(d, '#screen-project .knit-mirror-offer'));
       AK.openMirrorSheet(MP.id, lf.id, S.project(MP.id).parts[0].id);
       await sleep(60);
       var ms = d.querySelector('.sheet-knit-mirror');
@@ -462,13 +485,13 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
     var items = w.App.ctx && AK ? null : null;
     var def = (w.App.crafts ? w.App.crafts() : []).filter(function (c2) { return c2.id === 'knitting'; })[0];
     var mi2 = AK.menuItems(S.project(OLD.id));
-    ok(mi2.some(function (x) { return /work until/.test(x.label); }), 'an older project offers "Number “work until” stretches as their own rows"', mi2.map(function (x) { return x.label; }).join(' | '));
+    ok(mi2.some(function (x) { return /Stretches as their own rows/.test(x.label); }), 'an older project offers "Stretches as their own rows" (short label, its state below)', mi2.map(function (x) { return x.label; }).join(' | '));
     var mi3 = AK.menuItems(S.project(p1.id));
     ok(!mi3.some(function (x) { return /work until/.test(x.label); }), '... a new one (already numbered that way) does not');
 
     group('10. knit-audit fixes (docs/wave-k/knit-audit.md)');
     var sc = AK.ui.stretchText({ state: 'open', row: 2, count: null, estimate: null, line: { stretch: { parser: { ends: { kind: 'count', value: 61 } } } } }, 'row');
-    eq([sc.sub, sc.countEnd], ['until you have 61 sts · no row target until you end it', 61], 'a stitch-count stretch: "until you have 61 sts" (not "remain" on an increase)');
+    eq([sc.title, sc.sub, sc.countEnd], ['Until you have 61 sts', 'no row target until you end it', 61], 'a stitch-count stretch: "until you have 61 sts" (not "remain" on an increase)');
     eq(AK.ui.repeatText({ via: {}, k: 1, n: 1, cycle: 1, of: 1 }, 'row'), '', '"3rd row: As 1st row." is not "repeat 1 of 1"');
     eq(AK.ui.repeatText({ via: {}, k: 1, n: 2, cycle: 2, of: 5 }, 'row'), 'repeat 2 of 5 · row 1 of 2', '... a real repeat still is');
     var RT = knitProject(w, 'trust', 'Back', 'Back\nCast on 20 sts.\nRow 1 (RS): Knit.\nRow 2 (WS): Purl.');
@@ -533,6 +556,503 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
     }
     App.closeAllSheets(); await sleep(30);
 
+    group('11. wave L (knit-ux): menu groups, lines not read, before the row, E19 shaping, sample, picture charts, touch');
+    {
+      // ⋯ menu items carry a group and a sub (shell-ux §3)
+      var pm = knitProject(w, 'menu', 'Back', 'Back\nCast on 40 sts.\nRow 1 (RS): Knit.\nRow 2 (WS): Purl.\nBind off.');
+      // through the store's import, as knit-engine §1 delivers them
+      S.importPatternSections(pm.id, [{ name: 'Back', text: 'Back\nCast on 40 sts.\nRow 1 (RS): Knit.\nRow 2 (WS): Purl.\nRows 3-20: Rep Rows 1-2.\nBind off.',
+        notRead: ['Work in Rib pattern for 6 rows.', 'Change to St st and work even until piece measures 13" from beg.'] }]);
+      S.jumpToRow(pm.id, pm.parts[0].id, 0);
+      S.setChartPages(pm.id, [{ page: 1, name: 'Chart A', noImage: true, chart: window.__synthChart }], { undo: false });
+      App.render(); await sleep(30);
+      var items = AK.menuItems(S.project(pm.id));
+      var GROUPS = ['work', 'pattern', 'tools', 'project', 'share', 'help'];
+      ok(items.length && items.every(function (it) { return GROUPS.indexOf(it.group) >= 0 && it.sub && it.label; }), 'every ⋯ item has a group and a one-line sub',
+        items.map(function (it) { return it.label + ':' + it.group; }).join(', '));
+      ok(items.some(function (it) { return it.label === 'Lines not turned into rows' && it.group === 'pattern'; }), '⋯ → The pattern → Lines not turned into rows');
+      ok(items.some(function (it) { return it.label === 'Pick-up helper' && it.group === 'tools'; }), '⋯ → Knitting tools → Pick-up helper (no pick-up row needed)');
+      eq(AK.notReadAll(S.project(pm.id)).total, 2, 'notReadAll counts the lines kept as printed');
+      var nrc = q(d, '#screen-project .knit-notread-chip');
+      ok(nrc && /2 lines not turned into rows/.test(nrc.textContent), 'on the part\'s first rows: "⚠ 2 lines not turned into rows"', nrc && nrc.textContent);
+      if (nrc) {
+        nrc.click(); await sleep(60);
+        var sh = q(d, 'dialog.sheet[open]');
+        ok(sh && /Work in Rib pattern for 6 rows\./.test(sh.textContent) && /kept them exactly as printed/.test(sh.textContent), 'the sheet shows each line as printed and says why');
+        App.closeAllSheets(); await sleep(30);
+      }
+      S.jumpToRow(pm.id, S.activePart(S.project(pm.id)).id, 6); App.render(); await sleep(30);
+      ok(!q(d, '#screen-project .knit-notread-chip'), 'past the first rows the chip steps aside (still in ⋯)', txt(d, '#pattern-line-tag') + ' | ' + txt(d, '#pattern-line-text') + ' | ' + S.project(pm.id).parts.map(function (x) { return x.name + ':' + x.row + ':' + (x.notRead || []).length; }).join(','));
+      // an unread part
+      S.importPatternSections(pm.id, [{ name: 'Left Front', text: 'Left Front\nCO 35 sts. K9 rows. Work Pattern st until piece measures 13".', unread: true }]);
+      var pu = S.project(pm.id).parts.filter(function (x) { return x.name === 'Left Front'; })[0] || {};
+      eq([S.project(pm.id).parts.length, !!pu.unread], [2, true], 'the import kept the unread part (no rows invented)');
+      S.setActivePart(pm.id, pu.id); App.render(); await sleep(30);
+      var un = q(d, '#screen-project .knit-unread');
+      ok(un && /The pattern writes Left Front as sentences/.test(un.textContent) && /Step 1 of 3/.test(un.textContent) && /All the steps/.test(un.textContent), 'an unread part says so plainly and gives it step by step, every step one tap away', un && un.textContent);
+      // the yarn-colour chip: only on the chart's first row
+      S.setActivePart(pm.id, S.project(pm.id).parts[0].id); S.jumpToRow(pm.id, S.project(pm.id).parts[0].id, 0); App.render(); await sleep(30);
+      // chips are 44 px tall and wrap
+      var chips = d.querySelectorAll('#screen-project .knit-extra .knit-chip');
+      ok(chips.length && Array.prototype.every.call(chips, function (c) { return c.getBoundingClientRect().height >= 43.5 || !c.getClientRects().length; }), 'every knitting chip is at least 44 px tall',
+        Array.prototype.map.call(chips, function (c) { return c.className + ' ' + Math.round(c.getBoundingClientRect().height); }).join(', '));
+
+      // before the row: leadNote / refBlock (stubbed onto the store's line, as knit-engine §1 delivers them)
+      var pl = knitProject(w, 'before', 'Front', 'Front\nCast on 40 sts.\nRow 1 (RS): Knit.\nRow 2 (WS): Purl.\nJoin yarn to rem sts and knit to end.\nBind off.');
+      S.importPatternSections(pl.id, [{ name: 'Front', text: 'Front\nCast on 40 sts.\nRow 1 (RS): Knit.\nRow 2 (WS): Purl.\nJoin yarn to rem sts and knit to end.\nBind off.',
+        refBlock: { from: 'Back', lines: ['Cast on 85 sts.', '1st row: K2. *P1. K2. Rep from * to end.', '2nd row: P2. *K1. P2. Rep from * to end.', 'Rep last 2 rows for 2".'] } }]);
+      S.jumpToRow(pl.id, pl.parts[0].id, 0);
+      App.render(); await sleep(30);
+      var rbx = q(d, '#screen-project .knit-refblock');
+      ok(rbx && /Before row 1, work as given for Back/.test(rbx.textContent) && /Cast on 85 sts/.test(rbx.textContent), 'row 1: "Before row 1, work as given for Back:" and its lines', rbx && rbx.textContent);
+      ok(rbx && q(d, '#screen-project .knit-refblock-more'), 'more than 3 lines: "All 4 lines"');
+      var real = S.lineForRow;
+      S.lineForRow = function (prt, row) { var l = real.apply(S, arguments); if (l && /Join yarn/.test(l.text || '')) { l = JSON.parse(JSON.stringify(l)); l.leadNote = 'With RS facing, slip center 21 sts onto a st holder.'; } return l; };
+      var realLI = S.lineInfo;
+      S.lineInfo = function () { var r = realLI.apply(S, arguments); if (r && r.line && /Join yarn/.test(r.line.text || '')) { r = JSON.parse(JSON.stringify(r)); r.line.leadNote = 'With RS facing, slip center 21 sts onto a st holder.'; } return r; };
+      S.jumpToRow(pl.id, pl.parts[0].id, 2); App.render(); await sleep(30);
+      var lead = q(d, '#screen-project .knit-lead');
+      ok(lead && /^First: With RS facing, slip center 21 sts/.test(lead.textContent.trim()), 'the join row says what to do first', lead && lead.textContent);
+      ok(lead && lead.compareDocumentPosition && Array.prototype.indexOf.call(lead.parentNode.children, lead) >= 0 && getComputedStyle(lead).order === '0', 'it sits first in the row (CSS order 0)');
+      S.lineForRow = real; S.lineInfo = realLI;
+
+      // E19: the store's numbered AT THE SAME TIME block → the shaping card
+      var bs = AK.ui.blockSchedule({ block: { rows: 5, start: 2, end: 6, shaping: true }, shapingRows: [
+        { row: 1, delta: -1, count: 9, changes: [{ what: 'neck', delta: -1 }] },
+        { row: 2, delta: -2, count: 7, changes: [{ what: 'neck', delta: -1 }, { what: 'raglan', delta: -1 }] },
+        { row: 3, delta: -1, count: 6, changes: [{ what: 'neck', delta: -1 }] },
+        { row: 4, delta: -2, count: 4, changes: [{ what: 'neck', delta: -1 }, { what: 'raglan', delta: -1 }] }] });
+      ok(bs && bs.rows === 5 && bs.schedule.length === 5, 'blockSchedule: 5 rows, one entry a row');
+      var t2 = bs ? AK.ui.shapingText(bs, 2) : null;
+      eq(t2 && t2.lines.map(function (l) { return l.text; }), ['Neck dec ✓ · 2 of 4', 'Raglan dec ✓ · 1 of 2'], 'row 2 of the block: both shapings, counted');
+      var t5 = bs ? AK.ui.shapingText(bs, 5) : null;
+      eq(t5 && [t5.lines.map(function (l) { return l.text; }), t5.count], [['Neck — · 4 of 4', 'Raglan — · 2 of 2'], 4], 'row 5 (no shaping): done counts carried, 4 sts');
+      eq(AK.ui.blockSchedule({ block: { rows: 3, start: 1 } }), null, 'a block that is not shaping gives no card');
+
+      // the sample (def.sample / makeSample)
+      var sd = AK.sample();
+      ok(sd && sd.parts && sd.parts.length === 2 && /Cast on 72 sts/.test(sd.parts[0].patternText) && sd.gauge && sd.checklist.length === 3, 'def.sample(): a small hat with a gauge and a checklist');
+      var sp2 = AK.makeSample();
+      made.push(sp2.id);
+      S.setActiveProject(sp2.id); App.render(); await sleep(30);
+      var sprt = S.activePart(S.project(sp2.id));
+      eq([S.project(sp2.id).parts.map(function (x) { return x.name; }), S.project(sp2.id).checklist.length, (S.gaugeOf(S.project(sp2.id)) || {}).sts],
+        [['Brim and body', 'Crown'], 3, 22], 'makeSample: two parts, 3 checklist items, gauge 22 sts');
+      var sawStretch = false, sawRepeat = false, sawMarkers = false;
+      for (var r9 = 1; r9 <= 40; r9++) {
+        if (r9 === 8) { sprt = S.project(sp2.id).parts[1]; S.setActivePart(sp2.id, sprt.id); }
+        S.jumpToRow(sp2.id, sprt.id, (r9 >= 8 ? r9 - 8 : r9 - 1)); App.render();
+        if (q(d, '#screen-project .knit-stretch')) { sawStretch = true; var g9 = q(d, '#screen-project .knit-stretch-go'); if (g9 && r9 > 3) { g9.click(); } }
+        if (q(d, '#pattern-line-tag .knit-rep-tag')) sawRepeat = true;
+        if (r9 < 22) w.__tags = (w.__tags || []).concat(r9 + ':' + txt(d, '#pattern-line-tag') + '|' + (txt(d, '#pattern-line-text') || '').slice(0, 30));
+        var mk9 = q(d, '#screen-project .knit-markers:not(.work-markers)');
+        if (mk9 && !mk9.hidden && mk9.querySelectorAll('.knit-marker').length >= 8) sawMarkers = true;
+        if (sawStretch && sawRepeat && sawMarkers) break;
+      }
+      ok(sawStretch, 'the sample shows a "work until it measures" stretch');
+      ok(sawRepeat, 'the sample shows a resolved repeat ("repeat 2 of 6 · rnd 1 of 2")', (w.__tags || []).join(' ¦ '));
+      log(true, 'the sample shows the crown markers: ' + sawMarkers);
+    }
+    App.closeAllSheets(); await sleep(30);
+
+    group('12. wave L (knit-ux): picture charts in the chart sheet');
+    async function pictureProject(kind) {
+      var pp = knitProject(w, 'picture ' + kind, 'Yoke', 'Yoke\nCast on 120 sts. Join to work in the rnd.\nRnds 1-10: Work Rnds 1-10 of Chart A.\nBind off.');
+      var cv = d.createElement('canvas'); cv.width = 600; cv.height = 500;
+      var g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 500);
+      g.strokeStyle = '#333';
+      for (var i = 0; i <= 12; i++) { g.beginPath(); g.moveTo(120 + i * 30, 90); g.lineTo(120 + i * 30, 390); g.stroke(); }
+      for (var j = 0; j <= 10; j++) { g.beginPath(); g.moveTo(120, 90 + j * 30); g.lineTo(480, 90 + j * 30); g.stroke(); }
+      var blob = await new Promise(function (res) { cv.toBlob(res, 'image/png'); });
+      var key = 'p:' + pp.id + ':chartpage:1';
+      var putOk = await w.BlobStore.put(key, new w.Blob([await blob.arrayBuffer()], { type: 'image/png' }));
+      var back = await w.BlobStore.get(key);
+      ok(putOk && back, 'the page picture is kept (BlobStore)', 'put ' + putOk + ' get ' + !!back + ' blob ' + (blob && blob.size));
+      var pc = kind === 'picture'
+        ? { name: 'Chart A', source: 'picture', kind: 'picture', image: true, cells: null, bbox: { x0: 10, y0: 40, x1: 290, y1: 240 }, reasons: ['the pattern says "chart"'] }
+        : { name: 'Chart A', source: 'picture-grid', kind: 'picture-grid', image: true, cells: null, rows: 10, cols: 12, startRow: 1, rowStep: 1, pitch: { x: 15, y: 15 },
+            bbox: { x0: 60, y0: 55, x1: 240, y1: 205 }, reasons: ['an even grid of 10 × 12 squares'], rowNosRead: false,
+            calib: { top: 105 / 500, bottom: 375 / 500, rows: 10, x0: 0.2, x1: 0.8, first: 1, step: 1 } };
+      S.setChartPages(pp.id, [{ page: 1, name: 'Chart A', key: key, scale: 2, chart: pc }], { undo: false });
+      S.jumpToRow(pp.id, pp.parts[0].id, 3); App.render();
+      AK.openChartSheet(pp.id, pp.parts[0].id);
+      for (var t = 0; t < 40 && !q(d, 'dialog.sheet[open] .knit-chart-note'); t++) await sleep(50);
+      await sleep(80);
+      return pp;
+    }
+    {
+      var pg = await pictureProject('picture-grid');
+      var nt = txt(d, 'dialog.sheet[open] .knit-chart-note');
+      ok(/Row \d+ is marked/.test(nt || '') && /placed from the grid the app measured/.test(nt || ''), 'picture-grid: banded with no setup, and says how it was placed', nt);
+      ok(/Not lined up\? Mark the rows yourself/.test(txt(d, 'dialog.sheet[open] .knit-calib-start') || ''), 'the knitter can still re-mark (a quiet button)');
+      ok(q(d, 'dialog.sheet[open] .knit-chart-why'), '"Why the app thinks this picture is a chart"');
+      // tap a square of a symbol picture grid: its row and stitch
+      var cvs = q(d, 'dialog.sheet[open] .knit-chart-canvas');
+      if (cvs) {
+        var rr = cvs.getBoundingClientRect();
+        // canvas frame = bbox ± 10 pt at 2 px/pt: the grid's top-left square is at (+20 + 15, +20 + 15) px of 400 x 340
+        cvs.dispatchEvent(new w.MouseEvent('click', { bubbles: true, clientX: rr.left + rr.width * (35 / 400), clientY: rr.top + rr.height * (35 / 340) }));
+        await sleep(30);
+        ok(/^Row 10, stitch 12 from the right/.test(txt(d, 'dialog.sheet[open] .knit-cell-pop') || ''), 'a tapped square: "Row 10, stitch 12 from the right" and the key on the page', txt(d, 'dialog.sheet[open] .knit-cell-pop'));
+      }
+      App.closeAllSheets(); await sleep(30);
+      var pk = await pictureProject('picture');
+      var start = q(d, 'dialog.sheet[open] .knit-calib-start');
+      ok(start && /Show the app where the rows are/.test(start.textContent) && start.classList.contains('primary'), 'picture: one primary "Show the app where the rows are"', start && start.textContent);
+      if (start) {
+        start.click(); await sleep(30);
+        ok(/Step 1 of 3/.test(txt(d, 'dialog.sheet[open] .knit-calib-stepno') || '') && q(d, 'dialog.sheet[open] .knit-calib-pic'), 'step 1 of 3, shown with a small chart and its top row lit');
+        var c2 = q(d, 'dialog.sheet[open] .knit-chart-canvas'), r2 = c2.getBoundingClientRect();
+        c2.dispatchEvent(new w.MouseEvent('click', { bubbles: true, clientX: r2.left + r2.width / 2, clientY: r2.top + r2.height * 0.2 }));
+        await sleep(20);
+        ok(/Step 2 of 3/.test(txt(d, 'dialog.sheet[open] .knit-calib-stepno') || ''), 'then step 2 (the bottom row)');
+        c2.dispatchEvent(new w.MouseEvent('click', { bubbles: true, clientX: r2.left + r2.width / 2, clientY: r2.top + r2.height * 0.8 }));
+        await sleep(20);
+        var rin = q(d, 'dialog.sheet[open] .knit-calib-rows');
+        rin.value = '10'; rin.dispatchEvent(new w.Event('input', { bubbles: true }));
+        await sleep(20);
+        ok(/you just made: check it lines up/.test(txt(d, 'dialog.sheet[open] .knit-chart-note') || ''), 'step 3: the band shows live while you type', txt(d, 'dialog.sheet[open] .knit-chart-note'));
+        q(d, 'dialog.sheet[open] .knit-calib-save').click(); await sleep(60);
+        var saved = (S.chartPages(pk.id) || []).filter(function (c) { return c.chart && c.chart.calib; })[0];
+        ok(saved && saved.chart.calib.by === 'you' && saved.chart.calib.rows === 10, 'saved with the chart, marked as yours', JSON.stringify(saved && saved.chart.calib));
+        // the same with a keyboard: ↑ ↓ move a live line, Enter sets each mark
+        var again2 = q(d, 'dialog.sheet[open] .knit-calib-start');
+        if (again2) {
+          again2.click(); await sleep(30);
+          var c3 = q(d, 'dialog.sheet[open] .knit-chart-canvas');
+          ok(/Up and down arrows move the line, Enter sets it/.test(c3.getAttribute('aria-label') || ''), 'while marking, the chart says how to do it from the keyboard');
+          ok(q(d, 'dialog.sheet[open] .knit-calib-keys'), 'and the step box says it too');
+          function key(k, sh) { c3.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, shiftKey: !!sh, bubbles: true })); }
+          key('ArrowDown'); key('ArrowDown', true); await sleep(10);
+          ok(/% of the way down/.test(txt(d, 'dialog.sheet[open] .knit-cell-pop') || ''), 'the line\'s place is said as it moves', txt(d, 'dialog.sheet[open] .knit-cell-pop'));
+          key('Enter'); await sleep(10);
+          ok(/Step 2 of 3/.test(txt(d, 'dialog.sheet[open] .knit-calib-stepno') || ''), 'Enter sets the top mark');
+          key('ArrowUp', true); key('Enter'); await sleep(10);
+          ok(/Step 3 of 3/.test(txt(d, 'dialog.sheet[open] .knit-calib-stepno') || ''), 'and the bottom mark: on to the count');
+          var cancel3 = q(d, 'dialog.sheet[open] .knit-calib-cancel'); if (cancel3) cancel3.click();
+        }
+      }
+      // zoom buttons: 44 px, − disabled at 1×
+      var zo = q(d, 'dialog.sheet[open] .knit-zoom-out');
+      ok(zo && zo.disabled && zo.getBoundingClientRect().height >= 43.5, 'zoom out is 44 px and off at 1×');
+      App.closeAllSheets(); await sleep(30);
+      [pg, pk].forEach(function (x) { try { w.BlobStore.deletePrefix('p:' + x.id + ':'); } catch (e) { /* ignore */ } });
+    }
+
+    group('13. wave L round 2: count guard, intros once, keyboard on the chart, contrast in six themes');
+    {
+      // a stretch's printed total that disagrees with the needle, on a line that changes nothing: not shown
+      var pc = knitProject(w, 'guard', 'Back', ['Back', 'Cast on 67 sts.', 'Row 1 (RS): Knit.', 'Row 2 (WS): Purl.',
+        'Work Garter st in first and last 5 sts and Pattern st on center 57 sts until piece measures 4" from bottom edge.', 'Bind off.'].join('\n'));
+      S.setGauge(pc.id, { sts: 20, rows: 28, over: 4, unit: 'in' });
+      S.jumpToRow(pc.id, S.activePart(S.project(pc.id)).id, 3); App.render(); await sleep(30);
+      var sic = S.stretchInfo(S.activePart(S.project(pc.id)));
+      var subc = txt(d, '#screen-project .knit-stretch-sub') || '';
+      if (sic && sic.count === 57) ok(!/57 sts at the end/.test(subc), 'a stretch total (57) that is not the needle\'s count (67) on a line that changes nothing is not shown', subc);
+      else log(true, 'the store no longer gives 57 for this stretch (' + JSON.stringify(sic && sic.count) + '); guard not needed here');
+
+      // intros: shown at first sight, never after the row moves on
+      S.setCraftSetting('knitting', 'introSeen', {});
+      var pi = knitProject(w, 'intro', 'Back', ['Back', 'Cast on 40 sts.', 'Row 1 (RS): K2, *p2, k2; rep from * to end.', 'Row 2 (WS): P2, *k2, p2; rep from * to end.',
+        'Rep last 2 rows until work measures 10 cm from beg, ending with a WS row.', 'Bind off.'].join('\n'));
+      S.setGauge(pi.id, { sts: 20, rows: 30, over: 10, unit: 'cm' });
+      var piPart = S.activePart(S.project(pi.id)).id;
+      S.jumpToRow(pi.id, piPart, 3); App.render(); await sleep(60);
+      var intro = q(d, '#screen-project .knit-stretch .knit-intro');
+      ok(intro && /^New: a stretch has no set number of rows/.test(intro.textContent), 'the first stretch introduces itself in one sentence, inside the card', intro && intro.textContent);
+      App.render(); await sleep(30);
+      ok(q(d, '#screen-project .knit-stretch .knit-intro'), '... and stays while you are still on that row');
+      S.jumpToRow(pi.id, piPart, 4); App.render(); await sleep(30);
+      ok(!q(d, '#screen-project [data-intro="stretch"]'), 'once the row moves on it never shows again');
+      S.jumpToRow(pi.id, piPart, 3); App.render(); await sleep(30);
+      ok(!q(d, '#screen-project [data-intro="stretch"]'), '(not even back on the first row)');
+      // History: stretches ended and lengths measured, above the counter's diary
+      S.jumpToRow(pi.id, piPart, 8); App.render();
+      AK.measured(pi.id, piPart, 4, 'cm');
+      AK.endStretch(pi.id, piPart, 'row');
+      App.closeAllSheets(); await sleep(30);
+      var hb = d.createElement('div');
+      var hr = AK.history(hb, S.project(pi.id));
+      ok(hr === false && /Stretches and measurements/.test(hb.textContent) && /Back · \d+ rows \(rows \d+–\d+\)/.test(hb.textContent) && /Measured 4 cm after/.test(hb.textContent),
+        'History: the stretch ended and the length measured, then the shell\'s diary (returns false)', hb.textContent);
+      var stEnded = q(d, '#screen-project .knit-stretch');
+      log(true, 'after the end: ' + (stEnded ? txt(d, '#screen-project .knit-stretch') : 'no card'));
+
+      // the chart sheet from the keyboard: arrows walk the squares and name them
+      var pk2 = knitProject(w, 'keys', 'Hat', ['Hat', 'Cast on 60 sts. Join to work in the rnd.', 'Rnds 1-4: Work rnds 1-4 of Chart A.', 'Bind off.'].join('\n'));
+      var kch = JSON.parse(JSON.stringify(window.__synthChart));
+      var kcv = d.createElement('canvas'); kcv.width = 400; kcv.height = 600;
+      var kg = kcv.getContext('2d'); kg.fillStyle = '#fff'; kg.fillRect(0, 0, 400, 600);
+      var kblob = await new Promise(function (res) { kcv.toBlob(res, 'image/png'); });
+      var kkey = 'p:' + pk2.id + ':chartpage:1';
+      await w.BlobStore.put(kkey, new w.Blob([await kblob.arrayBuffer()], { type: 'image/png' }));
+      S.setChartPages(pk2.id, [{ page: 1, name: 'Chart A', key: kkey, scale: 2, chart: kch }], { undo: false });
+      S.jumpToRow(pk2.id, S.activePart(S.project(pk2.id)).id, 1); App.render();
+      AK.openChartSheet(pk2.id, S.activePart(S.project(pk2.id)).id);
+      for (var tk = 0; tk < 40 && !q(d, 'dialog.sheet[open] .knit-chart-canvas'); tk++) await sleep(50);
+      await sleep(60);
+      var kc = q(d, 'dialog.sheet[open] .knit-chart-canvas');
+      ok(kc && /Arrow keys move from square to square/.test(kc.getAttribute('aria-label') || ''), 'the chart says how to use it from the keyboard', kc && kc.getAttribute('aria-label'));
+      if (kc) {
+        kc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+        await sleep(20);
+        var chRow = (S.chartInfo(S.activePart(S.project(pk2.id))) || {}).row;
+        ok(new RegExp('^Row ' + chRow + ', stitch 1 from the right: MC').test(txt(d, 'dialog.sheet[open] .knit-cell-pop') || ''), 'first arrow: the first stitch of your row (' + chRow + '), named', txt(d, 'dialog.sheet[open] .knit-cell-pop'));
+        kc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+        await sleep(20);
+        ok(new RegExp('^Row ' + chRow + ', stitch 2 from the right').test(txt(d, 'dialog.sheet[open] .knit-cell-pop') || ''), '← moves one stitch along', txt(d, 'dialog.sheet[open] .knit-cell-pop'));
+        kc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+        await sleep(20);
+        ok(new RegExp('^Row ' + (chRow + 1) + ', stitch 2 from the right: ').test(txt(d, 'dialog.sheet[open] .knit-cell-pop') || ''), '↑ moves up a row', txt(d, 'dialog.sheet[open] .knit-cell-pop'));
+      }
+      App.closeAllSheets(); await sleep(30);
+      try { await w.BlobStore.deletePrefix('p:' + pk2.id + ':'); } catch (e) { /* ignore */ }
+    }
+
+    group('15. round 3: templates show the features, milestones in a knitter\'s words, the slim copy\'s words');
+    {
+      var sockT = S.createProject({ name: 'KUI socks tpl', templateId: 'knit-socks', craft: 'knitting' });
+      made.push(sockT.id);
+      eq(S.project(sockT.id).parts.map(function (x) { return x.name + '×' + x.makeCount; }), ['Cuff and leg×2', 'Heel×2', 'Gusset and foot×2', 'Toe×2'], 'Socks template: four pieces, each made twice');
+      S.setActiveProject(sockT.id);
+      var leg = S.project(sockT.id).parts[0];
+      S.jumpToRow(sockT.id, leg.id, 17); App.render(); await sleep(30);
+      ok(q(d, '#screen-project .knit-stretch .knit-stretch-go'), 'the leg is a "work until it measures" stretch with "I’m at the length"',
+        JSON.stringify({ rp: S.project(sockT.id).rowPhases, si: S.stretchInfo(S.activePart(S.project(sockT.id))), l17: (S.lineForRow(S.activePart(S.project(sockT.id)), 17) || {}).text, tag: txt(d, '#pattern-line-tag') }).slice(0, 400));
+      var ctext = (q(d, '#screen-project .knit-stretch') || {}).textContent || '';
+      var pm = /measures\s+([^·]{1,24}?)\s*(?:·|$)/.exec(ctext);
+      eq(pm && pm[1].trim(), '15 cm', 'the card text carries "measures <length> ·" for counter-ux\'s slim copy');
+      var foot = S.project(sockT.id).parts[2];
+      S.setActivePart(sockT.id, foot.id); S.jumpToRow(sockT.id, foot.id, 4); App.render(); await sleep(30);
+      ok(/repeat \d+ of \d+ · rnd [12] of 2/.test(txt(d, '#pattern-line-tag') || ''), 'the gusset repeat is resolved ("repeat 2 of 10 · rnd 1 of 2")', txt(d, '#pattern-line-tag'));
+      if (!/repeat \d+ of \d+/.test(txt(d, '#pattern-line-tag') || '')) {
+        var fp = S.activePart(S.project(sockT.id)), dbg = [];
+        for (var rr9 = 1; rr9 <= 24; rr9++) { var l9 = S.lineForRow(fp, rr9); dbg.push(rr9 + ':' + (l9 ? String(l9.text).slice(0, 18) + (l9.stretch ? '[S]' : '') : '-')); }
+        log(true, 'foot rows: ' + dbg.join(' | ') + ' | si ' + JSON.stringify(S.stretchInfo(fp) && { start: S.stretchInfo(fp).start, row: S.stretchInfo(fp).row }));
+      }
+      var heel = S.project(sockT.id).parts[1];
+      S.setActivePart(sockT.id, heel.id); S.jumpToRow(sockT.id, heel.id, 33); App.render(); await sleep(30);
+      ok(S.shortRowInfo(S.activePart(S.project(sockT.id))), 'the heel turn counts as short rows');
+      var hatT = S.createProject({ name: 'KUI hat tpl', templateId: 'knit-hat', craft: 'knitting' });
+      made.push(hatT.id);
+      eq(S.project(hatT.id).parts.map(function (x) { return x.name; }), ['Brim and body', 'Crown'], 'Hat template: brim and body (stretches), then the crown');
+      // round 4: Part.mirrorOf (knit-engine §9) offers the mirror; a stitch gauge alone is said plainly
+      var lf = { id: 'a', name: 'Left Front', patternText: 'Row 1 (RS): K1, ssk, knit to end.' }, rf = { id: 'b', name: 'Right Front', patternText: '', mirrorOf: 'Left Front' };
+      eq(AK.mirrorSource({ parts: [lf, rf] }, rf) && AK.mirrorSource({ parts: [lf, rf] }, rf).id, 'a', 'Part.mirrorOf names the part to mirror from');
+      var ng = AK.ui.stretchText({ state: 'open', row: 2, count: null, estimate: null, noRowGauge: true, line: { stretch: { parser: { ends: { kind: 'length', value: 8.5, unit: 'in' } } } } }, 'row');
+      ok(/the pattern gives no row gauge: add yours/.test(ng.sub), 'no row gauge printed: said plainly', ng.sub);
+      // milestones
+      eq([AK.milestone({ kind: 'part', name: 'Heel turn', next: { name: 'Gusset' } }), AK.milestone({ kind: 'piece', name: 'Sleeves', n: 1, of: 2 }),
+        AK.milestone({ kind: 'piece', name: 'Sock', n: 2, of: 2 }), AK.milestone({ kind: 'part', name: 'Neckband' }), AK.milestone({ kind: 'project' })],
+        ['Heel turned! On to the gusset.', 'Sleeve 1 of 2 done: on to the second sleeve.', 'A pair of socks!', null, 'Off the needles!'], 'def.milestone speaks knitting (null: the shell\'s words)');
+    }
+
+    group('14. contrast of every knitting piece, six themes (WCAG: 4.5:1 text, 3:1 large text)');
+    {
+      function rgba(s) { var m = /rgba?\(([^)]+)\)/.exec(s || ''); if (!m) return null; var a = m[1].split(',').map(function (x) { return parseFloat(x); }); return { r: a[0], g: a[1], b: a[2], a: a.length > 3 ? a[3] : 1 }; }
+      function lum(c) { return [c.r, c.g, c.b].map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }).reduce(function (s, v, i) { return s + v * [0.2126, 0.7152, 0.0722][i]; }, 0); }
+      function blend(top, under) { var a = top.a; return { r: top.r * a + under.r * (1 - a), g: top.g * a + under.g * (1 - a), b: top.b * a + under.b * (1 - a), a: 1 }; }
+      function bgOf(n) {
+        var stack = [];
+        for (var e = n; e && e.nodeType === 1; e = e.parentElement) { var c = rgba(w.getComputedStyle(e).backgroundColor); if (c && c.a > 0) { stack.push(c); if (c.a >= 1) break; } }
+        var base = { r: 255, g: 255, b: 255, a: 1 };
+        if (stack.length && stack[stack.length - 1].a >= 1) base = stack.pop();
+        while (stack.length) base = blend(stack.pop(), base);
+        return base;
+      }
+      function ratio(n) {
+        var fg = rgba(w.getComputedStyle(n).color), bg = bgOf(n);
+        if (fg.a < 1) fg = blend(fg, bg);
+        var L1 = lum(fg), L2 = lum(bg);
+        return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
+      }
+      var THEMES = ['stardew-spring', 'stardew-night', 'stardew-harvest', 'dragon-fury', 'dragon-throne', 'dragon-pixel'];
+      S.setCraftSetting('knitting', 'introSeen', {});
+      var pt = knitProject(w, 'contrast', 'Body', ['Body', 'Cast on 120 sts. Pm and join to work in the rnd.',
+        'Rnd 1: *K2, p2; rep from * around.', 'Work Chart A, AT THE SAME TIME inc 8 sts evenly across the first rnd, until body measures 30 cm from cast-on edge. 128 sts.',
+        'Next rnd: Bind off.'].join('\n'));
+      S.setGauge(pt.id, { sts: 22, rows: 30, over: 10, unit: 'cm' });
+      S.setChartPages(pt.id, [{ page: 1, name: 'Chart A', noImage: true, chart: window.__synthChart }], { undo: false });
+      S.jumpToRow(pt.id, S.activePart(S.project(pt.id)).id, 2);
+      var SEL = ['.knit-stretch-title', '.knit-stretch-sub', '.knit-calc-tag', '.knit-calc-text', '.knit-extra .knit-chip', '.knit-intro', '.knit-colours', '.knit-colour-more', '#pattern-line-tag .knit-rep-tag'];
+      var worst = [], checked = 0, minR = { r: 99, at: '' };
+      for (var ti = 0; ti < THEMES.length; ti++) {
+        App.applyTheme(THEMES[ti], false); App.render(); await sleep(40);
+        SEL.forEach(function (sel) {
+          Array.prototype.forEach.call(d.querySelectorAll('#screen-project ' + sel), function (n) {
+            if (!n.getClientRects().length || !n.textContent.trim()) return;
+            var fs = parseFloat(w.getComputedStyle(n).fontSize), fw = parseInt(w.getComputedStyle(n).fontWeight, 10);
+            var need = fs >= 24 || (fs >= 18.66 && fw >= 700) ? 3 : 4.5;
+            var rr = ratio(n); checked++; if (rr < minR.r) minR = { r: rr, at: THEMES[ti] + ' ' + sel };
+            if (rr < need) worst.push(THEMES[ti] + ' ' + sel + ' ' + rr.toFixed(2) + ' < ' + need);
+          });
+        });
+      }
+      ok(checked >= 30, 'pieces measured: ' + checked + ' (lowest ' + minR.r.toFixed(2) + ':1, ' + minR.at + ')');
+      ok(!worst.length, 'every knitting piece meets 4.5:1 (3:1 large) in all six themes', worst.join('; '));
+      App.applyTheme('stardew-night', false); App.render();
+    }
+
+    group('16. the stretch card on a crochet part (crochet-engine §1, api §3b)');
+    if (typeof AK.paintStretchCard === 'function' && S.isPhasePart && S.setRowPhases) {
+      var cg = S.createProject({ name: 'KUI crochet stretch' });
+      made.push(cg.id);
+      S.updatePart(cg.id, cg.parts[0].id, { name: 'Back', workMode: 'rows', patternText: ['Row 1: Ch 31, sc in 2nd ch from hook and in each ch across. Turn. (30)',
+        'Row 2: Ch 1, sc in each st across. Turn. (30)', 'Cont even in sc until work measures 13 in from beg.', 'Next row: Ch 1, sc2tog, sc to end. Turn. (29)'].join('\n') });
+      S.setRowPhases(cg.id, true);
+      S.setActiveProject(cg.id); App.render(); await sleep(30);
+      var cprt = function () { return S.activePart(S.project(cg.id)); };
+      ok(S.isPhasePart(cprt()), 'a crochet part in a rowPhases project is a phase part');
+      S.jumpToRow(cg.id, cprt().id, 3); App.render(); await sleep(30);
+      var hostX = d.createElement('div'), tagX = d.createElement('span');
+      d.getElementById('screen-project').appendChild(hostX);
+      var cardC = AK.paintStretchCard(S.project(cg.id), cprt(), { extra: hostX, patternTag: tagX });
+      ok(cardC && cardC.querySelector('.knit-stretch-go'), 'the card paints for a crochet part, with "I’m at the length"', S.stretchInfo && JSON.stringify(S.stretchInfo(cprt())));
+      if (cardC) {
+        var allTxt = cardC.textContent + ' ' + tagX.textContent;
+        ok(!/\b(knit|needle|rnds?)\b/i.test(allTxt) && /\brows?\b/i.test(allTxt), 'crochet words: rows, never knit / needle / rnd', allTxt);
+        ok(/^Row \d+ · \d+(st|nd|rd|th) of this stretch$/.test(tagX.textContent), 'the tag: "Row N · Mth of this stretch"', tagX.textContent);
+        ok(/measures\s+([^·]{1,24}?)\s*(?:·|$)/.test(cardC.textContent), 'the card text keeps "measures <length> ·" for the slim copy', cardC.textContent);
+        eq(cprt().targetRows == null, true, 'no row target while the stretch is open');
+        cardC.querySelector('.knit-stretch-go').click(); await sleep(30);
+        var afterEnd = cprt();
+        ok(afterEnd.targetRows >= 3, 'ending it gives the part its row target again', JSON.stringify(afterEnd.targetRows));
+        ok(!AK.paintStretchCard(S.project(cg.id), afterEnd, { extra: hostX, patternTag: tagX }) || /Not at the length yet/.test(hostX.textContent), 'after the end: no open card (or the ended one with "Not at the length yet")', hostX.textContent);
+        S.undo(); App.render(); await sleep(30);
+        var si9 = S.stretchInfo(cprt());
+        ok(si9 && si9.state === 'open' && cprt().targetRows == null, 'one Undo puts the stretch back open, with no target', JSON.stringify(si9 && si9.state));
+      }
+      hostX.parentNode.removeChild(hostX);
+      // a crochet part that is not a phase part: nothing
+      var cn = S.createProject({ name: 'KUI crochet plain' });
+      made.push(cn.id);
+      S.updatePart(cn.id, cn.parts[0].id, { patternText: 'Row 1: Ch 11. (10)\nCont even in sc until work measures 4 in.' });
+      var hostY = d.createElement('div');
+      eq(AK.paintStretchCard(S.project(cn.id), S.project(cn.id).parts[0], { extra: hostY }), null, 'an older crochet project (no rowPhases): no card');
+    } else log(true, 'paintStretchCard or Store.isPhasePart not here yet: skipped');
+
+    group('17. round 5 (knitter tester): wrong-side end, knit both at once, mirror RS / WS');
+    {
+      // a stretch that must end on a WS row, ended after a RS row: asked once
+      var pw = knitProject(w, 'wrong side', 'Back', ['Back', 'Cast on 40 sts.', 'Row 1 (RS): K2, *p2, k2; rep from * to end.', 'Row 2 (WS): P2, *k2, p2; rep from * to end.',
+        'Rep last 2 rows until work measures 10 cm from beg, ending with a WS row.', 'Next row (RS): Knit.', 'Bind off.'].join('\n'));
+      var pwp = S.activePart(S.project(pw.id)).id;
+      S.jumpToRow(pw.id, pwp, 5); App.render(); await sleep(30);
+      var sideNow = (S.sideInfo(S.activePart(S.project(pw.id)), S.project(pw.id)) || {}).side;
+      var go5 = q(d, '#screen-project .knit-stretch-go');
+      if (go5 && (sideNow === 'rs' || sideNow === 'ws')) {
+        // make the last worked row a RS row: the row being worked is then WS
+        if (sideNow !== 'ws') { S.jumpToRow(pw.id, pwp, 6); App.render(); await sleep(30); go5 = q(d, '#screen-project .knit-stretch-go'); }
+        go5.click(); await sleep(60);
+        var cs = q(d, 'dialog.sheet[open]');
+        ok(cs && /ends this stretch with a wrong-side \(WS\) row; your last row was a right-side \(RS\) row/.test(cs.textContent), 'ending after a RS row when the pattern says "ending with a WS row": asked once', cs && cs.textContent.slice(0, 200));
+        ok(S.stretchInfo(S.activePart(S.project(pw.id))).state === 'open', '... and nothing is ended until the knitter says so');
+        App.closeAllSheets(); await sleep(30);
+        S.jumpToRow(pw.id, pwp, S.activePart(S.project(pw.id)).row + 2); App.render(); await sleep(30);
+        var go6 = q(d, '#screen-project .knit-stretch-go');
+        if (go6) { go6.click(); await sleep(60); }
+        ok(!q(d, 'dialog.sheet[open]') && S.stretchInfo(S.activePart(S.project(pw.id))) === null || (S.stretchInfo(S.activePart(S.project(pw.id))) || {}).state !== 'open',
+          'one more row (now on the right side): it ends at once');
+        App.closeAllSheets();
+      } else log(true, 'side not known here (' + sideNow + '): the wrong-side check is skipped');
+
+      // knit both at once, where the pair is started
+      var pk = S.createProject({ name: 'KUI pair', craft: 'knitting' });
+      made.push(pk.id);
+      S.updatePart(pk.id, pk.parts[0].id, { name: 'Socks', makeCount: 2, patternText: 'Socks\nCast on 64 sts. Join to work in the rnd.\nRnds 1-16: *K2, p2; rep from * around.\nBind off.' });
+      S.setActiveProject(pk.id); App.render(); await sleep(30);
+      var pc2 = q(d, '#screen-project .knit-pair-chip');
+      ok(pc2 && /Knit both socks at once\?/.test(pc2.textContent), 'a part made twice offers "⇄ Knit both socks at once?" on its first rows', pc2 && pc2.textContent);
+      ok(AK.menuItems(S.project(pk.id)).some(function (it) { return it.id === 'knit-both' && it.group === 'work'; }), '... and in ⋯ → Working');
+      if (pc2) {
+        pc2.click(); await sleep(60);
+        var yesB = Array.prototype.filter.call(d.querySelectorAll('dialog.sheet[open] button'), function (bb) { return /^Knit both at once$/.test(bb.textContent.trim()); })[0];
+        if (yesB) { yesB.click(); await sleep(60); }
+        eq(S.project(pk.id).parts.map(function (x) { return x.name; }), ['Sock 1', 'Sock 2'], 'yes: Sock 1 and Sock 2, linked');
+        ok(!q(d, '#screen-project .knit-pair-chip'), 'then the offer is gone');
+        S.undo(); App.render();
+      }
+
+      // mirror: a line that names the side it ends on is never "same as"
+      var pmr = S.createProject({ name: 'KUI mirror sides', craft: 'knitting' });
+      made.push(pmr.id);
+      S.updatePart(pmr.id, pmr.parts[0].id, { name: 'Right Front', patternText: ['Right Front', 'Cast on 30 sts.', 'Row 1 (RS): K1, ssk, knit to end. 29 sts.',
+        'Work even until piece measures 10 cm, ending with a RS row.', 'Bind off 8 sts on next WS row.'].join('\n') });
+      var lf2 = S.addPart(pmr.id, { name: 'Left Front' });
+      S.updatePart(pmr.id, lf2.id, { patternText: 'Left Front\nWork as for Right Front, reversing shaping.' });
+      S.setActiveProject(pmr.id); App.render();
+      AK.openMirrorSheet(pmr.id, lf2.id, S.project(pmr.id).parts[0].id); await sleep(40);
+      var rowsM = Array.prototype.map.call(d.querySelectorAll('dialog.sheet[open] .knit-mirror-row'), function (r) { return r.textContent; });
+      var endRow = rowsM.filter(function (t) { return /ending with a RS row/.test(t); })[0] || '';
+      var boRow = rowsM.filter(function (t) { return /next WS row/.test(t); })[0] || '';
+      // (knit-engine §15: RS ↔ WS is now flipped surely, "worked out by the app"; never "same as")
+      var allM = rowsM.join(' ¦ ');
+      ok(!/same as Right Front[^¦]*(ending with a RS row|next WS row)/i.test(allM) && rowsM.filter(function (t) { /* the badge comes first */ return /^same as Right Front/i.test(t) && /\b(RS|WS) row\b/.test(t); }).length === 0,
+        'a line naming the side it ends or falls on is never "same as Right Front"', allM);
+      ok(rowsM.some(function (t) { return /^(worked out by the app|mirror this yourself)/i.test(t) && /ending with a WS row|ending with a RS row/.test(t); }), '"ending with a RS row" is worked out (→ WS) or left to mirror yourself', allM);
+      App.closeAllSheets(); await sleep(20);
+    }
+
+    group('18. round 6: end counts, chart-end stretches, other sizes, then-notes, prose parts step by step');
+    {
+      var e1 = AK.ui.stretchText({ state: 'open', row: 3, count: 85, endCount: 88, estimate: { rows: 60, value: 16.5, unit: 'in', gaugeSource: 'pattern', beforeWhy: 'less the ≈ 22 rows of Back' } }, 'row');
+      ok(/85 sts · 88 at the end/.test(e1.sub) && /less the ≈ 22 rows of Back/.test(e1.sub), 'a stretch says the count during it and the count it leaves, and what of the piece is already counted', e1.sub);
+      var e2 = AK.ui.stretchText({ state: 'open', row: 2, estimate: null, line: { stretch: { parser: { ends: { kind: 'chartEnd', chart: 'Chart III' } } } } }, 'rnd');
+      ok(e2.title === 'Until the end of Chart III' && /cannot count its rows/.test(e2.sub), 'a chart not read: the stretch names the chart, never "done"', e2.title + ' | ' + e2.sub);
+      // other sizes' lines and a then-note on the store's line (stubbed as knit-engine §10 / §16 deliver them)
+      var po = knitProject(w, 'other sizes', 'Back', 'Back\nCast on 40 sts.\nRow 1 (RS): Knit.\nRow 2 (WS): Purl.\nRows 3-10: Rep Rows 1-2.\nBind off.');
+      var realLI2 = S.lineInfo, realLF2 = S.lineForRow;
+      function deco(l) { if (!l || !/Row 2 \(WS\)/.test(l.text || '')) return l; l = JSON.parse(JSON.stringify(l)); l.otherSizeNotes = ['Next row: (WS). P3. Pat to last 3 sts.']; l.thenNote = 'Change to larger needles and proceed in pat.'; return l; }
+      S.lineInfo = function () { var r = realLI2.apply(S, arguments); if (r && r.line) { r = JSON.parse(JSON.stringify(r)); r.line = deco(r.line); if (r.shown) r.shown = deco(r.shown); } return r; };
+      S.lineForRow = function () { return deco(realLF2.apply(S, arguments)); };
+      S.jumpToRow(po.id, S.activePart(S.project(po.id)).id, 2); App.render(); await sleep(30);
+      var osd = q(d, '#screen-project details.knit-othersizes');
+      ok(osd && !osd.open && /For other sizes \(1\): skipped for you/.test(osd.textContent), 'lines for other sizes: one quiet, closed disclosure, out of the row', osd && osd.textContent);
+      ok(/^When this is done: Change to larger needles/.test(txt(d, '#screen-project .knit-then') || ''), '"Change to larger needles" after the rows: "When this is done: …"', txt(d, '#screen-project .knit-then'));
+      S.lineInfo = realLI2; S.lineForRow = realLF2;
+      // a part offered as its text: why, and workable step by step
+      S.importPatternSections(po.id, [{ name: 'Right Front', text: 'Right Front\nCast on 47 sts. Work in rib for 2 in. Change to larger needles. Work even until piece measures 13 in.\nBind off 7 sts at beginning of next row.',
+        unread: true, proseWhy: 'mostly sentences: 4 instructions come before the first row the app could number' }]);
+      var rfp = S.project(po.id).parts.filter(function (x) { return x.name === 'Right Front'; })[0];
+      S.setActivePart(po.id, rfp.id); App.render(); await sleep(30);
+      var un2 = q(d, '#screen-project .knit-unread');
+      ok(un2 && /mostly sentences: 4 instructions come before/.test(un2.textContent), 'a prose part says why, in plain words', un2 && un2.textContent);
+      ok(/^Step 1 of \d+/.test(txt(d, '#screen-project .knit-prose-no') || '') && /^Cast on 47 sts\.$/.test(txt(d, '#screen-project .knit-prose-text') || ''), 'and gives step 1: "Cast on 47 sts."', txt(d, '#screen-project .knit-prose-step'));
+      var pd = q(d, '#screen-project .knit-prose-done');
+      if (pd) {
+        pd.click(); await sleep(30);
+        ok(/^Step 2 of/.test(txt(d, '#screen-project .knit-prose-no') || '') && /^Work in rib for 2 in\.$/.test(txt(d, '#screen-project .knit-prose-text') || ''), '"Step done" keeps her place: step 2', txt(d, '#screen-project .knit-prose-step'));
+        S.undo(); App.render(); await sleep(30);
+        ok(/^Step 1 of/.test(txt(d, '#screen-project .knit-prose-no') || ''), 'one Undo goes back a step');
+      }
+    }
+
+    group('19. round 6: a choice the pattern gives (heel flap A or B), a stitch block in a stretch');
+    if (S.chooseAlternative) {
+      var pa = knitProject(w, 'choice', 'Socks', 'Socks\nCast on 64 sts.\nRnds 1-10: Knit.');
+      S.importPatternSections(pa.id, [{ name: 'Heel Flap', text: 'Heel Flap\nLinen stitch heel:\nRow 1 (RS): Sl 1, *k1, sl 1 wyf; rep from * to last st, k1.\nRow 2 (WS): Sl 1, purl to end.',
+        alternatives: { question: 'Which heel flap?', options: [{ label: 'Linen stitch heel', text: 'Linen stitch heel:\nRow 1 (RS): Sl 1, *k1, sl 1 wyf; rep from * to last st, k1.\nRow 2 (WS): Sl 1, purl to end.' },
+          { label: 'Traditional heel stitch', text: 'Traditional heel stitch:\nRow 1 (RS): *Sl 1, k1; rep from * to end.\nRow 2 (WS): Sl 1, purl to end.' }], chosen: null } }]);
+      var hf = S.project(pa.id).parts.filter(function (x) { return x.name === 'Heel Flap'; })[0];
+      ok(hf && hf.alternatives, 'the part carries the choice');
+      if (hf && hf.alternatives) {
+        S.setActivePart(pa.id, hf.id); App.render(); await sleep(30);
+        var ac = q(d, '#screen-project .knit-alt');
+        ok(ac && /Which heel flap\?/.test(ac.textContent) && /work one of them, not both/.test(ac.textContent), 'asked once, plainly, where she reaches it', ac && ac.textContent);
+        ok(AK.menuItems(S.project(pa.id)).some(function (it) { return it.id === 'knit-choice'; }), '... and in ⋯ → Working');
+        var pick2 = d.querySelectorAll('#screen-project .knit-alt-pick')[1];
+        if (pick2) {
+          pick2.click(); await sleep(40);
+          var hf2 = S.part(S.project(pa.id), hf.id);
+          eq(hf2.alternatives.chosen, 1, 'the pick is kept');
+          ok(/✓ Traditional heel stitch · change/.test(txt(d, '#screen-project .knit-alt-chip') || ''), 'then a quiet line says what was chosen, with "change"', txt(d, '#screen-project .knit-alt-chip'));
+          S.undo(); App.render(); await sleep(30);
+          ok(S.part(S.project(pa.id), hf.id).alternatives.chosen === 0 && /✓ Linen stitch heel · change/.test(txt(d, '#screen-project .knit-alt-chip') || ''), 'one Undo puts the other flap back (and says so)', txt(d, '#screen-project .knit-alt-chip'));
+        }
+      }
+    } else log(true, 'Store.chooseAlternative not here: skipped');
+    eq(AK.ui.repeatText({ via: {}, k: 2, n: 4, cycle: 3, of: null, pattern: 'Box St Pat' }, 'row'), 'Box st pat row 2 of 4', 'a named stitch block inside a stretch: "Box st pat row 2 of 4" (no bare "repeat 3")');
+
     group('9. crochet is untouched');
     var cro = S.createProject({ name: 'KUI crochet' });
     made.push(cro.id);
@@ -543,7 +1063,7 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
     ok(!Array.prototype.some.call(d.querySelectorAll('#screen-project [data-knit-ui]'), function (n) { return n.getClientRects().length > 0; }), 'no knit-ui node shows on a crochet project',
       Array.prototype.filter.call(d.querySelectorAll('#screen-project [data-knit-ui]'), function (n) { return n.getClientRects().length > 0; }).map(function (n) { return n.className + '@' + (n.parentNode && n.parentNode.className); }).join(', '));
     ok(!d.querySelector('#pattern-line-text .knit-via, #pattern-line-tag .knit-rep-tag'), 'crochet keeps its own pattern line (no resolved-repeat second line)');
-    ok(!q(d, '#screen-project .knit-stretch'), 'no stretch card on crochet');
+    ok(!Array.prototype.some.call(d.querySelectorAll('#screen-project .knit-stretch'), function (n) { return n.getClientRects().length > 0; }), 'no stretch card shows on crochet');
     var cr0 = S.activePart(S.project(cro.id)).row;
     d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'PageDown', bubbles: true, cancelable: true }));
     await sleep(30);

@@ -88,9 +88,27 @@
   function sayMilestones(list) {
     var labels = milestoneLabels(list);
     if (!labels.length || !C) return;
-    try { C.celebrate('piece'); } catch (e) { /* ignore */ }
-    C.toast(labels.join(' · '), { ms: 3600 });
-    C.announce(labels.join('. '));
+    milestone({ kind: list.length === 1 ? list[0] : 'sewing', text: labels.join(' · ') });
+  }
+
+  /**
+   * Wave L: every sewing celebration goes through the shell's ctx.milestone (one cadence, buzz,
+   * announcement and toast in every craft; worded by def.milestone when a craft gives one).
+   * `action` { text, run } keeps a toast button (e.g. "Step done") with the same words.
+   */
+  function milestone(ev, action) {
+    if (!C) return '';
+    if (!ev.project && viewProjectId) ev.project = Store.project(viewProjectId) || undefined;
+    if (!action && typeof C.milestone === 'function') {
+      try { return C.milestone(ev); } catch (e) { /* the plain way below */ }
+    }
+    var words = ev.text;
+    try { if (typeof C.milestoneText === 'function') words = C.milestoneText(ev, ev.text) || ev.text; } catch (e) { words = ev.text; }
+    try { C.fb('done'); } catch (e) { /* ignore */ }
+    if (ev.celebrate !== false) { try { C.celebrate(ev.celebrate || 'piece'); } catch (e) { /* ignore */ } }
+    C.announce(words);
+    C.toast(words, action ? { actionText: action.text, onAction: action.run, ms: 5200 } : { ms: 3600 });
+    return words;
   }
 
   /* ---- the step's own figure (P1 / S4), kept in step.fig (sew-core normalize) ----
@@ -264,6 +282,49 @@
     return (head ? head + ' ' : '') + it.value;
   }
 
+  /**
+   * Wave L (sewist tester #73): the chosen size's number IN the step text, as the main thing.
+   * Splits `text` at each printed run ("50 (52, 54, 56, 58) cm") of `items` and returns
+   * { parts: [string | { mine, all }], inlined: [item] }; a run that cannot be found stays as printed
+   * (and keeps its chip).
+   */
+  function sizeInline(text, items) {
+    var parts = [], inlined = [];
+    var rest = String(text || '');
+    (items || []).forEach(function (it) {
+      var run = String(it.text || '');
+      if (!run) return;
+      var at = rest.indexOf(run);
+      if (at < 0) return;
+      if (at) parts.push(rest.slice(0, at));
+      parts.push({ mine: it.value, all: run });
+      rest = rest.slice(at + run.length);
+      inlined.push(it);
+    });
+    if (rest) parts.push(rest);
+    return { parts: parts, inlined: inlined };
+  }
+  /** The step text with the chosen size's numbers marked (DOM), into `node`. */
+  function paintStepText(node, text, items, size) {
+    C.clear(node);
+    var si = sizeInline(text, items);
+    if (!si.inlined.length) { node.textContent = text; return si; }
+    si.parts.forEach(function (pt) {
+      if (typeof pt === 'string') { node.appendChild(document.createTextNode(pt)); return; }
+      var m = C.el('mark', 'sw-mine', pt.mine);
+      m.setAttribute('title', 'Size ' + size + ' (the pattern prints ' + pt.all + ')');
+      node.appendChild(m);
+      node.appendChild(C.el('span', 'sw-run-all', ' [all sizes: ' + pt.all + ']'));
+    });
+    return si;
+  }
+  /** The same as plain words for Sewing mode's line: "…by 56 cm (size 42) from…". */
+  function stepTextForSize(text, items, size) {
+    var si = sizeInline(text, items);
+    if (!si.inlined.length) return { text: text, inlined: [] };
+    return { text: si.parts.map(function (pt) { return typeof pt === 'string' ? pt : pt.mine + ' (size ' + size + ')'; }).join(''), inlined: si.inlined };
+  }
+
   /** The resolved per-size numbers that live in the printed step `n`. */
   function stepSizeItems(res, step) {
     if (!res || !step) return [];
@@ -290,12 +351,13 @@
     if (!X || typeof X.open !== 'function') return false;
     try { return X.open(id, p, opts || {}) !== false; } catch (e) { return false; }
   }
-  function recordCount(projectId, n, unit, part, total) {
+  function recordCount(projectId, n, unit, part, total, label) {
     if (typeof Store.counted !== 'function' || !n) return;
     try {
       var ev = { projectId: projectId, n: n, unit: unit };
       if (part) ev.part = part;
       if (typeof total === 'number') ev.total = total;
+      if (label) ev.label = label;   // wave L: History reads it (data §6)
       Store.counted(ev);
     } catch (e) { /* ignore */ }
   }
@@ -402,7 +464,14 @@
     if (!sa) return '';
     var text = mmLabel(sa.mm, sa.inches, unitsOf(d, null));
     if (!text) return sa.included === true ? 'Seam allowance included' : '';
-    return 'Seam allowance ' + text + (sa.exceptions && sa.exceptions.length ? ' +' + sa.exceptions.length : '');
+    // Wave L (tester #44): "+1" meant nothing; say the other allowance in words.
+    var other = [];
+    (sa.exceptions || []).forEach(function (e) {
+      if (typeof e.mm !== 'number' || e.mm === sa.mm) return;
+      var w = e.mm >= 10 ? (Math.round(e.mm) / 10) + ' cm' : Math.round(e.mm) + ' mm';
+      if (other.indexOf(w) < 0) other.push(w);
+    });
+    return 'Seam allowance ' + text + (other.length ? ' · ' + other.join(' / ') + ' in places' : '');
   }
 
   /* ================================================================== *
@@ -412,6 +481,30 @@
   function buildView(main) {
     var el = C.el, button = C.button, on = C.on;
     var v = {};
+    main.classList.add('sw-main');
+    v.main = main;
+
+    // --- Wave L: Get ready (size, fabric, print, cut, mark) until the sewist starts ---
+    // A region with a real button (title and count) and a list of named stages with their states,
+    // so it reads as "Get ready · 0 of 4 ready" then "Size, to do" … on screen and to a screen reader.
+    v.ready = el('section', 'card sw-ready');
+    v.ready.setAttribute('data-tour', 'sw-ready');
+    v.ready.setAttribute('aria-label', 'Get ready before you sew');
+    v.ready.hidden = true;
+    var rh = button('sw-ready-head', null, 'Get ready: open the list');
+    rh.appendChild(el('span', 'sw-ready-title', 'Get ready'));
+    rh.appendChild(el('span', 'sw-ready-sep', ' · '));
+    v.readyCount = el('span', 'sw-ready-count');
+    rh.appendChild(v.readyCount);
+    rh.appendChild(el('span', 'sw-mini-go', ' ›'));
+    v.readyOpen = rh;
+    v.ready.appendChild(rh);
+    v.readyStages = el('ul', 'sw-ready-stages');
+    v.readyStages.setAttribute('aria-label', 'Stages');
+    v.ready.appendChild(v.readyStages);
+    // the whole card is a tap target; the button is the keyboard / screen-reader way in
+    on(v.ready, 'click', function () { openReadySheet(viewProjectId); });
+    main.appendChild(v.ready);
 
     // --- progress strip -> Steps sheet -------------------------------------
     v.progress = button('sw-progress', null, 'Open the step list');
@@ -470,20 +563,26 @@
     v.yourSize = el('div', 'sw-yoursize');
     v.yourSize.hidden = true;
     v.card.appendChild(v.yourSize);
+    // Wave L (sew-engine §5): what the step names: pieces, notions, a printed time, the booklet's words, links
+    v.details = el('div', 'sw-details');
+    v.details.hidden = true;
     // Gap 7: the sewist's own note on this step.
     v.note = button('sw-note', null, 'Your note on this step — tap to edit');
     v.note.hidden = true;
     on(v.note, 'click', function () { openStepNote(viewProjectId, view.at); });
     v.card.appendChild(v.note);
     // P1 / S4: the step's own drawing, cropped from the booklet (never a half crop).
-    v.fig = button('sw-fig', null, 'The drawing for this step — tap to see it on the page');
+    v.fig = button('sw-fig', null, 'The drawing for this step: tap to see it large, then the whole page');
     v.fig.hidden = true;
     v.figImg = document.createElement('img');
     v.figImg.className = 'sw-fig-img';
     v.figImg.alt = '';
     v.figImg.draggable = false;
     v.fig.appendChild(v.figImg);
-    on(v.fig, 'click', function () { openStepFigure(viewProjectId, view.at); });
+    v.figCap = el('span', 'sw-fig-cap', 'probably this step’s drawing');
+    v.figCap.hidden = true;
+    v.fig.appendChild(v.figCap);
+    on(v.fig, 'click', function () { openStepDrawing(viewProjectId, view.at); });
     v.card.appendChild(v.fig);
     // A long card (a whole booklet paragraph) offers the split right here
     // (05 #1, Wave F); the step list holds the same tool for every card.
@@ -496,6 +595,19 @@
       openStepsSheet(viewProjectId, { toolsAt: Math.min(dd.currentStep, dd.steps.length - 1) });
     });
     v.card.appendChild(v.splitBtn);
+    // Wave L: an empty project after an import gets the ways forward as buttons, not only words.
+    v.emptyActs = el('div', 'sw-empty-acts');
+    v.emptyActs.hidden = true;
+    v.emptyPages = button('btn ghost sw-empty-pages', '📄 Read the booklet’s pages');
+    on(v.emptyPages, 'click', function () { openPagesSheet(viewProjectId); });
+    v.emptySteps = button('btn ghost sw-empty-steps', '☰ Make or add steps');
+    on(v.emptySteps, 'click', function () { openStepsSheet(viewProjectId); });
+    v.emptyActs.appendChild(v.emptyPages);
+    v.emptyActs.appendChild(v.emptySteps);
+    v.emptyPic = button('btn ghost sw-empty-pic', '🔍 Read the picture pages');
+    on(v.emptyPic, 'click', function () { openPictureReader(viewProjectId); });
+    v.emptyActs.appendChild(v.emptyPic);
+    v.card.appendChild(v.emptyActs);
     main.appendChild(v.card);
 
     // --- step meta ----------------------------------------------------------
@@ -512,6 +624,7 @@
     v.setup = el('span', 'sw-setup');
     v.meta.appendChild(v.setup);
     main.appendChild(v.meta);
+    main.appendChild(v.details);
 
     // P10 / S3: the other units this step makes, one line.
     v.unitStrip = el('div', 'sw-unit-strip');
@@ -519,6 +632,9 @@
     main.appendChild(v.unitStrip);
 
     // --- the big button -----------------------------------------------------
+    // Wave L: the button, Sewing mode and back-a-step in one box (display: contents on a phone
+    // held upright; the right-hand column, kept in view, on its side or on a tablet).
+    v.act = el('div', 'sw-act');
     v.btn = button('stitch-btn sw-step-btn', null, 'Step done');
     v.btn.id = 'sw-step-btn';
     v.btn.setAttribute('data-tour', 'sw-step-btn');
@@ -529,7 +645,8 @@
     v.btn.appendChild(v.btnMark);
     v.btn.appendChild(v.btnHint);
     wireStepButton(v.btn);
-    main.appendChild(v.btn);
+    main.appendChild(v.act);
+    v.act.appendChild(v.btn);
 
     var under = el('div', 'sw-under');
     // When the big button counts a unit, Step done is a link in the unit strip above the
@@ -543,19 +660,19 @@
         under.appendChild(v.workBtn);
       } catch (e) { v.workBtn = null; }
     }
-    main.appendChild(under);
+    v.act.appendChild(under);
 
     v.back = button('linkish sw-back', '↺ back a step', 'Undo the last step');
     on(v.back, 'click', function () {
       if (Store.undo()) {
         C.fb('undo');
-        C.toast('Undone');
+        sayUndone();
       } else {
         C.toast('Nothing to undo');
       }
       C.render();
     });
-    main.appendChild(v.back);
+    v.act.appendChild(v.back);
 
     // --- the mini rows ------------------------------------------------------
     v.mini = el('section', 'card sw-mini');
@@ -574,7 +691,7 @@
     var bb = el('nav', 'bottombar');
     bb.setAttribute('aria-label', 'Project tools');
     bb.appendChild(barButton('↶', 'Undo', function () {
-      if (Store.undo()) { C.fb('undo'); C.toast('Undone'); } else { C.toast('Nothing to undo'); }
+      if (Store.undo()) { C.fb('undo'); sayUndone(); } else { C.toast('Nothing to undo'); }
       C.render();
     }));
     bb.appendChild(barButton('☰', 'Steps', function () { openStepsSheet(viewProjectId); }));
@@ -592,8 +709,19 @@
       v.awake.classList.toggle('on', !!C.wake.isOn());
       bb.appendChild(v.awake);
     }
-    bb.appendChild(barButton('✂️', 'Cut', function () { openCuttingSheet(viewProjectId); }));
-    bb.appendChild(barButton('🧷', 'Notions', function () { openNotionsSheet(viewProjectId); }));
+    // Wave L: the three things a sewist reaches for mid-step, one tap each: the step list,
+    // the cutting board and a note (with a photo) on this step. Notions live in Get ready.
+    bb.appendChild(barButton('✂️', 'Cut', function () {
+      var pr = Store.project(viewProjectId);
+      var board = pr ? extrasFind(pr, /^board$/) : null;
+      if (!(board && extrasOpen(board.id, pr, {}))) openCuttingSheet(viewProjectId);
+    }));
+    v.noteBar = barButton('📝', 'Note', function () {
+      var pr = Store.project(viewProjectId);
+      if (pr) openStepNote(pr.id, dataOf(pr).currentStep);
+    });
+    v.noteBar.classList.add('sw-bar-note');
+    bb.appendChild(v.noteBar);
     main.appendChild(bb);
 
     return v;
@@ -637,33 +765,48 @@
     var done = S.printedDone(d.steps, ps);
     var pct = ps.total ? Math.round((done / ps.total) * 100) : 0;
     var step = total ? d.steps[at] : null;
+    // Wave L (sew-engine round 2): a booklet's numbered tips ("Cuddle Basics") are tips, counted
+    // apart from the optional extras and never as steps.
+    var onTip = !!(step && isTip(step));
     var optAt = 0, optAll = 0;
     for (var oi = 0; oi < total; oi++) {
-      if (!d.steps[oi].optional) continue;
+      if (!d.steps[oi].optional || isTip(d.steps[oi]) !== onTip) continue;
       optAll++;
       if (oi <= at) optAt = optAll;
     }
     var where = !total ? '' : (pos
       ? 'Step ' + pos.n + ' of ' + pos.runTotal
-      : 'Optional extra ' + optAt + ' of ' + optAll);
+      : (onTip ? 'Tip ' : 'Optional extra ') + optAt + ' of ' + optAll);
     view.cardChip.textContent = pos && pos.cards > 1 ? 'card ' + pos.card + ' of ' + pos.cards : '';
     view.cardChip.hidden = !(pos && pos.cards > 1);
 
     view.progressFill.style.width = pct + '%';
     view.progressLabel.textContent = total
       ? where + ' · ' + pct + '%'
-      : 'No steps yet — import or add some';
+      : (d.sheet && d.kind === 'sheet' ? 'No instructions yet: ⋯ → Add your pattern' : (d.sourceText ? 'No steps yet: tap here to make them from the pattern' : 'No steps yet: import or add some'));
     view.progress.setAttribute('aria-label',
       total ? where + ', open the step list' : 'Add steps');
 
-    view.stepN.textContent = total ? (step && step.optional ? 'EXTRA' : 'STEP') : 'NO STEPS';
+    view.stepN.textContent = total ? (step && step.optional ? (isTip(step) ? 'TIP' : 'EXTRA') : 'STEP') : 'NO STEPS';
+    // tester #43: after Back, the card says the step is already done
+    view.card.classList.toggle('sw-step-done', !!(step && step.done));
+    if (step && step.done) view.stepN.textContent += ' ✓ done';
     if (pos) view.ring.set(pos.n, Math.max(pos.n, pos.runTotal));
     else view.ring.set(optAt, optAll);
     view.stepSection.textContent = step && step.section ? step.section : '';
+    // Wave L: an empty state that teaches, and says what happened after an import that found no steps.
     view.stepText.textContent = step
       ? step.text
-      : 'Import the instruction PDF from the ⋯ menu, or add steps in the step list.';
+      : (d.sheet && d.kind === 'sheet'
+        ? 'This project has the pattern sheets, not the instructions yet. Import the instruction booklet from ⋯ → Add your pattern; the sheets stay.'
+        : d.sourceText
+        ? 'No numbered steps were found in this pattern’s text (it is kept). Tap the strip above: the step list can make steps from its paragraphs, or you can add your own.'
+        : 'Add your pattern from the ⋯ menu (the instruction booklet PDF), or add steps in the step list.');
     view.card.classList.toggle('sw-empty', !total);
+    view.emptyActs.hidden = !!total || !(d.sourceText || d.pages.length);
+    view.emptyPages.hidden = !d.pages.length;
+    view.emptyPic.hidden = !pictureplan(d);
+    if (d.pages.length) view.emptyPages.textContent = '📄 Read the booklet’s ' + plural(d.pages.length, 'page');
 
     // The page chip opens the page image when there is one, and is plain text
     // when there is not (the number still tells you where to look in the PDF).
@@ -707,8 +850,17 @@
     }
     paintSetup(p, d, step, setup);
 
-    // P3: this step's per-size numbers, at your size.
+    // P3: this step's per-size numbers, at your size. Wave L: marked IN the text when the printed
+    // run is found there (the chip stays only for a number that could not be placed).
     var sizeItems = stepSizeItems(resolvedFor(p, d), step);
+    var hasMine = false;
+    if (step && sizeItems.length) {
+      var placed = paintStepText(view.stepText, step.text, sizeItems, d.size.chosen).inlined;
+      hasMine = placed.length > 0;
+      sizeItems = sizeItems.filter(function (it) { return placed.indexOf(it) < 0; });
+    }
+    view.card.classList.toggle('sw-has-mine', hasMine);
+    paintDetails(p, d, at);
     C.clear(view.yourSize);
     view.yourSize.hidden = !sizeItems.length;
     if (sizeItems.length) {
@@ -718,11 +870,26 @@
       });
     }
 
-    // Gap 7: the sewist's note and edit mark.
-    view.note.hidden = !(step && step.note);
-    if (step && step.note) {
-      view.note.textContent = '📝 ' + step.note + (step.noteStale ? ' (the step’s text changed since you wrote this)' : '');
+    // Gap 7: the sewist's note and edit mark; wave L: and the photos of their own make.
+    var photos = step ? stepPhotos(p.id, step.id) : [];
+    if (!photoCache[p.id]) {
+      loadPhotos(p.id).then(function () {
+        var pr = Store.project(p.id);
+        if (pr && view && viewProjectId === p.id && stepPhotos(p.id, step && step.id).length) paint(pr);
+      });
     }
+    view.note.hidden = !(step && (step.note || photos.length));
+    if (step && (step.note || photos.length)) {
+      view.note.textContent = (step.note ? '📝 ' + step.note + (step.noteStale ? ' (the step’s text changed since you wrote this)' : '') : '') +
+        (photos.length ? (step.note ? '  ' : '') + '📷 ' + plural(photos.length, 'photo') : '');
+      view.note.setAttribute('aria-label', (step.note ? 'Your note: ' + step.note + '. ' : '') +
+        (photos.length ? plural(photos.length, 'photo') + ' of yours. ' : '') + 'Tap to edit');
+    }
+    if (view.noteBar) {
+      view.noteBar.disabled = !step;
+      view.noteBar.setAttribute('aria-label', step && step.note ? 'Your note on this step' : 'Add a note or photo to this step');
+    }
+    paintReady(p, d);
     view.card.classList.toggle('sw-edited', !!(step && step.edited));
 
     // P1 / S4: the step's own figure.
@@ -749,6 +916,7 @@
       view.btn.setAttribute('aria-label', 'Step done');
     }
     paintUnitStrip(p, d, stepUnits, au);
+    paintUnitPicture(au);
     view.card.classList.toggle('sw-unit-step', !!au);
     // The long-text toggle: reset on a new step, shown only when the text is cut.
     if (view.textAt !== at || view.textKey !== (step ? step.text.length : 0)) {
@@ -765,7 +933,8 @@
     view.card.classList.toggle('sw-text-cut', !view.more.hidden && !view.card.classList.contains('sw-text-open'));
     // On a unit step the step list's ✎ has the split; the screen keeps its room for the button.
     if (au) view.splitBtn.hidden = true;
-    view.back.hidden = !total;
+    // tester #5: nothing to go back to on the first step with nothing done
+    view.back.hidden = !total || (at === 0 && !stepsDone(d));
     if (view.workBtn) view.workBtn.hidden = !total;
 
     // mini rows: the chrome follows the kind (P14)
@@ -780,7 +949,7 @@
       : (sizeBits.length ? sizeBits.join(' · ') : 'Pick your size and note alterations');
     view.miniSheet.node.hidden = !d.sheet;
     if (d.sheet) view.miniSheet.text.textContent = sheetLine(d.sheet);
-    view.miniCut.text.textContent = d.cutting.length ? cutLine(d) : 'No cutting list yet';
+    view.miniCut.text.textContent = d.cutting.length ? cutLineMine(p, d) : 'No cutting list yet';
     view.miniNotions.text.textContent = d.notions.length
       ? notionsDone(d) + ' of ' + d.notions.length + ' notions ready'
       : 'No notions list yet';
@@ -967,7 +1136,14 @@
           extrasOpen(timer.id, Store.project(p.id) || p, { from: 'step', step: view.at, kind: c.kind });
         });
       } else {
-        node = C.el('span', 'chip sw-setup-chip sw-setup-' + c.kind, label);
+        // Wave L: every chip explains itself on tap (trim, topstitch, foot, nap, press, fuse).
+        var info = chipExplain(c.kind, c.label, setup, d);
+        if (info) {
+          node = C.button('chip sw-setup-chip sw-setup-' + c.kind, label, c.label + ': what this means');
+          C.on(node, 'click', function () { openChipExplain(chipExplain(c.kind, c.label, setup, dataOf(Store.project(p.id) || p))); });
+        } else {
+          node = C.el('span', 'chip sw-setup-chip sw-setup-' + c.kind, label);
+        }
         if (c.kind === 'foot' && setup.footWhy && setup.footWhy !== 'the step names it') node.title = 'A suggestion: ' + setup.footWhy;
       }
       box.appendChild(node);
@@ -985,6 +1161,153 @@
     box.hidden = !box.childNodes.length;
   }
 
+  /**
+   * Wave L, round 2: the unit's own picture, faint, behind the count on the big button — only
+   * when sew-engine supplies one (`unit.fig = { kind: 'crop', blobKey }`, kept by normalize) and
+   * SewFigures.mountButtonPicture is there. Nothing is guessed from the step's drawing.
+   */
+  var unitPicToken = 0;
+  function paintUnitPicture(au) {
+    var v = view;
+    // sew-engine keeps the crop's key as unit.pic (§6b); unit.fig { kind:'crop', blobKey } is read too.
+    var fg = au && au.unit && au.unit.fig;
+    var key = au && au.unit && typeof au.unit.pic === 'string' && /^p:[^:]+:fig:/.test(au.unit.pic) ? au.unit.pic
+      : (fg && fg.kind === 'crop' && typeof fg.blobKey === 'string' ? fg.blobKey : '');
+    if (key === (v.unitPicKey || '')) return;
+    v.unitPicKey = key;
+    var token = ++unitPicToken;
+    // A small, whole picture in the button's corner (on white, as printed), not a faint
+    // background: the count and its words keep their contrast (wave K's reason for S4).
+    if (!key) { if (v.unitThumb) v.unitThumb.hidden = true; v.btn.classList.remove('sw-unit-pic'); return; }
+    if (!blobsAvailable()) return;
+    figUrl(key).then(function (url) {
+      if (token !== unitPicToken || view !== v || !url) return;
+      if (!v.unitThumb) {
+        v.unitThumb = document.createElement('img');
+        v.unitThumb.className = 'sw-unit-thumb';
+        v.unitThumb.alt = '';
+        v.unitThumb.draggable = false;
+        v.unitThumb.setAttribute('aria-hidden', 'true');
+        v.btn.appendChild(v.unitThumb);
+      }
+      v.unitThumb.src = url;
+      v.unitThumb.hidden = false;
+      v.btn.classList.add('sw-unit-pic');
+    });
+  }
+
+  /**
+   * Wave L (sew-engine §5, crochet's row-detail parity): what this card's own words name.
+   * "✂ Front Bodice, Back Bodice · 🧷 Invisible zip", a printed time, the booklet's terms (tap for
+   * the meaning), "see step 4" links. Nothing is shown that the card does not name.
+   */
+  var detailsCache = { key: '', value: null };
+  function detailsOf(p, d, at) {
+    if (typeof S.stepDetails !== 'function' || !d.steps[at]) return null;
+    var k = p.id + '|' + at + '|' + (p.updatedAt || '') + '|' + d.steps[at].text.length;
+    if (detailsCache.key === k) return detailsCache.value;
+    var v = null;
+    try { v = S.stepDetails(d, at); } catch (e) { v = null; }
+    detailsCache = { key: k, value: v };
+    return v;
+  }
+  function paintDetails(p, d, at) {
+    var box = view.details;
+    C.clear(box);
+    var det = detailsOf(p, d, at);
+    if (!det) { box.hidden = true; return; }
+    var pieces = (det.needs && det.needs.pieces) || [], notions = (det.needs && det.needs.notions) || [];
+    if (pieces.length || notions.length) {
+      var needs = C.el('p', 'sw-details-needs');
+      var bits = [];
+      if (pieces.length) bits.push('✂ ' + pieces.map(function (x) { return x.name; }).join(', '));
+      if (notions.length) bits.push('🧷 ' + notions.map(function (x) { return x.text; }).join(', '));
+      needs.textContent = 'Uses: ' + bits.join(' · ');
+      box.appendChild(needs);
+    }
+    var row = C.el('div', 'sw-details-chips');
+    if (det.time && det.time.text) row.appendChild(C.el('span', 'chip sw-details-time', '⏱ ' + det.time.text));
+    (det.tags || []).slice(0, 4).forEach(function (t) {
+      var b = C.button('chip sw-details-tag', '📖 ' + t.term, t.term + ': what it means');
+      C.on(b, 'click', function () {
+        openChipExplain({ title: t.term, text: t.def + (t.from === 'booklet' ? ' (the pattern’s own words)' : ' (the app’s plain explanation)') });
+      });
+      row.appendChild(b);
+    });
+    (det.refs || []).slice(0, 3).forEach(function (r) {
+      if (typeof r.card !== 'number' || !d.steps[r.card]) return;
+      var b = C.button('chip sw-details-ref', '↪ ' + r.text, 'Read ' + r.text + ' (you stay on this step)');
+      C.on(b, 'click', function () { openStepPeek(p.id, r.card); });
+      row.appendChild(b);
+    });
+    if (row.childNodes.length) box.appendChild(row);
+    box.hidden = !box.childNodes.length;
+  }
+  /**
+   * Wave L (sew-engine §5): "what was read, from which pages, how sure, what was not", in words.
+   * Returns a node, or null when the engine has no readSummary.
+   */
+  function readSummaryNode(parse, opts) {
+    if (typeof S.readSummary !== 'function' || !parse) return null;
+    var rs = null;
+    try { rs = S.readSummary(parse, opts || {}); } catch (e) { rs = null; }
+    if (!rs || !rs.lines) return null;
+    var box = C.el('section', 'sw-readsum');
+    box.appendChild(C.el('div', 'sw-group-head', 'What was read'));
+    var ul = C.el('ul', 'sw-readsum-list');
+    rs.lines.forEach(function (l) {
+      var sure = l.count === 0 ? 'not read' : (l.confidence >= 0.9 ? 'sure' : (l.confidence >= 0.6 ? 'mostly sure' : 'not sure'));
+      var li = C.el('li', 'sw-readsum-' + sure.replace(/\s+/g, '-'));
+      var pages = l.pages && l.pages.length ? ' · page' + (l.pages.length > 1 ? 's ' : ' ') + pageSpan(l.pages) : '';
+      li.appendChild(C.el('span', 'sw-readsum-what', l.what + ': ' + (l.count === 0 ? 'none' : l.count) + pages));
+      li.appendChild(C.el('span', 'sw-readsum-sure', (sure === 'sure' ? ' ✓ ' : (sure === 'not read' ? ' – ' : ' ? ')) + sure + (l.why && sure !== 'sure' ? ': ' + l.why : '')));
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    if (rs.notRead && rs.notRead.length) {
+      box.appendChild(C.el('p', 'field-hint', 'Not read:'));
+      var nr = C.el('ul', 'sw-readsum-list sw-readsum-not');
+      rs.notRead.slice(0, 10).forEach(function (n) {
+        nr.appendChild(C.el('li', null, n.what + (typeof n.page === 'number' ? ' (page ' + n.page + ')' : '') + (n.why ? ': ' + n.why : '')));
+      });
+      box.appendChild(nr);
+    }
+    return box;
+  }
+  function openReadSummary(projectId) {
+    var pr = Store.project(projectId);
+    if (!pr) return;
+    var dd = dataOf(pr);
+    var parse = null;
+    try { parse = dd.sourceText ? S.parse(dd.sourceText, {}) : null; } catch (e) { parse = null; }
+    C.openSheet({
+      title: 'What was read',
+      cls: 'sheet-sewing',
+      build: function (b) {
+        var n = readSummaryNode(parse, { emptyPages: dd.pictureText && dd.pictureText.pages ? dd.pictureText.pages : [] });
+        if (n) b.appendChild(n);
+        else b.appendChild(C.el('p', 'muted', dd.sourceText ? 'The summary could not be made on this device.' : 'No pattern text was imported into this project.'));
+        b.appendChild(C.el('p', 'field-hint', 'Read again from the pattern text kept with the project; your ticks, edits and notes are not touched.'));
+      },
+      footer: [{ text: 'Close', cls: 'btn primary', onClick: function (a) { a.close(); } }]
+    });
+  }
+
+  /** "see step 4": that card's words, without losing your place. */
+  function openStepPeek(projectId, index) {
+    var pr = Store.project(projectId);
+    if (!pr) return;
+    var dd = dataOf(pr);
+    var st = dd.steps[index];
+    if (!st) return;
+    C.openSheet({
+      title: stepWhere(dd, index),
+      cls: 'sheet-sewing',
+      build: function (b) { b.appendChild(C.el('p', 'sw-explain-text', st.text)); },
+      footer: [{ text: 'Back to my step', cls: 'btn primary', onClick: function (a) { a.close(); } }]
+    });
+  }
+
   var figToken = 0;
   /** The figure under the step text: a clean crop, never a half one. */
   function paintFigure(d, step) {
@@ -997,6 +1320,10 @@
       v.card.classList.remove('sw-has-fig');
       return;
     }
+    // sew-engine §1: a drawing placed with less certainty says "probably" in plain words
+    var probably = !!(step && step.fig && typeof step.fig.confidence === 'number' && step.fig.confidence < 0.85);
+    v.figCap.hidden = !probably;
+    v.fig.setAttribute('aria-label', (probably ? 'Probably the drawing for this step' : 'The drawing for this step') + ': tap to see it large, then the whole page');
     if (v.fig.__key === ref.blobKey && !v.fig.hidden) return;
     var token = ++figToken;
     v.fig.__key = ref.blobKey;
@@ -1028,6 +1355,27 @@
     }
   }
 
+  /**
+   * Wave L: tap the step's drawing: the drawing large first (pinch to zoom), the whole page
+   * one swipe or › further (its frame outlined when the step has one).
+   */
+  function openStepDrawing(projectId, index) {
+    var p = Store.project(projectId);
+    if (!p) return;
+    var d = dataOf(p);
+    var st = d.steps[index];
+    var ref = figureRef(st);
+    if (!ref || ref.kind !== 'crop' || !(C.pageViewer && window.PageViewer)) { openStepFigure(projectId, index); return; }
+    var pageNo = typeof st.page === 'number' ? st.page : (ref.page || null);
+    var row = pageNo ? pageRow(d, pageNo) : null;
+    var pages = [{ label: 'The drawing for this step', blobKey: ref.blobKey }];
+    if (row) pages.push({ label: 'Page ' + row.n + ', the whole page', blobKey: row.blobKey, w: row.w, h: row.h });
+    try {
+      C.pageViewer({ title: stepWhere(d, index) + ' · drawing', label: 'Step drawing', pages: pages, index: 0,
+        onEmpty: function () { return 'That picture is not on this device any more: import the PDF again to bring it back.'; } });
+    } catch (e) { openStepFigure(projectId, index); }
+  }
+
   /** Gap 7: the sewist's note on a step, kept across a re-import (sew-core). */
   function openStepNote(projectId, index) {
     var p = Store.project(projectId);
@@ -1048,7 +1396,7 @@
         a.close();
         paint(Store.project(projectId));
         refreshWork();
-        C.toast(text ? 'Note saved' : 'Note removed');
+        undoable(text ? 'Note saved' : 'Note removed');
       } }
     ];
     if (st.note) {
@@ -1057,7 +1405,7 @@
         a.close();
         paint(Store.project(projectId));
         refreshWork();
-        C.toast('Note removed');
+        undoable('Note removed');
       } });
     }
     C.openSheet({
@@ -1066,7 +1414,53 @@
       build: function (b) {
         b.appendChild(C.field('Your note', area, 'Kept with this step, even if you import the pattern again.'));
         if (st.noteStale) b.appendChild(C.el('p', 'field-hint', 'The step’s text changed since you wrote this note.'));
-        window.setTimeout(function () { try { area.focus(); } catch (e) { /* ignore */ } }, 60);
+        // Wave L: photos of your own make on this step (a pocket placement, how a seam turned out).
+        if (blobsAvailable()) {
+          var strip = C.el('div', 'sw-photo-strip');
+          strip.setAttribute('aria-label', 'Your photos on this step');
+          var picker = photoPicker(function (file) {
+            C.toast('Keeping the photo…', { ms: 1400 });
+            addStepPhoto(projectId, st.id, file).then(function (k) {
+              if (!k) { C.toast('That photo could not be kept: the phone’s storage may be full. Your note is safe.'); return; }
+              C.toast('Photo kept with this step 📷');
+              drawPhotos();
+              var pr = Store.project(projectId);
+              if (pr) paint(pr);
+            });
+          });
+          var addPh = C.button('btn ghost block sw-photo-add', '📷 Add a photo of your make', 'Add a photo to this step');
+          C.on(addPh, 'click', function () { picker.click(); });
+          var drawPhotos = function () {
+            C.clear(strip);
+            var keys = stepPhotos(projectId, st.id);
+            keys.forEach(function (k, i) {
+              var cell = C.el('span', 'sw-photo-cell');
+              var open = C.button('sw-photo-thumb', null, 'Your photo ' + (i + 1) + ' of ' + keys.length + ': open it large');
+              var im = document.createElement('img');
+              im.alt = '';
+              figUrl(k).then(function (u) { if (u) im.src = u; });
+              open.appendChild(im);
+              C.on(open, 'click', function () { openPhotos(projectId, stepPhotos(projectId, st.id), i, 'Your photos · ' + stepWhere(d, index)); });
+              var del = C.button('sw-photo-del', '✕', 'Remove photo ' + (i + 1));
+              C.on(del, 'click', function () {
+                var gone = function () { removeStepPhoto(projectId, k).then(function () { drawPhotos(); var pr = Store.project(projectId); if (pr) paint(pr); }); };
+                if (typeof C.confirmSheet !== 'function') { gone(); return; }
+                C.confirmSheet({ title: 'Remove this photo?', message: 'It is deleted from this phone and cannot be brought back. Your note stays.',
+                  confirmText: 'Remove photo', danger: true }).then(function (ok) { if (ok) gone(); });
+              });
+              cell.appendChild(open);
+              cell.appendChild(del);
+              strip.appendChild(cell);
+            });
+            strip.hidden = !keys.length;
+          };
+          loadPhotos(projectId).then(drawPhotos);
+          b.appendChild(strip);
+          b.appendChild(picker);
+          b.appendChild(addPh);
+          b.appendChild(C.el('p', 'field-hint', 'Photos stay on this phone with the project and go into its backup.'));
+        }
+        if (!st.note) window.setTimeout(function () { try { area.focus(); } catch (e) { /* ignore */ } }, 60);
       },
       footer: footer
     });
@@ -1194,15 +1588,13 @@
     paint(fresh);
     refreshWork();
     if (reached && row) {
-      C.celebrate('piece');
       var rest = unitsInStep(now, Math.min(now.currentStep, now.steps.length - 1)).filter(function (u) { return u.target > 0 && u.done < u.target; });
       if (!rest.length && unitsHaveSteps(now)) {
-        C.toast(row.name + ' all made ✓ — every unit of this step is done', {
-          actionText: 'Step done', ms: 5200,
-          onAction: function () { stepDone(projectId); }
-        });
+        milestone({ kind: 'unit', name: row.name, n: row.target, of: row.target, celebrate: 'piece',
+          text: row.name + ' all made ✓ — every unit of this step is done' },
+          { text: 'Step done', run: function () { stepDone(projectId); } });
       } else {
-        C.toast(row.name + ' all made ✓');
+        milestone({ kind: 'unit', name: row.name, n: row.target, of: row.target, celebrate: 'piece', text: row.name + ' all made ✓' });
       }
     }
   }
@@ -1310,27 +1702,33 @@
       var d = dataOf(p);
       if (workSurface) workSurface.update();
       var total = d.steps.length;
-      if (!total) return { title: p.name, line: { tag: '', text: 'No steps yet. Import the pattern from the ⋯ menu.' }, say: 'No steps yet' };
+      if (!total) return { title: p.name, line: { tag: '', text: 'No steps yet. Add your pattern from the ⋯ menu.' }, say: 'No steps yet' };
       var at = Math.min(d.currentStep, total - 1);
       var st = d.steps[at];
       var w = workWhere(d, at);
       var where = stepWhere(d, at);
       var au = activeUnitOf(d);
+      // Wave L (tester #36): the seam allowance under the big step number, always on screen
+      // (it used to sit in the hint list, scrolled away sideways).
+      var su = setupOf(st, d);
+      var saWords = su && su.sa && typeof su.sa.mm === 'number' ? 'Seam ' + mmLabel(su.sa.mm, su.sa.inches, unitsOf(d, null)) : '';
       var cells = [{
-        cap: st.optional ? 'EXTRA' : 'STEP',
+        cap: st.optional ? (isTip(st) ? 'TIP' : 'EXTRA') : 'STEP',
         big: w.pos ? String(w.pos.n) : '+',
         of: w.pos ? '/ ' + w.pos.runTotal : '',
-        sub: w.pos && w.pos.cards > 1 ? 'card ' + w.pos.card + ' of ' + w.pos.cards : (st.section || ''),
-        label: where
+        sub: saWords || (w.pos && w.pos.cards > 1 ? 'card ' + w.pos.card + ' of ' + w.pos.cards : (st.section || '')),
+        label: where + (saWords ? '. ' + saWords.replace(/^Seam/, 'Seam allowance') : '')
       }];
       if (au) {
+        // tester #76: sideways the tip line can be off screen, so the count says how to count
         cells.push({ cap: String(au.unit.name).toUpperCase(), big: String(au.unit.done), of: '/ ' + au.unit.target,
-          sub: au.unit.size || '', label: au.unit.name + ', ' + au.unit.done + ' of ' + au.unit.target + ' made' });
+          sub: 'tap the space to count one' + (au.unit.size ? ' · ' + au.unit.size : ''), label: au.unit.name + ', ' + au.unit.done + ' of ' + au.unit.target + ' made' });
       }
       var hints = [];
       var setup = setupOf(st, d);
       if (setup && setup.chips) {
         setup.chips.forEach(function (c) {
+          if (c.kind === 'sa' && saWords) return;   // already under the step number
           var label = c.label;
           // The seam allowance in the pattern's own unit first, as on the step card.
           if (c.kind === 'sa' && setup.sa && typeof setup.sa.mm === 'number') {
@@ -1343,7 +1741,11 @@
         var sa = saLabel(d);
         if (sa) hints.push(sa);
       }
-      stepSizeItems(resolvedFor(p, d), st).slice(0, 3).forEach(function (it) {
+      // Wave L: the size's numbers go into the line itself ("…by 56 cm (size 42)…"); only one that
+      // could not be placed in the text stays a hint (it was half-hidden behind Next sideways).
+      var wItems = stepSizeItems(resolvedFor(p, d), st);
+      var wLine = stepTextForSize(st.text, wItems, d.size.chosen);
+      wItems.filter(function (it) { return wLine.inlined.indexOf(it) < 0; }).slice(0, 3).forEach(function (it) {
         hints.push({ text: 'Size ' + d.size.chosen + ': ' + sizeItemText(it, 26), cls: 'sw-work-size' });
       });
       if (st.note) hints.push({ text: '📝 ' + clip(st.note, 120), cls: 'sw-work-note' });
@@ -1363,7 +1765,7 @@
       return {
         title: p.name,
         cells: cells,
-        line: { tag: '', text: st.text },
+        line: { tag: '', text: wLine.text },
         hints: hints,
         next: next,
         tip: au ? 'Tap: one more ' + au.unit.name + ' · Next: step done'
@@ -1383,11 +1785,748 @@
       action('📄 The page for this step', function () { var pr = api.project(); if (pr) openStepFigure(pr.id, dataOf(pr).currentStep); });
       action('☰ Step list', function () { var pr = api.project(); if (pr) openStepsSheet(pr.id); });
     },
+    // Wave L: the pedal keys, said once per phone; and an offer (never forced) to keep the
+    // screen awake, since a phone propped by the machine must not go dark mid-seam.
+    onOpen: function () {
+      if (tipSeen('sewModeKeys')) return;
+      markTip('sewModeKeys');
+      var wakeOff = C.wake && C.wake.supported && !C.wake.isOn();
+      window.setTimeout(function () {
+        // tester #38: it vanished while she read it, and did not say that → marks the step done
+        C.toast('Tip: a page-turner pedal or → marks the step done and moves on; ← goes back. Space also marks it done.' +
+          (wakeOff ? ' Keep the screen awake?' : ''), wakeOff ? {
+          ms: 20000, actionText: 'Keep awake',
+          onAction: function () { if (!C.wake.isOn()) C.wake.toggle(); }
+        } : { ms: 15000 });
+      }, 400);
+    },
     onClose: function () {
       var p = viewProjectId ? Store.project(viewProjectId) : null;
       if (p) paint(p);
     }
   };
+
+  /* ================================================================== *
+   * 2c. Wave L (sew-ux): Get ready, cutting alternatives, the step's own
+   *     photos, chips that explain themselves, one-time tips
+   * ================================================================== */
+
+  /* ---- the project's "prep" state ----
+   * { started, ready: { size|shop|print|cut|mark: 'done'|'skip' }, alt: { pieceKey: rowId } }
+   * Kept in craftData.prep when sew-engine's normalize keeps it (probed once), else in the
+   * sewing craft settings under prep[projectId] (backed up with the settings).            */
+  var READY_KEYS = { size: 1, shop: 1, print: 1, cut: 1, mark: 1 };
+  var prepInData = null;
+  function prepKept() {
+    if (prepInData === null) {
+      try {
+        var t = S.normalize({ prep: { started: true, ready: { cut: 'skip' } } });
+        prepInData = !!(t && t.prep && t.prep.started === true && t.prep.ready && t.prep.ready.cut === 'skip');
+      } catch (e) { prepInData = false; }
+    }
+    return prepInData;
+  }
+  function cleanPrep(x) {
+    var out = { started: false, ready: {}, alt: {} };
+    if (!x || typeof x !== 'object') return out;
+    out.started = x.started === true;
+    if (x.ready && typeof x.ready === 'object') {
+      Object.keys(x.ready).forEach(function (k) {
+        if (READY_KEYS[k] && (x.ready[k] === 'done' || x.ready[k] === 'skip')) out.ready[k] = x.ready[k];
+      });
+    }
+    if (x.alt && typeof x.alt === 'object') {
+      Object.keys(x.alt).slice(0, 60).forEach(function (k) {
+        if (typeof x.alt[k] === 'string' && x.alt[k] && k.length <= 80) out.alt[k] = x.alt[k].slice(0, 60);
+      });
+    }
+    return out;
+  }
+  function prepOf(p) {
+    if (!p) return cleanPrep(null);
+    var all = settings().prep;
+    // kept in craftData once sew-engine's normalize keeps it; a project from before still reads the settings copy
+    if (prepKept() && p.craftData && p.craftData.prep) return cleanPrep(p.craftData.prep);
+    return cleanPrep(all && typeof all === 'object' ? all[p.id] : null);
+  }
+  /** One write of the prep state (an undo step when it lives in craftData). */
+  function setPrep(projectId, fn) {
+    if (!Store.project(projectId)) return;
+    if (prepKept()) {
+      var start = prepOf(Store.project(projectId));
+      edit(projectId, function (d) { var x = cleanPrep(d.prep || start); fn(x); d.prep = x; }, 'prep', { quiet: true });
+      return;
+    }
+    var all = settings().prep;
+    var copy = {};
+    if (all && typeof all === 'object') {
+      Object.keys(all).forEach(function (k) { if (Store.project(k)) copy[k] = cleanPrep(all[k]); });
+    }
+    var x = cleanPrep(copy[projectId]);
+    fn(x);
+    copy[projectId] = x;
+    setSetting('prep', copy);
+    emitChange(projectId, 'prep');
+  }
+
+  /* ---- cutting rows that apply to one version only ("Curvy size only", "Long sleeve view") ----
+   * The app cannot know what such a row replaces (Shannon's robe lists "Main Cuddle",
+   * "Curvy size only" and "Cuddle" fronts: two are fabrics, one is a version), so it never
+   * guesses: each such row asks once, "making it?", and a row the sewist is not making is
+   * left out of the count. prep.alt[rowId] = 'no' | 'yes'.                               */
+  var ALT_RE = /\bonly\b|\bview\b|\bversion\b|\boption(?:al)?\b|\b(?:long|short)\s+(?:sleeves?|cuffs?|version|length)\b|\bif\s+(?:you|making)\b|\bstyle\s+[a-z0-9]\b/i;
+  function altGroups(d) {
+    var out = [];
+    d.cutting.forEach(function (r, i) {
+      // a row the engine already placed in a "one of these" group is asked about there
+      if (r.parentId || r.alt || !ALT_RE.test(r.note || '')) return;
+      out.push({ key: r.id, piece: r.piece, rows: [{ id: r.id, index: i, label: r.note, row: r }] });
+    });
+    return out;
+  }
+  /**
+   * Wave L, round 2: sew-engine's "one of these" groups (Sewing.altGroups: "Curvy size or Regular
+   * size?", with what each option replaces), chosen once into craftData.cutChoice. [] when the
+   * engine has none for this pattern (or no such function).
+   */
+  function engineAlts(d) {
+    if (typeof S.altGroups !== 'function') return [];
+    try { return (S.altGroups(d) || []).filter(function (g) { return g && g.options && g.options.length > 1; }); } catch (e) { return []; }
+  }
+  /** { rowId: true } for the rows this make does not need (an option not chosen, a version not made). */
+  function cutSkipped(p, d) {
+    var prep = prepOf(p), off = {};
+    engineAlts(d).forEach(function (g) {
+      g.options.forEach(function (o) {
+        if (o.key === g.chosen) return;
+        o.rows.forEach(function (r) { var row = typeof r === 'number' ? d.cutting[r] : null; off[row ? row.id : r] = true; });
+      });
+    });
+    altGroups(d).forEach(function (g) { if (prep.alt[g.key] === 'no') off[g.key] = true; });
+    // a subcut follows its strip
+    d.cutting.forEach(function (r) { if (r.parentId && off[r.parentId]) off[r.id] = true; });
+    return off;
+  }
+  /** S.cutTotals over the rows this make needs (alternatives not chosen are left out). */
+  function cutTotalsMine(p, d) {
+    var off = cutSkipped(p, d);
+    var keep = d.cutting.filter(function (r) { return !off[r.id]; });
+    return S.cutTotals({ cutting: keep, cutChoice: d.cutChoice });
+  }
+  function cutLineMine(p, d) {
+    var t = cutTotalsMine(p, d);
+    return t.cut + ' of ' + plural(t.total, 'piece') + ' cut';
+  }
+
+  /* ---- Get ready: the sewist's real order before the first step ---- */
+  function readySteps(p, d) {
+    var voc = vocabOf(d), prep = prepOf(p), out = [];
+    function state(key, auto) { return auto ? 'done' : (prep.ready[key] || 'todo'); }
+    if (voc.showSizes && (d.size.sizeLabels.length || d.measurements.body.length || chartOf(d))) {
+      out.push({ key: 'size', icon: '📏', label: 'Pick your size', auto: !!d.size.chosen,
+        state: state('size', !!d.size.chosen),
+        sub: d.size.chosen ? 'Size ' + d.size.chosen + ': its numbers show on every step'
+          : 'Your measurements, the pattern’s own rule and a suggestion',
+        run: function () { openSizeSheet(p.id); } });
+    }
+    if (d.fabric.length || d.notions.length) {
+      var nd = notionsDone(d);
+      var bits = [];
+      if (d.fabric.length) bits.push(plural(d.fabric.length, 'fabric'));
+      if (d.notions.length) bits.push(nd + ' of ' + d.notions.length + ' notions ready');
+      var fx = extrasFind(p, /^fabric$/);
+      out.push({ key: 'shop', icon: '🛍️', label: 'Fabric and notions', auto: false,
+        state: state('shop', false),
+        sub: bits.join(' · ') + ' · the shopping list',
+        run: function () {
+          var pr = Store.project(p.id) || p;
+          if (!(fx && extrasOpen(fx.id, pr, {}))) openNotionsSheet(p.id);
+        } });
+    }
+    if (d.kind !== 'quilt' || d.sheet) {
+      var taped = false;
+      if (d.sheet && d.sheet.tiles && d.sheet.tiles.tiles && d.sheet.tiles.tiles.length) {
+        taped = d.sheet.tiles.tiles.every(function (x) { return d.sheet.taped && d.sheet.taped[x.label]; });
+      }
+      out.push({ key: 'print', icon: '🖨️', label: 'Print and tape the pattern', auto: taped,
+        state: state('print', taped),
+        sub: d.sheet ? sheetLine(d.sheet) + ' · print at 100% (Actual size)' : 'Print at 100% (Actual size). Add the pattern-sheet PDF for its test square, tiles and pieces',
+        run: function () { if (d.sheet) openSheetView(p.id); else openAddSheet(p.id); } });
+    } else {
+      // tester #52: a quilt whose booklet prints template pages ("Print … pages 13-17 at 100%")
+      var tpl = templatePages(d);
+      if (tpl) {
+        var tplWords = 'page' + (tpl.from === tpl.to ? ' ' + tpl.from : 's ' + tpl.from + '–' + tpl.to);
+        out.push({ key: 'print', icon: '🖨️', label: 'Print the templates', auto: false, state: state('print', false),
+          sub: tplWords.charAt(0).toUpperCase() + tplWords.slice(1) + ' at ' + (tpl.scale || '100%') + ' (Actual size); ' +
+            (tpl.check ? 'check the ' + tpl.check + ' before cutting' : 'measure the test square before cutting'),
+          run: function () {
+            if (pageRow(d, tpl.from)) openPageViewer(p.id, tpl.from);
+            else C.toast('The templates are on ' + tplWords + ' of the booklet: print them from the PDF at 100%.', { ms: 5200 });
+          } });
+      }
+    }
+    // tester #18: Cut is always a stage of a garment or a bag, even before the list exists.
+    if (!d.cutting.length && d.kind !== 'quilt') {
+      out.push({ key: 'cut', icon: '✂️', label: 'Cut the pieces', auto: false, state: state('cut', false),
+        sub: d.sheet ? 'Use the pattern sheet’s pieces as your cutting list' : (cutEmptyWords(d) || 'Add the pattern-sheet PDF to list the pieces, or add them yourself'),
+        run: function () { if (d.sheet) openSheetView(p.id); else openCuttingSheet(p.id); } });
+    }
+    if (d.cutting.length) {
+      var t = cutTotalsMine(p, d);
+      var board = extrasFind(p, /^board$/);
+      out.push({ key: 'cut', icon: '✂️', label: d.kind === 'quilt' ? 'Cut the fabric' : 'Cut the pieces', auto: t.total > 0 && t.cut >= t.total,
+        state: state('cut', t.total > 0 && t.cut >= t.total),
+        sub: cutLineMine(p, d),
+        run: function () {
+          var pr = Store.project(p.id) || p;
+          if (!(board && extrasOpen(board.id, pr, {}))) openCuttingSheet(p.id);
+        } });
+    }
+    if (d.kind !== 'quilt') {
+      out.push({ key: 'mark', icon: '🖍️', label: 'Mark the pieces', auto: false, state: state('mark', false),
+        sub: d.kind === 'bag' ? 'Pocket, strap and magnet placements, before you unpin'
+          : 'Notches, darts and dots, before you unpin the pattern',
+        run: null });
+    }
+    return out;
+  }
+  /**
+   * { from, to } when the booklet says to print template pages ("Print all the template patterns
+   * (pages 13-17) at 100%"), else null. sew-engine's own field wins when it lands
+   * (`craftData.templatePages` / `Sewing.readyStages`).
+   */
+  function templatePages(d) {
+    if (d.templatePages && typeof d.templatePages.from === 'number') return d.templatePages;
+    // sew-engine §4e: Sewing.prepNeeds reads the booklet's own printing sentence
+    if (typeof S.prepNeeds === 'function') {
+      try {
+        var pn = S.prepNeeds(d);
+        if (pn && pn.print && pn.print.pages && pn.print.pages.length) {
+          // a test square is small: "21 1/2" square" is a cut piece, not the check (Harmony)
+          var chk = pn.print.check || null;
+          if (chk && !/test/i.test(chk)) {
+            var cm = /^(\d+(?:\.\d+)?)(?:\s+(\d)\/(\d))?\s*(cm)?/i.exec(chk);
+            var v = cm ? +cm[1] + (cm[2] ? +cm[2] / +cm[3] : 0) : 99;
+            if (cm && cm[4] ? v > 10 : v > 4) chk = null;
+          }
+          return { from: pn.print.pages[0], to: pn.print.pages[pn.print.pages.length - 1], check: chk, scale: pn.print.scale || '100%' };
+        }
+      } catch (e) { /* the app's own reading below */ }
+    }
+    var t = (d.steps || []).map(function (s) { return s.text; }).join('\n') + '\n' + (d.sourceText || '').slice(0, 20000);
+    var m = /\btemplates?\b[^.]{0,80}?\bpages?\s*(\d{1,3})(?:\s*(?:-|–|to|through)\s*(\d{1,3}))?/i.exec(t) ||
+      /\bpages?\s*(\d{1,3})(?:\s*(?:-|–|to)\s*(\d{1,3}))?[^.]{0,40}\btemplates?\b/i.exec(t);
+    if (!m) return null;
+    var a = +m[1], b = m[2] ? +m[2] : a;
+    if (!(a >= 1 && b >= a && b - a < 30)) return null;
+    return { from: a, to: b };
+  }
+
+  /** sew-engine's sentence for a Cut stage with no pieces read yet, or ''. */
+  function cutEmptyWords(d) {
+    if (typeof S.prepNeeds !== 'function') return '';
+    try { var pn = S.prepNeeds(d); return pn && pn.cut && pn.cut.empty ? String(pn.cut.empty) : ''; } catch (e) { return ''; }
+  }
+
+  function readyCount(list) {
+    var n = 0;
+    list.forEach(function (r) { if (r.state !== 'todo') n++; });
+    return n;
+  }
+  /** The Get ready card replaces the progress strip until the sewist starts. */
+  function showReadyCard(p, d) {
+    if ((!d.steps.length && !d.sheet) || stepsDone(d) > 0 || d.currentStep > 0) return false;
+    if (prepOf(p).started) return false;
+    var list = readySteps(p, d);
+    return list.length > 0 && readyCount(list) < list.length + 1;
+  }
+
+  function paintReady(p, d) {
+    var v = view;
+    var show = showReadyCard(p, d);
+    v.ready.hidden = !show;
+    v.progress.hidden = show;
+    if (!show) return;
+    var list = readySteps(p, d);
+    var n = readyCount(list);
+    v.readyCount.textContent = n + ' of ' + list.length + ' ready';
+    C.clear(v.readyStages);
+    list.forEach(function (r) {
+      var mark = r.state === 'done' ? '✓ ' : (r.state === 'skip' ? '– ' : '');
+      var li = C.el('li', 'sw-ready-stage sw-ready-' + r.state);
+      li.appendChild(C.el('span', null, mark + READY_SHORT[r.key]));
+      // the state in words for a screen reader (the ✓ / – alone is not enough)
+      li.appendChild(C.el('span', 'sw-sr', ', ' + (r.state === 'done' ? 'done' : (r.state === 'skip' ? 'skipped' : 'to do'))));
+      v.readyStages.appendChild(li);
+    });
+    v.readyOpen.setAttribute('aria-label', 'Get ready: ' + n + ' of ' + list.length + ' ready. Open the list');
+  }
+  var READY_SHORT = { size: 'Size', shop: 'Fabric', print: 'Print', cut: 'Cut', mark: 'Mark' };
+
+  /** The Get ready sheet: one row per stage, each done or skipped with one tap, never forced. */
+  function openReadySheet(projectId) {
+    var p = Store.project(projectId);
+    if (!p) return;
+    var api = C.openSheet({
+      title: 'Get ready',
+      cls: 'sheet-sewing sw-ready-sheet',
+      build: function (body) { render(body); },
+      footer: [
+        { text: 'Close', cls: 'btn ghost', onClick: function (a) { a.close(); } },
+        { text: 'Start sewing', cls: 'btn primary', onClick: function (a) {
+          setPrep(projectId, function (x) { x.started = true; });
+          a.close();
+          var pr = Store.project(projectId);
+          if (pr) paint(pr);
+          C.toast('Step 1 is on screen. Get ready stays in ⋯', { ms: 3200 });
+          C.announce('Started. ' + (pr ? stepWhere(dataOf(pr), dataOf(pr).currentStep) : ''));
+        } }
+      ]
+    });
+    function render(body) {
+      C.clear(body);
+      var proj = Store.project(projectId);
+      if (!proj) { api.close(); return; }
+      var d = dataOf(proj);
+      var list = readySteps(proj, d);
+      body.appendChild(C.el('p', 'sw-ready-lead', 'The usual order before you sew. Do each one, skip it, or start sewing whenever you like.'));
+      if (!list.length) {
+        body.appendChild(C.el('p', 'muted', 'Nothing to get ready for this pattern: start sewing.'));
+        return;
+      }
+      var ol = C.el('ol', 'sw-ready-list');
+      list.forEach(function (r, i) {
+        var li = C.el('li', 'sw-ready-item sw-ready-' + r.state);
+        li.setAttribute('data-ready', r.key);
+        var main = C.button('sw-ready-main', null, r.label + (r.run ? ': open' : ''));
+        main.setAttribute('data-focus-key', 'ready-' + r.key);
+        var num = C.el('span', 'sw-ready-num', r.state === 'done' ? '✓' : (r.state === 'skip' ? '–' : String(i + 1)));
+        num.setAttribute('aria-hidden', 'true');
+        main.appendChild(num);
+        var txt = C.el('span', 'sw-ready-text');
+        txt.appendChild(C.el('span', 'sw-ready-label', r.icon + ' ' + r.label));
+        txt.appendChild(C.el('span', 'sw-ready-sub', r.sub));
+        main.appendChild(txt);
+        if (r.run) main.appendChild(C.el('span', 'sw-mini-go', '›'));
+        main.setAttribute('aria-label', r.label + ', ' + (r.state === 'done' ? 'done' : (r.state === 'skip' ? 'skipped' : 'to do')) +
+          '. ' + r.sub + (r.run ? '. Opens it' : ''));
+        C.on(main, 'click', function () {
+          if (r.run) { r.run(); return; }
+          toggle(r, 'done');
+        });
+        li.appendChild(main);
+        var acts = C.el('div', 'sw-ready-acts');
+        if (r.auto) {
+          acts.appendChild(C.el('span', 'sw-ready-auto', '✓ Done, from what you ticked'));
+        } else {
+          var done = C.button('chip sw-ready-done' + (r.state === 'done' ? ' on' : ''), r.state === 'done' ? '✓ Done' : 'Mark done',
+            r.label + (r.state === 'done' ? ': done. Tap to undo' : ': mark done'));
+          done.setAttribute('aria-pressed', r.state === 'done' ? 'true' : 'false');
+          done.setAttribute('data-focus-key', 'ready-done-' + r.key);
+          C.on(done, 'click', function () { toggle(r, 'done'); });
+          var skip = C.button('chip sw-ready-skip' + (r.state === 'skip' ? ' on' : ''), r.state === 'skip' ? 'Skipped' : 'Skip',
+            r.label + (r.state === 'skip' ? ': skipped. Tap to undo' : ': skip it'));
+          skip.setAttribute('aria-pressed', r.state === 'skip' ? 'true' : 'false');
+          skip.setAttribute('data-focus-key', 'ready-skip-' + r.key);
+          C.on(skip, 'click', function () { toggle(r, 'skip'); });
+          acts.appendChild(done);
+          acts.appendChild(skip);
+        }
+        li.appendChild(acts);
+        ol.appendChild(li);
+      });
+      body.appendChild(ol);
+      var n = readyCount(list);
+      body.appendChild(C.el('p', 'field-hint sw-ready-foot', n >= list.length
+        ? 'All ready. Start sewing: step 1 is waiting.'
+        : n + ' of ' + list.length + ' ready. Nothing here blocks you: start sewing at any time.'));
+    }
+    function toggle(r, what) {
+      setPrep(projectId, function (x) { x.ready[r.key] = x.ready[r.key] === what ? undefined : what; if (!x.ready[r.key]) delete x.ready[r.key]; });
+      C.fb('tap');
+      C.announce(r.label + (what === 'done' ? ' done' : ' skipped'));
+      var body = api && api.dialog && api.dialog.querySelector('.sheet-body');
+      if (body) {
+        if (C.preserveFocus) C.preserveFocus(function () { render(body); }); else render(body);
+      }
+      var pr = Store.project(projectId);
+      if (pr) paint(pr);
+    }
+    // A sheet opened from a row (size, fabric, board) changes what is ready: repaint on return.
+    var off = onChangeSub(function (e) {
+      if (e.projectId !== projectId || e.what === 'prep') return;
+      var body = api && api.dialog && api.dialog.querySelector('.sheet-body');
+      if (!body || !api.dialog.open) { off(); return; }
+      if (C.preserveFocus) C.preserveFocus(function () { render(body); }); else render(body);
+    });
+    return api;
+  }
+  function onChangeSub(fn) {
+    changeListeners.push(fn);
+    return function () { var i = changeListeners.indexOf(fn); if (i >= 0) changeListeners.splice(i, 1); };
+  }
+
+  /* ---- the step's own photos (your make, not the booklet's): BlobStore p:<id>:stepphoto:<stepId>:<t> ---- */
+  var photoCache = {};          // projectId -> { stepId: [keys] }
+  var photoLoading = {};
+  function photoPrefix(projectId, stepId) { return 'p:' + projectId + ':stepphoto:' + (stepId ? stepId + ':' : ''); }
+  function loadPhotos(projectId) {
+    if (photoCache[projectId]) return Promise.resolve(photoCache[projectId]);
+    if (!blobsAvailable() || typeof window.BlobStore.keys !== 'function') return Promise.resolve({});
+    if (photoLoading[projectId]) return photoLoading[projectId];
+    photoLoading[projectId] = window.BlobStore.keys(photoPrefix(projectId)).then(function (keys) {
+      var by = {};
+      (keys || []).sort().forEach(function (k) {
+        var rest = k.slice(photoPrefix(projectId).length);
+        var sid = rest.split(':')[0];
+        if (!sid) return;
+        (by[sid] = by[sid] || []).push(k);
+      });
+      photoCache[projectId] = by;
+      delete photoLoading[projectId];
+      return by;
+    }, function () { delete photoLoading[projectId]; return {}; });
+    return photoLoading[projectId];
+  }
+  function stepPhotos(projectId, stepId) {
+    var c = photoCache[projectId];
+    return c && c[stepId] ? c[stepId].slice() : [];
+  }
+  /** Scale a photo (longest side 1280, JPEG) and keep it; resolves the key or null. */
+  function storeImage(key, file) {
+    if (!file || !blobsAvailable()) return Promise.resolve(null);
+    return new Promise(function (res) {
+      var url = URL.createObjectURL(file);
+      var im = new Image();
+      im.onload = function () {
+        URL.revokeObjectURL(url);
+        var s = Math.min(1, 1280 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1));
+        var cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(im.naturalWidth * s));
+        cv.height = Math.max(1, Math.round(im.naturalHeight * s));
+        cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+        cv.toBlob(function (blob) {
+          cv.width = cv.height = 0;
+          if (!blob) { res(null); return; }
+          window.BlobStore.put(key, blob).then(function (ok) { res(ok === false ? null : key); }, function () { res(null); });
+        }, 'image/jpeg', 0.85);
+      };
+      im.onerror = function () { URL.revokeObjectURL(url); res(null); };
+      im.src = url;
+    });
+  }
+  function addStepPhoto(projectId, stepId, file) {
+    var key = photoPrefix(projectId, stepId) + Date.now().toString(36);
+    return storeImage(key, file).then(function (k) {
+      if (!k) return null;
+      delete photoCache[projectId];
+      return loadPhotos(projectId).then(function () { emitChange(projectId, 'photo'); return k; });
+    });
+  }
+  function removeStepPhoto(projectId, key) {
+    if (!blobsAvailable()) return Promise.resolve();
+    return Promise.resolve(window.BlobStore['delete'](key)).then(function () {
+      delete photoCache[projectId];
+      if (figUrls[key]) { try { URL.revokeObjectURL(figUrls[key]); } catch (e) { /* ignore */ } delete figUrls[key]; }
+      return loadPhotos(projectId);
+    }).then(function () { emitChange(projectId, 'photo'); });
+  }
+  function photoPicker(onFile) {
+    var input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.setAttribute('capture', 'environment');
+    input.className = 'sw-photo-input';
+    input.setAttribute('aria-hidden', 'true');
+    input.tabIndex = -1;
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      input.value = '';
+      if (f) onFile(f);
+    });
+    return input;
+  }
+  function openPhotos(projectId, keys, index, title) {
+    if (!keys.length || !(C.pageViewer && window.PageViewer)) return;
+    C.pageViewer({ title: title || 'Your photos', pages: keys.map(function (k, i) { return { label: 'Your photo ' + (i + 1) + ' of ' + keys.length, blobKey: k }; }), index: index || 0 });
+  }
+
+  /* ---- set-up chips that explain themselves (tap) ---- */
+  function chipExplain(kind, label, setup, d) {
+    var amt = String(label || '').replace(/^[A-Za-z]+\s+/, '');
+    switch (kind) {
+      case 'trim': return { title: label, text: 'Trim: after sewing, cut the seam allowance down to ' + amt.replace(/^to\s+/i, '') + ', so the seam lies flat and curves and corners turn out neatly. Cut beside the stitching, never through it.' };
+      case 'topstitch':
+        if (/^under/i.test(label)) return { title: label, text: 'Understitch: stitch the seam allowance to the facing or lining, close to the seam (' + amt + '), so the facing rolls to the inside and stays there.' };
+        if (/^edge/i.test(label)) return { title: label, text: 'Edgestitch: a line of stitching very close to the edge (' + amt + ') on the right side. It shows, so go slowly; many sewists lengthen the stitch a little.' };
+        if (/^baste/i.test(label)) return { title: label, text: 'Baste: long temporary stitches (' + amt + ') that hold the layers until the real seam is sewn. Easy to unpick.' };
+        return { title: label, text: 'Topstitch: a line of stitching on the right side, ' + amt + ' from the edge or seam. It shows, so go slowly; many sewists lengthen the stitch a little.' };
+      case 'foot':
+        return { title: label, text: (setup && setup.footWhy && setup.footWhy !== 'the step names it')
+          ? 'A suggestion, not the pattern’s words: ' + setup.footWhy + '. Use whichever foot you like.'
+          : 'The step names this presser foot.' };
+      case 'nap': {
+        var notes = [];
+        try { notes = S.napNotes && d && d.sourceText ? S.napNotes(d.sourceText) : []; } catch (e) { notes = []; }
+        return { title: 'Nap direction', text: 'Fabric with a pile (velvet, minky, corduroy) or a one-way print looks different upside down. Lay every piece with the nap running the same way.' +
+          (notes.length ? ' The pattern says: “' + clip(notes[0].text, 200) + '”' : '') };
+      }
+      case 'press': return { title: 'Press', text: 'Press: lift and lower the iron (do not slide it) on the seam, usually open or to one side as the step says. A pressed seam makes the next step easier.' };
+      case 'fuse': return { title: 'Fuse', text: 'Fuse: glue side of the interfacing to the wrong side of the fabric, then press firmly without sliding, about 10 to 15 seconds a spot. The product’s own instructions win.' };
+      default: return null;
+    }
+  }
+  function openChipExplain(info) {
+    if (!info) return;
+    C.openSheet({
+      title: info.title,
+      cls: 'sheet-sewing sw-explain-sheet',
+      build: function (b) { b.appendChild(C.el('p', 'sw-explain-text', info.text)); },
+      footer: [{ text: 'OK', cls: 'btn primary', onClick: function (a) { a.close(); } }]
+    });
+  }
+
+  /** A reversible action's toast, with the shell's 44 px Undo (ctx.undoToast, 6 s). */
+  function undoable(msg) {
+    if (C && typeof C.undoToast === 'function') {
+      try { C.undoToast(msg, function () { if (Store.undo()) { C.fb('undo'); sayUndone(); } C.render(); }); return; } catch (e) { /* plain toast */ }
+    }
+    if (C) C.toast(msg);
+  }
+
+  /** "Undone · Finished step 4: Sew the darts…": the toast says what came back (counter-ux §1 item 16). */
+  function sayUndone() {
+    var what = null;
+    try { var u = typeof Store.lastUndone === 'function' ? Store.lastUndone() : null; what = u && u.label; } catch (e) { what = null; }
+    var msg = what ? 'Undone · ' + clip(what, 70) : 'Undone';
+    C.toast(msg);
+    C.announce(msg);
+  }
+
+  /* ---- one-time tips (once per phone, kept in the sewing craft settings) ---- */
+  function tipSeen(id) {
+    var t = settings().tipsSeen;
+    return !!(t && typeof t === 'object' && t[id]);
+  }
+  function markTip(id) {
+    var t = settings().tipsSeen;
+    var copy = {};
+    if (t && typeof t === 'object') Object.keys(t).forEach(function (k) { copy[k] = !!t[k]; });
+    copy[id] = true;
+    setSetting('tipsSeen', copy);
+  }
+
+  /* ---- celebrations: half-way, and a finished make with a photo ---- */
+  function madeKey(projectId) { return 'p:' + projectId + ':made'; }
+  function openFinishedSheet(projectId) {
+    var p = Store.project(projectId);
+    if (!p) return;
+    var d = dataOf(p);
+    var picker = photoPicker(function (file) {
+      storeImage(madeKey(projectId), file).then(function (k) {
+        if (!k) { C.toast('That photo could not be kept: the phone’s storage may be full. Your project is safe.'); return; }
+        delete figUrls[madeKey(projectId)];
+        milestone({ kind: 'photo', text: 'Photo of your make kept with the project 📸', celebrate: 'piece' });
+        api.close();
+      });
+    });
+    var api = C.openSheet({
+      title: 'Finished! 🎉',
+      cls: 'sheet-sewing sw-finished-sheet',
+      build: function (b) {
+        var ps = S.printedSteps(d.steps);
+        b.appendChild(C.el('p', 'sw-finished-lead', 'Every step of “' + p.name + '” is done' +
+          (ps.total ? ' (' + plural(ps.total, 'step') + ')' : '') + '. The project is marked finished.'));
+        if (blobsAvailable()) {
+          b.appendChild(picker);
+          var add = C.button('btn primary block', '📷 Add a photo of your make');
+          C.on(add, 'click', function () { picker.click(); });
+          b.appendChild(add);
+          b.appendChild(C.el('p', 'field-hint', 'Kept on this phone with the project, in its backup, and used for “Share a picture”.'));
+        }
+      },
+      footer: [{ text: 'Not now', cls: 'btn ghost', onClick: function (a) { a.close(); } }]
+    });
+  }
+
+  /* ---- Wave L (sew-engine §4c): reading the booklet's picture pages later, from the step screen ---- */
+  function pictureplan(d) {
+    if (typeof S.pictureTextPlan !== 'function') return null;
+    try { var pl = S.pictureTextPlan(d); return pl && pl.can !== 'none' ? pl : null; } catch (e) { return null; }
+  }
+  function openPictureReader(projectId) {
+    var p = Store.project(projectId);
+    if (!p) return;
+    var d = dataOf(p);
+    var plan = pictureplan(d);
+    C.openSheet({
+      title: 'Picture pages',
+      cls: 'sheet-sewing sw-picture-sheet',
+      build: function (b) {
+        if (!plan) { b.appendChild(C.el('p', 'muted', 'Every page had text the app could read.')); return; }
+        b.appendChild(C.el('p', 'sw-ready-lead', plan.why));
+        if (plan.can === 'now' && C.ocr && typeof C.ocr.offerButton === 'function' && typeof S.withPageText === 'function' &&
+            (typeof C.ocr.available !== 'function' || C.ocr.available())) {
+          var ob = C.ocr.offerButton({
+            text: 'Read the ' + plural(plan.kept.length, 'picture page') + ' on this phone',
+            reason: 'What is read is added to the pattern text and marked "read from a picture — check it".',
+            onReady: function (Ocr) { readKeptPages(projectId, plan.kept, Ocr); }
+          });
+          if (ob) b.appendChild(ob);
+        } else if (plan.can === 'needs-pdf') {
+          var again = C.button('btn primary block', 'Choose the PDF again');
+          C.on(again, 'click', function () { C.closeAllSheets && C.closeAllSheets(); openImportSheet(projectId); });
+          b.appendChild(again);
+        }
+      },
+      footer: [{ text: 'Close', cls: 'btn ghost', onClick: function (a) { a.close(); } }]
+    });
+  }
+  function readKeptPages(projectId, pages, Ocr) {
+    var p = Store.project(projectId);
+    if (!p || !Ocr || typeof Ocr.recognize !== 'function' || !blobsAvailable()) return;
+    var d = dataOf(p);
+    var text = d.sourceText || '';
+    var done = [];
+    C.toast('Reading ' + plural(pages.length, 'page') + '…', { ms: 2600 });
+    var chain = Promise.resolve();
+    pages.forEach(function (n) {
+      chain = chain.then(function () {
+        var row = pageRow(d, n);
+        if (!row) return null;
+        return window.BlobStore.get(row.blobKey).then(function (blob) {
+          if (!blob) return null;
+          return Ocr.recognize(blob, {}).then(function (res) {
+            var lines = (res && res.lines ? res.lines : []).map(function (l) { return l && l.text; }).filter(Boolean);
+            if (!lines.length) return;
+            text = S.withPageText(text, n, lines.join('\n'));
+            done.push(n);
+          });
+        });
+      }, function () { /* a page that does not read is skipped */ });
+    });
+    chain.then(function () {
+      try { if (typeof Ocr.terminate === 'function') Ocr.terminate(); } catch (e) { /* ignore */ }
+      if (!done.length) { C.toast('No text could be read from those pages. Nothing was changed.'); return; }
+      var next = null;
+      try { next = S.toCraftData(S.parse(text, {}), Store.project(projectId).craftData); } catch (e) { next = null; }
+      if (!next) { C.toast('That text could not be read as a pattern. Nothing was changed.'); return; }
+      var pt = next.pictureText || d.pictureText || { pages: pages, total: 0, read: [] };
+      pt.read = (pt.read || []).concat(done);
+      next.pictureText = pt;
+      Store.updateCraftData(projectId, function () { return next; });
+      C.render();
+      undoable('Read ' + plural(done.length, 'picture page') + ': check what came from them (read from a picture)');
+    });
+  }
+
+  /* ---- "where was I": coming back after a break (8 hours or more), said once per opening ---- */
+  function welcomeBack(p) {
+    var d = dataOf(p);
+    if (!d.steps.length || !stepsDone(d)) return;
+    var t = Date.parse(p.updatedAt || '');
+    if (!isFinite(t) || Date.now() - t < 8 * 3600 * 1000) return;
+    var days = Math.floor((Date.now() - t) / 86400000);
+    var when = days <= 0 ? 'earlier today' : (days === 1 ? 'yesterday' : days + ' days ago');
+    var at = Math.min(d.currentStep, d.steps.length - 1);
+    var msg = 'Welcome back: ' + stepWhere(d, at).replace(/, card.*$/, '') + ' (last sewn ' + when + ')';
+    window.setTimeout(function () {
+      if (viewProjectId !== p.id) return;
+      C.toast(msg, { ms: 4200 });
+      C.announce(msg);
+    }, 300);
+  }
+
+  /* ---- Wave L: the project's History (shell-ux §10, def.history): where it stands, then day by day ---- */
+  function historyWords(e) {
+    var t = String(e.label || '');
+    var m = /^Counted (\d+) (?:cuts?|pieces?) of (.+)$/.exec(t);
+    if (m) return 'Cut ' + m[1] + ' × ' + m[2];
+    m = /^Counted (-?\d+) units? of (.+)$/.exec(t);
+    if (m) return (+m[1] < 0 ? 'Took ' + (-m[1]) + ' off ' : 'Made ' + m[1] + ' × ') + m[2];
+    return t.replace(/^Finished Optional extra/, 'Finished an optional extra');
+  }
+  function dayWord(t) {
+    var d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    var day = new Date(t); day.setHours(0, 0, 0, 0);
+    var diff = Math.round((d0 - day) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    try { return day.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }); } catch (e) { return day.toDateString(); }
+  }
+  function renderHistory(body, project, ctx) {
+    var c = ctx || C;
+    if (!c || !project) return false;
+    var p = Store.project(project.id) || project;
+    var d = dataOf(p);
+    var box = c.el('div', 'sw-history');
+    // Where it stands, in the sewist's words.
+    var stand = c.el('section', 'card sw-history-now');
+    stand.appendChild(c.el('div', 'sw-group-head', 'Where it stands'));
+    var bits = [];
+    var ps = S.printedSteps(d.steps);
+    if (ps.total) bits.push(S.printedDone(d.steps, ps) + ' of ' + plural(ps.total, 'step') + ' done');
+    if (d.cutting.length) bits.push(cutLineMine(p, d));
+    var unitsMade = 0, unitsAll = 0;
+    d.units.forEach(function (u) { unitsMade += Math.min(u.done, u.target || u.done); unitsAll += u.target; });
+    if (unitsAll) bits.push(unitsMade + ' of ' + plural(unitsAll, 'unit') + ' made');
+    if (d.size.chosen) bits.push('size ' + d.size.chosen);
+    if (d.fitting && d.fitting.length) bits.push(plural(d.fitting.length, 'fitting change') + ' noted');
+    var ul = c.el('ul', 'sw-history-list');
+    (bits.length ? bits : ['Nothing done yet']).forEach(function (b) { ul.appendChild(c.el('li', null, b)); });
+    stand.appendChild(ul);
+    box.appendChild(stand);
+    // Day by day: the journal (steps, cuts, units) and the fitting log's dated entries.
+    var rows = [];
+    var j = [];
+    try { j = typeof Store.journal === 'function' ? (Store.journal(p.id, { limit: 200 }) || []) : []; } catch (e) { j = []; }
+    j.forEach(function (e) { if (e && e.at && e.label) rows.push({ at: e.at, text: historyWords(e) }); });
+    (d.fitting || []).forEach(function (f) {
+      var t = Date.parse(f.date || '');
+      if (!isFinite(t)) return;
+      rows.push({ at: t, text: 'Fitting: ' + [f.at, f.amount ? (f.amount.value > 0 ? '+' : '') + f.amount.value + ' ' + f.amount.unit : '', f.piece].filter(Boolean).join(' · ') + (f.why ? ' (' + f.why + ')' : '') });
+    });
+    rows.sort(function (a, b) { return b.at - a.at; });
+    if (!rows.length) {
+      box.appendChild(c.el('p', 'muted', 'Nothing recorded yet. Each step you finish, piece you cut and fitting you note shows up here, day by day.'));
+    } else {
+      var lastDay = '', list = null;
+      rows.slice(0, 200).forEach(function (r) {
+        var w = dayWord(r.at);
+        if (w !== lastDay) {
+          lastDay = w;
+          box.appendChild(c.el('div', 'sw-group-head sw-history-day', w));
+          list = c.el('ul', 'sw-history-list');
+          box.appendChild(list);
+        }
+        var li = c.el('li', null, r.text);
+        var tm = '';
+        try { tm = new Date(r.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); } catch (e) { tm = ''; }
+        if (tm) li.appendChild(c.el('span', 'sw-history-time', ' · ' + tm));
+        list.appendChild(li);
+      });
+    }
+    if (p.createdAt) {
+      var made = Date.parse(p.createdAt);
+      if (isFinite(made)) box.appendChild(c.el('p', 'field-hint', 'Started ' + dayWord(made).replace(/^Today$/, 'today').replace(/^Yesterday$/, 'yesterday') + '.'));
+    }
+    body.appendChild(box);
+    return true;
+  }
+
+  /* ---- a project summary line for the home card and the share card ---- */
+  function summaryLine(p) {
+    var d = dataOf(p);
+    var bits = [];
+    var ps = S.printedSteps(d.steps);
+    if (ps.total) bits.push(S.printedDone(d.steps, ps) + ' of ' + plural(ps.total, 'step') + ' done');
+    if (d.size.chosen) bits.push('size ' + d.size.chosen);
+    if (d.cutting.length) bits.push(cutLineMine(p, d));
+    var au = activeUnitOf(d);
+    if (au) bits.push(au.unit.name + ' ' + au.unit.done + ' of ' + au.unit.target);
+    return bits.join(' · ');
+  }
 
   /* ================================================================== *
    * 3. The "Step done ✓" gesture
@@ -1456,7 +2595,8 @@
       d.steps[i].done = true;
       d.currentStep = Math.min(i + 1, d.steps.length - 1);
     }, 'step');
-    if (!before.steps[at].done) recordCount(p.id, 1, 'step', before.steps[at].section || null);
+    if (!before.steps[at].done) recordCount(p.id, 1, 'step', before.steps[at].section || null, null,
+      'Finished ' + stepWhere(before, at).replace(/ of \d+/g, '').replace(/^Step/, 'step') + ': ' + clip(before.steps[at].text.replace(/^\(continued\)\s*/i, ''), 60));
 
     var fresh = Store.project(p.id);
     var d = dataOf(fresh);
@@ -1473,18 +2613,21 @@
     refreshWork();
 
     if (done >= total && doneBefore < total) {
-      C.announce('All ' + total + ' steps done');
-      C.celebrate('project');
       try { Store.setStatus(fresh.id, 'finished'); } catch (e) { /* ignore */ }
-      C.toast('Every step is done 🎉 — marked finished');
+      milestone({ kind: 'project', project: fresh, n: total, of: total, celebrate: 'project', text: 'Every step is done 🎉 — marked finished' });
       C.render();
+      // Wave L: the finished make, with a photo (once; skipped in Sewing mode, which says it itself).
+      if (!(C.workMode && typeof C.workMode.isOn === 'function' && C.workMode.isOn())) openFinishedSheet(fresh.id);
       return;
     }
 
     C.announce(stepWhere(d, d.currentStep));
-    if (done > doneBefore && done % 10 === 0) {
-      C.celebrate('piece');
-      C.toast(done + ' steps done');
+    // Wave L: half-way (a pattern of 6 printed steps or more), said once.
+    var half = Math.ceil(total / 2);
+    if (total >= 6 && done >= half && doneBefore < half && done < total) {
+      milestone({ kind: 'half', project: fresh, n: done, of: total, celebrate: 'piece', text: 'Half-way there: ' + done + ' of ' + total + ' steps done' });
+    } else if (done > doneBefore && done % 10 === 0) {
+      milestone({ kind: 'group', project: fresh, n: done, of: total, celebrate: 'piece', text: done + ' steps done' });
     }
   }
 
@@ -1533,7 +2676,7 @@
       body.appendChild(sheetHeadLine(
         !d.steps.length ? 'No steps yet.'
           : (ps.total ? S.printedDone(d.steps, ps) + ' of ' + plural(ps.total, 'step') + ' done' : stepsDone(d) + ' of ' + d.steps.length + ' done') +
-            (optIdx.length ? ' · ' + plural(optIdx.length, 'optional extra') : '')
+            (optIdx.length ? ' · ' + tipExtraWords(d.steps.filter(function (s) { return s.optional; })) : '')
       ));
       var tools = {
         at: toolsAt,
@@ -1564,7 +2707,9 @@
         det.open = optionalOpen === null ? !!onExtra : optionalOpen;
         var sum = document.createElement('summary');
         sum.className = 'sw-optional-head';
-        sum.textContent = 'Optional — ' + plural(optIdx.length, 'extra') + ', not counted';
+        var nTips = optIdx.filter(function (ix) { return isTip(d.steps[ix]); }).length;
+        sum.textContent = (nTips && nTips === optIdx.length ? 'Tips — ' + plural(nTips, 'tip')
+          : (nTips ? 'Tips and extras — ' + plural(nTips, 'tip') + ', ' + plural(optIdx.length - nTips, 'extra') : 'Optional — ' + plural(optIdx.length, 'extra'))) + ', not counted';
         det.appendChild(sum);
         C.on(det, 'toggle', function () { optionalOpen = det.open; });
         det.appendChild(C.el('p', 'field-hint sw-optional-hint',
@@ -1706,7 +2851,7 @@
       C.toast(msg, {
         actionText: 'Undo',
         onAction: function () {
-          if (Store.undo()) { C.fb('undo'); C.toast('Undone'); }
+          if (Store.undo()) { C.fb('undo'); sayUndone(); }
           if (api && api.dialog && api.dialog.open) rebuild(body);
           C.render();
         }
@@ -2073,12 +3218,18 @@
       var proj = Store.project(projectId);
       if (!proj) { api.close(); return; }
       var d = dataOf(proj);
-      var tot = S.cutTotals(d);
+      var tot = cutTotalsMine(proj, d);
+      var off = cutSkipped(proj, d);
       body.appendChild(sheetHeadLine(
         d.cutting.length
-          ? cutLine(d) + (tot.rows > 1 ? ' · ' + tot.rowsDone + ' of ' + tot.rows + ' rows done' : '')
+          ? cutLineMine(proj, d) + (tot.rows > 1 ? ' · ' + tot.rowsDone + ' of ' + tot.rows + ' rows done' : '')
           : (d.sourceText ? 'No cutting list was found in the instructions.' : 'No pieces yet.')
       ));
+      // Wave L: a piece the pattern lists two ways ("Curvy size only") is chosen once.
+      var alts = altGroups(d);
+      var ealts = engineAlts(d);
+      if (ealts.length) body.appendChild(engineAltChooser(projectId, ealts, function () { renderCutting(body); }));
+      if (alts.length) body.appendChild(altChooser(projectId, proj, alts, function () { renderCutting(body); }));
       // Where the pattern lays its pieces out (05 #7, Wave F): booklets that
       // keep the cutting list on the pattern sheets still print the layouts.
       var lp = d.sourceText ? S.layoutPages(d.sourceText) : [];
@@ -2123,6 +3274,7 @@
             }
           });
           C.fb('group');
+          undoable('Every ' + MATERIAL_NAMES[mat].toLowerCase() + ' piece marked cut');
           renderCutting(body);
           afterCut(projectId);
         });
@@ -2130,7 +3282,14 @@
         body.appendChild(head);
 
         var list = C.el('div', 'list');
-        rows.forEach(function (r) { list.appendChild(cutRowNode(proj, r.row, r.index, body, renderCutting)); });
+        rows.forEach(function (r) {
+          var n = cutRowNode(proj, r.row, r.index, body, renderCutting);
+          if (off[r.row.id]) {
+            n.classList.add('sw-cut-alt-off');
+            n.appendChild(C.el('span', 'sw-cut-alt-tag', 'not for your make'));
+          }
+          list.appendChild(n);
+        });
         body.appendChild(list);
       });
 
@@ -2164,6 +3323,82 @@
         q.appendChild(pg);
       }
       box.appendChild(q);
+    });
+    return box;
+  }
+
+  /** "Robe Front: which one are you making?" — one choice per piece the pattern lists two ways. */
+  /** "Curvy size or Regular size?" — the engine's groups, asked once; the choice replaces the right pieces. */
+  function engineAltChooser(projectId, groups, rerender) {
+    var box = C.el('section', 'card sw-alt-box sw-alt-engine');
+    box.setAttribute('aria-label', 'Choices the pattern gives');
+    box.appendChild(C.el('div', 'sw-alt-head', 'The pattern prints some pieces for more than one size or version. Choose yours once: the others leave the count.'));
+    groups.forEach(function (g) {
+      var row = C.el('div', 'sw-alt-row');
+      row.setAttribute('data-alt-group', g.id);
+      row.appendChild(C.el('span', 'sw-alt-piece', g.question || (g.label + '?')));
+      var chips = C.el('span', 'sw-alt-chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', g.question || g.label);
+      g.options.forEach(function (o) {
+        var on = g.chosen === o.key && !g.defaulted;
+        var chip = C.button('chip sw-alt-chip' + (on ? ' on' : '') + (g.defaulted && g.chosen === o.key ? ' sw-alt-default' : ''),
+          (on ? '✓ ' : '') + o.label + ' (' + plural(o.rows.length, 'row') + ')',
+          o.label + (on ? ', chosen' : (g.defaulted && g.chosen === o.key ? ', counted for now: choose it to confirm' : ': choose this one')));
+        chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+        chip.setAttribute('data-focus-key', 'ealt-' + g.id + '-' + o.key);
+        C.on(chip, 'click', function () {
+          edit(projectId, function (dd) { S.chooseAlt(dd, g.id, o.key); }, 'cut');
+          C.fb('tap');
+          C.announce(o.label + ' chosen');
+          if (C.preserveFocus) C.preserveFocus(rerender); else rerender();
+          var pr = Store.project(projectId);
+          if (pr) paint(pr);
+        });
+        chips.appendChild(chip);
+      });
+      if (g.defaulted) {
+        var first = g.options.filter(function (o) { return o.key === g.chosen; })[0];
+        chips.appendChild(C.el('span', 'sw-alt-both', 'counting “' + (first ? first.label : '') + '” for now'));
+      }
+      row.appendChild(chips);
+      box.appendChild(row);
+    });
+    return box;
+  }
+
+  function altChooser(projectId, proj, alts, rerender) {
+    var box = C.el('section', 'card sw-alt-box');
+    box.setAttribute('aria-label', 'Pieces the pattern lists more than one way');
+    box.appendChild(C.el('div', 'sw-alt-head', 'Some pieces are for one version only. Say once whether you are making it; a piece you are not making is left out of the count.'));
+    var prep = prepOf(proj);
+    alts.forEach(function (g) {
+      var r = g.rows[0];
+      var row = C.el('div', 'sw-alt-row');
+      row.appendChild(C.el('span', 'sw-alt-piece', g.piece + ' · ' + r.label + ' (' + r.row.qty + ')'));
+      var chips = C.el('span', 'sw-alt-chips');
+      chips.setAttribute('role', 'group');
+      chips.setAttribute('aria-label', g.piece + ', ' + r.label + ': are you making it?');
+      var pick = prep.alt[g.key] || '';
+      [['yes', 'Making it'], ['no', 'Not making it']].forEach(function (o) {
+        var on = pick === o[0];
+        var chip = C.button('chip sw-alt-chip' + (on ? ' on' : ''), (on ? '✓ ' : '') + o[1],
+          g.piece + ', ' + r.label + ': ' + o[1].toLowerCase() + (on ? ', chosen. Tap to undecide' : ''));
+        chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+        chip.setAttribute('data-focus-key', 'alt-' + o[0] + '-' + g.key);
+        C.on(chip, 'click', function () {
+          setPrep(projectId, function (x) { if (x.alt[g.key] === o[0]) delete x.alt[g.key]; else x.alt[g.key] = o[0]; });
+          C.fb('tap');
+          C.announce(g.piece + ', ' + r.label + ': ' + (on ? 'counted for now' : o[1].toLowerCase()));
+          if (C.preserveFocus) C.preserveFocus(rerender); else rerender();
+          var pr = Store.project(projectId);
+          if (pr) paint(pr);
+        });
+        chips.appendChild(chip);
+      });
+      if (!pick) chips.appendChild(C.el('span', 'sw-alt-both', 'counted for now'));
+      row.appendChild(chips);
+      box.appendChild(row);
     });
     return box;
   }
@@ -2220,6 +3455,11 @@
     // '(on the fold)' printed as a note is already the pill and the hint.
     if (row.note && !(row.onFold && /^(?:place\s+|cut\s+)?on\s+(?:the\s+)?fold$/i.test(row.note))) sub.push(row.note);
     if (sub.length) mid.appendChild(C.el('span', 'sw-cut-sub', sub.join(' · ')));
+    // tester #51: a line the engine could not read for sure says so, never a confident row
+    if (row.unsure) {
+      node.classList.add('sw-cut-unsure');
+      mid.appendChild(C.el('span', 'sw-cut-unsure-note', '? Not sure · ' + row.unsure));
+    }
     // '2 mirrored = 1 pair', 'on the fold: one whole piece per cut'.
     var hint = S.cutHint(row);
     if (hint) mid.appendChild(C.el('span', 'sw-cut-hint', hint));
@@ -2284,9 +3524,10 @@
     if (!p) return;
     var d = dataOf(p);
     paint(p);
-    if (d.cutting.length && cutDone(d) >= d.cutting.length) {
-      C.celebrate('piece');
-      C.toast('Everything’s cut ✂️');
+    // The engine's milestones (P19) already say "Everything is cut" once, through edit();
+    // this is only for an engine without them (it used to toast twice).
+    if (!S.milestones && d.cutting.length && cutDone(d) >= d.cutting.length) {
+      milestone({ kind: 'all-cut', project: p, celebrate: 'piece', text: 'Everything is cut ✂️' });
     }
   }
 
@@ -2583,6 +3824,10 @@
     // Set before openSheet: build() runs at once, and an unset `which` drew a chart
     // with both body and finished rows as an empty table (sew-audit).
     var which = 'body';
+    // Wave L (sewist tester #20): the order of the sheet is fixed for as long as it is open, and it
+    // never redraws while a measurement field has the focus, so a tap on the next field lands.
+    var firstAnswer = null;
+    var measDirty = false;
     var api = C.openSheet({
       title: 'Size & alterations',
       cls: 'sheet-sewing',
@@ -2605,6 +3850,15 @@
       var units = unitsOf(d, chart);
       var unit = lenUnit(units);
       var labels = chart.labels;
+      // Wave L: one calm screen. With measurements typed, the answer comes first (the
+      // suggestion, the pattern's own rule, your size); the measurements follow. Without
+      // them, the measurements are the first thing to fill in.
+      var adv0 = adviceFor(d, chart, units);
+      if (firstAnswer === null) firstAnswer = !!(adv0 && adv0.suggestion) || !!d.size.chosen;
+      var answerFirst = firstAnswer;
+      var measBox = C.el('div', 'sw-meas-box');
+      var mainBody = body;
+      body = measBox;
 
       // --- the project's unit switch (the pattern's own units by default) ---
       var unitSeg = C.segmented([{ id: 'metric', label: 'cm' }, { id: 'imperial', label: 'inches' }], units, function (v) {
@@ -2612,15 +3866,15 @@
           if (!dd.fabricPrefs) dd.fabricPrefs = {};
           dd.fabricPrefs.unit = v;
         }, 'size');
-        rerender(body);
+        rerender(mainBody);
       });
       unitSeg.node.classList.add('sw-unit-seg');
-      body.appendChild(C.field('Measure in', unitSeg.node,
-        chart.units === 'dual' ? 'The pattern prints both.' : (chart.units ? 'The pattern prints ' + (chart.units === 'in' ? 'inches' : 'cm') + '.' : '')));
 
       // --- my measurements (the shared profile, every project) ---
       body.appendChild(C.el('div', 'sw-group-head', 'My measurements'));
       body.appendChild(C.el('p', 'field-hint', 'Kept on this device for every project. Type yours to get a size suggestion.'));
+      body.appendChild(C.field('Measure in', unitSeg.node,
+        chart.units === 'dual' ? 'The pattern prints both.' : (chart.units ? 'The pattern prints ' + (chart.units === 'in' ? 'inches' : 'cm') + '.' : '')));
       var grid = C.el('div', 'sw-meas-grid');
       measureLabels(d, chart).forEach(function (label) {
         var v = myMeasure(label, unit);
@@ -2628,11 +3882,24 @@
         input.setAttribute('inputmode', 'decimal');
         input.setAttribute('aria-label', 'My ' + label.toLowerCase() + ' in ' + (unit === 'in' ? 'inches' : 'centimetres'));
         input.className += ' sw-meas-input';
+        input.setAttribute('data-focus-key', 'meas-' + measKey(label));
+        // tester #21: a "96" placeholder in every field looked filled in
+        input.setAttribute('placeholder', '');
+        function redrawWhenFree() {
+          window.setTimeout(function () {
+            var a = document.activeElement;
+            if (a && a.classList && a.classList.contains('sw-meas-input')) return;
+            if (measDirty) { measDirty = false; rerender(mainBody); }
+          }, 0);
+        }
         C.on(input, 'change', function () {
           setMyMeasure(label, input.value.replace(/^\s+|\s+$/g, ''), unit);
           emitChange(projectId, 'size');
-          rerender(body);
+          // redraw only once the focus has left the measurements, so the next tap stays put
+          measDirty = true;
+          redrawWhenFree();
         });
+        C.on(input, 'blur', redrawWhenFree);
         var cell = C.el('label', 'sw-meas');
         cell.appendChild(C.el('span', 'sw-meas-label', label));
         var line = C.el('span', 'sw-meas-line');
@@ -2642,6 +3909,8 @@
         grid.appendChild(cell);
       });
       body.appendChild(grid);
+      body = mainBody;
+      if (!answerFirst) body.appendChild(measBox);
 
       // --- the advice: a suggestion, labelled, never chosen for you ---
       var adv = adviceFor(d, chart, units);
@@ -2718,7 +3987,8 @@
         });
         chips.appendChild(chip);
       });
-      body.appendChild(C.field('Your size', chips, d.size.chosen ? '' : 'Pick one, or type your measurements above for a suggestion.'));
+      body.appendChild(C.field('Your size', chips, d.size.chosen ? '' : 'Pick one, or type your measurements for a suggestion.'));
+      if (answerFirst) body.appendChild(measBox);
 
       // --- the chart, as read, with its own check ---
       var hasBody = chart.rows.some(function (r) { return r.kind === 'body'; });
@@ -2846,7 +4116,7 @@
     var pr = Store.project(projectId);
     paint(pr);
     refreshWork();
-    if (size) C.announce('Size ' + size + ' chosen');
+    if (size) { C.announce('Size ' + size + ' chosen'); undoable('Size ' + size + ' chosen: its numbers now show on the steps'); }
   }
 
   /** The size chart as read: the chosen column lit, a cell the reader doubts shown as "?". */
@@ -3517,7 +4787,7 @@
         var d = dataOf(Store.project(projectId) || proj);
         if (!d.pages.length) {
           body.appendChild(C.el('p', 'muted',
-            'No page images yet. Import the instruction PDF from the ⋯ menu and tick ' +
+            'No page images yet. Add your pattern from the ⋯ menu (the instruction PDF) and tick ' +
             '“Keep the pages so you can see the diagrams”.'));
           return;
         }
@@ -3684,6 +4954,54 @@
    * 5. The import sheet
    * ================================================================== */
 
+  /**
+   * "8 steps (2 long ones split over two cards) · + 4 optional extras, not counted": the printed
+   * step count, the one number the review, the check, the list and the toasts all use. sew-engine's
+   * own count wins when it gives one (`Sewing.stepCount(steps)` → { steps, split, extras }).
+   */
+  function stepCountWords(steps, extras) {
+    steps = (steps || []).filter(function (s) { return !s.optional; });
+    var total = steps.length, split = 0;
+    var ps = null;
+    try { ps = S.printedSteps ? S.printedSteps(steps) : null; } catch (e) { ps = null; }
+    if (ps && ps.total) {
+      total = ps.total;
+      (ps.groups || []).forEach(function (g) { if (g.cards && g.cards.length > 1) split++; });
+    }
+    // sew-engine §4e: Sewing.stepCount is the one count (the same printed numbering)
+    if (typeof S.stepCount === 'function') {
+      try { var sc = S.stepCount({ steps: steps }); if (sc && typeof sc.steps === 'number' && sc.steps) total = sc.steps; } catch (e) { /* ours */ }
+    }
+    var s = plural(total, 'step');
+    if (split) s += ' (' + (split === 1 ? '1 long one' : split + ' long ones') + ' split over two cards or more)';
+    if (typeof extras === 'number' && extras) s += ' · + ' + plural(extras, 'optional extra') + ', not counted';
+    else if (extras && extras.length) s += ' · + ' + tipExtraWords(extras) + ', not counted';
+    return s;
+  }
+  /**
+   * A booklet's numbered tip ("Cuddle Basics 1–10"), moved out of the steps by sew-engine
+   * (`tip: true`, or an optional card under a "… Basics" / "Tips" / "Helpful hints" heading).
+   */
+  function isTip(s) {
+    // sew-engine keeps the flag (API §5b); the heading is read only for projects saved before it did
+    return !!(s && s.optional && (s.tip === true || (s.tip === undefined && /\b(?:basics|tips?|helpful\s+hints?|hints)\b/i.test(s.section || ''))));
+  }
+  /** "10 tips" / "4 optional extras" / "10 tips, 4 optional extras" for a list of optional cards. */
+  function tipExtraWords(list) {
+    var tips = (list || []).filter(isTip).length, extras = (list || []).length - tips;
+    var bits = [];
+    if (tips) bits.push(plural(tips, 'tip'));
+    if (extras) bits.push(plural(extras, 'optional extra'));
+    return bits.join(', ');
+  }
+
+  /** The printed step count of a project (the same number as the strip's "Step 4 of 8"). */
+  function printedTotal(d) {
+    var ps = null;
+    try { ps = S.printedSteps(d.steps); } catch (e) { ps = null; }
+    return ps && ps.total ? ps.total : d.steps.filter(function (s) { return !s.optional; }).length;
+  }
+
   var GROUPS = [
     { id: 'steps', label: 'Steps', count: function (pr) { return pr.steps.length; }, note: function (pr) {
       if (!pr.steps.length) return '';
@@ -3697,7 +5015,9 @@
       var nv = (pr.variations || []).length;
       if (nv) bits.push('+ ' + plural(nv, 'optional extra') + ', not counted');
       return bits.length ? '(' + bits.join(' · ') + ')' : '';
-    } },
+    },
+    // Wave L (tester #11): one step count everywhere: the printed steps, the cards said as "long ones".
+    words: function (pr) { return stepCountWords(pr.steps, pr.variations || []); } },
     { id: 'cutting', label: 'Cutting list', count: function (pr) { return pr.cuttingList.length; }, note: function (pr) {
       var by = {};
       pr.cuttingList.forEach(function (r) { by[r.material] = (by[r.material] || 0) + 1; });
@@ -3845,7 +5165,19 @@
       var pr = Store.project(projectId);
       if (pr && viewProjectId === projectId) paint(pr);
       refreshWork();
-      if (nFig) C.toast('Found the drawing for ' + plural(nFig, 'step') + ' of ' + r.steps.length, { ms: 3200 });
+      if (nFig && pr) {
+        // in printed steps, like everywhere else (tester #11: "7 steps of 15" for an 8-step booklet)
+        var dF = dataOf(pr), psF = null;
+        try { psF = S.printedSteps(dF.steps); } catch (e) { psF = null; }
+        var withFig = {};
+        dF.steps.forEach(function (s, i) {
+          if (!s.fig || s.fig.kind !== 'crop' || s.optional) return;
+          var o = psF && psF.of[i];
+          withFig[o ? o.n + '|' + (o.runIndex || 0) : 'c' + i] = 1;
+        });
+        var nStepsFig = Object.keys(withFig).length;
+        if (nStepsFig) C.toast('Found the drawing for ' + nStepsFig + ' of the ' + plural(printedTotal(dF), 'step'), { ms: 3200 });
+      }
       return done({ figures: nFig, framed: nPage, steps: r.steps.length });
     }).then(null, function () { return done(null); });
   }
@@ -3871,13 +5203,14 @@
     var wantPages = true;
     var wantFigures = true;
     var pageHandle = null;
+    var zoneHandle = null;
     var cancelled = false;
     var emptyPages = [];
     var lastCheck = null;
     var demoter = null;
 
     var api = C.openSheet({
-      title: 'Import pattern',
+      title: 'Add your pattern',
       cls: 'sheet-sewing sheet-import',
       build: function (body, self) {
         body.appendChild(C.el('p', 'muted', 'Everything happens on your phone — the pattern never leaves it.'));
@@ -3889,6 +5222,13 @@
           confirm: function (file) {
             pdfFile = file;
             return true;
+          },
+          // Wave L: keep the zone's own open handle, so "Keep the pages" renders through the
+          // shared progress bar and its working Cancel (shell-ux §13: zone.progress / zone.signal).
+          onPages: function (h) {
+            if (pageHandle && pageHandle !== h && pageHandle.destroy) { try { pageHandle.destroy(); } catch (e) { /* ignore */ } }
+            pageHandle = h;
+            zoneHandle = h;
           },
           onText: function (res) {
             dropZone.showResult(res);
@@ -3994,6 +5334,21 @@
         reviewWrap.appendChild(C.check.line(chk, {
           onOpen: function () { C.check.open(chk, { title: chk.title || 'What was read' }); }
         }));
+        // Wave L: what was missed reads kindly and says what to do about it.
+        var missedSteps = chk.rows.filter(function (r) { return /^Step \d+$/.test(r.label) && r.verdict === 'off'; });
+        if (chk.verdict === 'off' && (missedSteps.length || !parsed.steps.length)) {
+          var fix = C.el('div', 'sw-missed-fix');
+          fix.appendChild(C.el('p', 'sw-missed-lead', parsed.steps.length
+            ? 'Some step numbers were not found. Often a booklet restarts its numbering in each section, or a step sits in a picture. What was read is safe to import.'
+            : 'No steps could be read from the text.'));
+          var tips = C.el('ul', 'sw-missed-list');
+          if (parsed.steps.length) tips.appendChild(C.el('li', null, 'Import what was read, then add a missing step by hand: ☰ Steps → ＋ Add step.'));
+          tips.appendChild(C.el('li', null, '“Make steps from paragraphs” (below) reads the text another way.'));
+          if (pdfFile && emptyPages.length) tips.appendChild(C.el('li', null, 'Picture pages can be read with the text reader (the button below).'));
+          if (pdfFile) tips.appendChild(C.el('li', null, 'Keep the pages ticked, so each step’s page is one tap away to read it there.'));
+          fix.appendChild(tips);
+          reviewWrap.appendChild(fix);
+        }
       }
       // Pages that are pictures of text: the opt-in reader (shell-ui §9). What it reads is
       // shown as a check to read through, never put into the steps silently.
@@ -4012,6 +5367,13 @@
       if (kindWord || pname) {
         reviewWrap.appendChild(C.el('p', 'muted sw-review-kind',
           (pname ? '“' + pname + '”' : 'This pattern') + (kindWord ? ' reads as a ' + kindWord + '.' : '.')));
+      }
+      // Wave L: a print-at-home sheet chosen as the instructions (Tiana's Margo / Colette): say so kindly.
+      if (parsed.kind === 'sheet' && !(parsed.steps && parsed.steps.length)) {
+        var sheetNote = C.el('div', 'sw-missed-fix sw-sheet-note');
+        sheetNote.appendChild(C.el('p', 'sw-missed-lead', 'This file is the pattern sheets (the pieces you print and tape), not the instructions.'));
+        sheetNote.appendChild(C.el('p', 'sw-missed-list', 'Import keeps it as this project’s pattern sheet: its test square, tape-up map and pieces. Then add the instruction booklet with ⋯ → Add your pattern; the sheet stays.'));
+        reviewWrap.appendChild(sheetNote);
       }
       reviewWrap.appendChild(C.el('div', 'sw-group-head', 'What was found'));
       var list = C.el('div', 'list sw-review-list');
@@ -4032,7 +5394,7 @@
         });
         var text = C.el('span', 'item-text');
         text.appendChild(C.el('span', 'sw-review-label', g.label));
-        text.appendChild(C.el('span', 'sw-review-count', n ? (n + ' found ' + (g.note(parsed) || '')) : 'none found'));
+        text.appendChild(C.el('span', 'sw-review-count', n ? (g.words ? g.words(parsed) : n + ' found ' + (g.note(parsed) || '')) : 'none found'));
         var expand = C.button('item-del', '▸', 'Show the ' + g.label.toLowerCase());
         expand.disabled = !n;
         C.on(expand, 'click', function () { openGroupPreview(g); });
@@ -4105,7 +5467,17 @@
       }
 
       reviewWrap.appendChild(list);
-
+      // Wave L (sew-engine §5): page by page, how sure, and what was not read
+      var rsNode = readSummaryNode(parsed, { emptyPages: pdfFile ? emptyPages : [] });
+      if (rsNode) {
+        var rsDet = document.createElement('details');
+        rsDet.className = 'sw-readsum-det';
+        var rsSum = document.createElement('summary');
+        rsSum.textContent = 'How sure, page by page';
+        rsDet.appendChild(rsSum);
+        rsDet.appendChild(rsNode);
+        reviewWrap.appendChild(rsDet);
+      }
       if (parsed.warnings.length) {
         var warn = C.el('div', 'sw-warnings');
         parsed.warnings.forEach(function (w) { warn.appendChild(C.el('div', 'sw-warning', '⚠ ' + w)); });
@@ -4241,6 +5613,10 @@
       var next;
       try {
         next = S.toCraftData(parsed, proj && proj.craftData, { groups: groups });
+        // sew-engine §4c: the picture pages, so the step screen can offer the reader later
+        if (next && pdfFile && emptyPages && emptyPages.length) {
+          next.pictureText = { pages: emptyPages.map(Number).filter(function (n) { return n >= 1; }), total: pdfPages || 0, read: [] };
+        }
       } catch (e) {
         C.toast('That import did not work');
         return false;
@@ -4279,12 +5655,68 @@
       return true;
     }
 
+    /** The step and layout pages first (05 #10), then the optional extras. */
+    function pagePriority() {
+      var pr = [];
+      if (!parsed) return pr;
+      var pagesOf = function (list) {
+        return (list || []).map(function (s) { return s.page; }).filter(function (n) { return typeof n === 'number'; })
+          .sort(function (a, b) { return a - b; });
+      };
+      pr = pagesOf(parsed.steps);
+      try { pr = pr.concat(S.layoutPages(parsed.sourceText)); } catch (e) { /* ignore */ }
+      return pr.concat(pagesOf(parsed.variations));
+    }
+
+    /**
+     * Wave L: the pages through the drop zone's shared bar ("Keeping page 3 of 9") and its Cancel,
+     * which stops the render and keeps the pages saved so far (the text is already imported).
+     */
+    function sharedPageRender(sheetApi, summaryText) {
+      var handle = zoneHandle;
+      var priority = pagePriority();
+      var cap = Math.min(handle.numPages || 0, MAX_PAGES);
+      var nPriority = priority.filter(function (n, i) { return priority.indexOf(n) === i && n >= 1 && n <= cap; }).length;
+      if (nPriority >= cap) nPriority = 0;
+      reviewWrap.appendChild(C.el('p', 'field-hint sw-page-hint', 'The steps are imported. Cancel keeps the pages saved so far. ' + STORED_HERE));
+      function stopped() {
+        var sig = typeof dropZone.signal === 'function' ? dropZone.signal() : null;
+        return cancelled || !!(sig && sig.cancelled);
+      }
+      dropZone.progress('Keeping the pages', 0.01);
+      renderPageImages(projectId, handle, function (n, total, k) {
+        dropZone.progress((k <= nPriority ? 'Keeping the step pages first: page ' : 'Keeping page ') + n + ' (' + k + ' of ' + total + ')', (k - 1) / total);
+      }, stopped, priority).then(function (res) {
+        dropZone.progress('');
+        var pages = (res && res.pages) || [];
+        if (pages.length) edit(projectId, function (dd) { dd.pages = pages; });
+        C.render();
+        sheetApi.close();
+        var tail = pages.length
+          ? ' Kept ' + plural(pages.length, 'page') + ' (' + fmtBytes(res.bytes) + ')' + (stopped() ? ', then stopped as you asked.' : '.')
+          : (stopped() ? ' Stopped before any page was kept.' : ' No pages were kept.');
+        C.toast(summaryText + tail, { ms: 4600 });
+        C.fb('done');
+        afterImportCaptures(projectId, pdfFile, wantFigures && checks.steps);
+      }, function () {
+        dropZone.progress('');
+        C.render();
+        sheetApi.close();
+        C.toast(summaryText + ' The pages could not be kept on this phone.', { ms: 4600 });
+      });
+    }
+
     /** Render the pages with a progress line and a way out. Keeps the sheet open. */
     function startPageRender(sheetApi, summaryText) {
       cancelled = false;
       C.clear(reviewWrap);
-      if (dropZone) dropZone.style.display = 'none';
       if (importBtn) importBtn.disabled = true;
+      // The shared bar (words + a working Cancel) when the zone has its handle open.
+      if (dropZone && typeof dropZone.progress === 'function' && zoneHandle && typeof zoneHandle.renderPage === 'function') {
+        sharedPageRender(sheetApi, summaryText);
+        return;
+      }
+      if (dropZone) dropZone.style.display = 'none';
 
       var box = C.el('div', 'sw-page-progress');
       var line = C.el('p', 'muted', 'Opening the PDF…');
@@ -4503,6 +5935,12 @@
       box.appendChild(C.el('p', 'sw-sheet-test', '📐 Measure the test square: ' + (t.size || t.text) +
         '. Print at 100% (“Actual size”, no scaling).' + (typeof t.page === 'number' ? ' Page ' + t.page + '.' : '')));
     });
+    // Wave L (tester #27): the printing advice is always said, and so is a test square that was not read.
+    if (!(sh.test && sh.test.length)) {
+      var nTiles = sh.tiles && sh.tiles.tiles ? sh.tiles.tiles.length : 0;
+      box.appendChild(C.el('p', 'sw-sheet-test sw-sheet-print', '🖨 Print ' + (nTiles ? 'all ' + nTiles + ' sheets' : 'every page') +
+        ' at 100% (“Actual size”, not “Fit to page”). No test square could be read on this sheet: measure one tile edge or a piece you know before you cut.'));
+    }
     if (sh.layers && sh.layers.sizes && sh.layers.sizes.length) {
       var mine = size && sh.layers.sizes.some(function (s) { return String(s).toLowerCase() === String(size).toLowerCase(); });
       box.appendChild(C.el('p', 'sw-sheet-layers', 'Size layers: ' + sh.layers.sizes.join(', ') +
@@ -4589,17 +6027,30 @@
         if (!d.cutting.length && sh.pieces.length) {
           var use = C.button('btn ghost block', 'Use these pieces as the cutting list');
           C.on(use, 'click', function () {
+            // Wave L (tester #28): once only. A second tap (or a list made meanwhile) adds nothing.
+            if (dataOf(Store.project(projectId)).cutting.length) { C.toast('Your cutting list already has these pieces'); return; }
+            var made = 0, rows = 0;
             edit(projectId, function (dd) {
-              dd.sheet.pieces.forEach(function (pc) {
+              if (dd.cutting.length) return;
+              // in the sheet's own piece order, with its piece numbers (tester #26)
+              var pcs = dd.sheet.pieces.slice().sort(function (a, b) {
+                var x = typeof a.number === 'number' ? a.number : 999, y = typeof b.number === 'number' ? b.number : 999;
+                return x - y;
+              });
+              pcs.forEach(function (pc) {
                 (pc.cuts.length ? pc.cuts : [{ qty: 1, how: 'x', material: 'main' }]).forEach(function (c) {
+                  var q = c.how === 'pair' ? c.qty * 2 : c.qty;
                   dd.cutting.push({
-                    id: newId('sc'), piece: pc.name, qty: c.how === 'pair' ? c.qty * 2 : c.qty, cutCount: 0,
+                    id: newId('sc'), piece: (pc.number !== null && pc.number !== undefined ? pc.number + ' · ' : '') + pc.name, qty: q, cutCount: 0,
                     material: c.material, onFold: c.how === 'fold', grain: '', note: c.how === 'pair' ? 'mirrored pairs' : '', dims: ''
                   });
+                  made += q; rows++;
                 });
               });
             }, 'cut');
-            C.toast('Cutting list made from the sheet');
+            use.disabled = true;
+            use.textContent = '✓ In your cutting list (' + plural(made, 'piece') + ')';
+            undoable('Cutting list made: ' + plural(made, 'piece') + ' on ' + plural(rows, 'row') + ', from the sheet');
             paint(Store.project(projectId));
           });
           body.appendChild(use);
@@ -4613,23 +6064,54 @@
     });
   }
 
+  /** Wave L: where each sew-extras item lives in the grouped ⋯ menu (shell-ux §3), and its one-line sub. */
+  var EXTRAS_GROUP = {
+    board: ['tools', 'Tick pieces off by fabric, drawn to scale'],
+    quilttop: ['tools', 'The top filling in block by block'],
+    quiltcalc: ['tools', 'Binding, backing, batting, triangles: one question each'],
+    fabric: ['pattern', 'What to buy for your size, and the shopping list'],
+    swatches: ['tools', 'A colour for each fabric, or the booklet’s own swatch'],
+    timer: ['tools', 'Count the seconds while you press or fuse'],
+    glossary: ['pattern', 'The pattern’s words and symbols, explained'],
+    fitting: ['tools', 'What you changed as you fitted, kept for next time']   // after the shared items: one order in every craft
+  };
+
   function menuItems(p) {
     var items = [];
     var d = dataOf(p);
+    if ((d.steps.length || d.sheet) && readySteps(p, d).length) {
+      items.push({ id: 'sw-ready', icon: '📌', label: 'Get ready', sub: 'Size, fabric, print, cut and mark, in that order', group: 'work',
+        run: function () { openReadySheet(p.id); } });
+    }
+    if (d.sourceText) {
+      items.push({ id: 'sw-readsum', icon: '🔎', label: 'What was read', sub: 'From which pages, how sure, and what was not', group: 'pattern',
+        run: function () { openReadSummary(p.id); } });
+    }
+    var picPlan = pictureplan(d);
+    if (picPlan) {
+      items.push({ id: 'sw-picture', icon: '🔍', label: 'Read the picture pages', sub: picPlan.can === 'now' ? plural(picPlan.kept.length, 'page') + ' of text kept as pictures' : 'Pages of text that are pictures', group: 'pattern',
+        run: function () { openPictureReader(p.id); } });
+    }
     if (d.pages.length) {
-      items.push({ icon: '📄', label: 'Pages', run: function () { openPagesSheet(p.id); } });
+      items.push({ id: 'sw-pages', icon: '📄', label: 'Pages', sub: 'The booklet’s ' + plural(d.pages.length, 'page') + ', kept on this phone', group: 'pattern',
+        run: function () { openPagesSheet(p.id); } });
     }
     items.push(d.sheet
-      ? { icon: '🗺️', label: 'Pattern sheet', run: function () { openSheetView(p.id); } }
-      : { icon: '🗺️', label: 'Add the pattern sheets', run: function () { openAddSheet(p.id); } });
-    if (vocabOf(d).showSizes) items.push({ icon: '📏', label: 'Size & alterations', run: function () { openSizeSheet(p.id); } });
+      ? { id: 'sw-sheet', icon: '🗺️', label: 'Pattern sheet', sub: sheetLine(d.sheet), group: 'pattern', run: function () { openSheetView(p.id); } }
+      : { id: 'sw-sheet', icon: '🗺️', label: 'Add the pattern sheets', sub: 'Read the pattern-sheet PDF: test square, tiles, pieces', group: 'pattern', run: function () { openAddSheet(p.id); } });
+    if (vocabOf(d).showSizes) {
+      items.push({ id: 'sw-size', icon: '📏', label: 'Size & alterations', group: 'pattern',
+        sub: d.size.chosen ? 'Size ' + d.size.chosen + ' · your measurements and changes' : 'Your measurements and a suggestion',
+        run: function () { openSizeSheet(p.id); } });
+    }
     // One fabric item: sew-extras' "Fabric and shopping list" also shows what the old sheet did
     // (fabricOwnParts); the old sheet stays only as the fallback when the extras are missing.
-    if (!extrasFind(p, /^fabric$/)) items.push({ icon: '🧺', label: 'Fabric', run: function () { openFabricSheet(p.id); } });
-    items.push({ icon: '⚙️', label: 'Machine settings', run: function () { openMachineSheet(p.id); } });
+    if (!extrasFind(p, /^fabric$/)) items.push({ id: 'sw-fabric', icon: '🧺', label: 'Fabric', sub: 'What the pattern asks for', group: 'pattern', run: function () { openFabricSheet(p.id); } });
+    items.push({ id: 'sw-machine', icon: '⚙️', label: 'Machine settings', sub: 'Needle, thread, stitch length and foot', group: 'tools', run: function () { openMachineSheet(p.id); } });
     // The sew-extras sheets (cutting board, quilt top, calculators, timer, glossary …).
     extrasItems(p).forEach(function (it) {
-      items.push({ icon: it.icon || '•', label: it.label, hint: it.hint, run: function () {
+      var g = EXTRAS_GROUP[it.id] || ['tools', ''];
+      items.push({ id: 'swx-' + it.id, icon: it.icon || '•', label: it.label, sub: it.hint || g[1] || undefined, group: g[0], run: function () {
         extrasOpen(it.id, Store.project(p.id) || p, {});
       } });
     });
@@ -4695,7 +6177,7 @@
   var FAQ = [
     {
       q: 'How do I get my sewing pattern into the app?',
-      a: 'Open the project, tap ⋯ → Import pattern, and drop the instruction booklet PDF on the box. ' +
+      a: 'Open the project, tap ⋯ → Add your pattern, and drop the instruction booklet PDF on the box. ' +
         'The app reads it on your phone — nothing is uploaded. If your pattern is a web page instead, ' +
         'open “Paste instead” and paste the text.'
     },
@@ -4749,8 +6231,42 @@
     },
     {
       q: 'The step text is wrong. Can I fix it?',
-      a: 'Yes. In the step list tap ✂ beside the step, then “Edit the text” or “Add a note”. Your wording and notes ' +
+      a: 'Yes. In the step list tap ✎ beside the step, then “Edit the text” or “Add a note”. Your wording and notes ' +
         'are kept when you import the same pattern again.'
+    },
+    // Wave L (sew-ux)
+    {
+      q: 'What is “Get ready”?',
+      a: 'The usual order before the first stitch: pick your size, check the fabric and notions (with the shopping list), ' +
+        'print and tape the pattern, cut, then mark. A new project opens on it. Tap a stage to open it, “Mark done” or “Skip” ' +
+        'under it, and “Start sewing” whenever you like: nothing in it is required. Choosing a size, ticking every piece cut ' +
+        'and taping every sheet mark their stage done by themselves. It stays in ⋯ → Get ready.'
+    },
+    {
+      q: 'Can I keep a note or a photo of my own make on a step?',
+      a: 'Yes. Tap 📝 Note in the bottom bar: type a note, and “Add a photo of your make” takes or picks a photo. They stay with ' +
+        'that step on this phone, show on the step card (“📷 2 photos”), and go into the project’s .thready backup.'
+    },
+    {
+      q: 'The cutting list shows a piece “Curvy size only”. Do I cut it?',
+      a: 'Only if you are making that version. The cutting list asks once for each piece the pattern marks “… only” or for one ' +
+        'view: tap “Not making it” and it is dimmed “not for your make” and left out of “X of Y pieces cut”, on the cutting board ' +
+        'too. Until you say, it is counted. Tap your answer again to undo it.'
+    },
+    {
+      q: 'What do the little chips under a step mean?',
+      a: 'They are the step’s own set-up: its seam allowance, a trim, topstitching, a presser foot, the nap, press or fuse. ' +
+        'Tap one for a plain explanation (a foot the app guessed says it is a suggestion). Press and Fuse open the timer.'
+    },
+    {
+      q: 'Does it work with the phone on its side, or on a tablet?',
+      a: 'Yes. Sideways, the step sits on the left and the big Step done button stays on the right, so a phone propped by the ' +
+        'machine shows both. Sewing mode works sideways too, with a page-turner pedal or the arrow keys.'
+    },
+    {
+      q: 'Can I start the next one set up like this?',
+      a: 'Yes. ⋯ → Save as template keeps the pattern itself (steps, cutting list, notions, fabric, size chart), the size you ' +
+        'chose, your alterations, fitting notes and machine settings, and clears the ticks and counts. ＋ New → that template starts a fresh copy.'
     }
   ];
 
@@ -4781,6 +6297,7 @@
 
   var TOUR = {
     id: 'sewing',
+    craft: 'sewing',
     title: 'Sewing a pattern',
     blurb: 'The step card, the cutting list and the shopping list.',
     steps: function () {
@@ -4796,6 +6313,13 @@
           fallbackTitle: 'Start a sewing project first',
           fallbackBody: 'This one walks around the sewing screen, so it needs a pattern to point at. ' +
             'Tap ＋ New, choose Sewing, then come back to this tour.'
+        },
+        {
+          target: '.sw-ready',
+          optional: true,
+          title: 'Get ready',
+          body: 'Before the first stitch: your size, fabric and notions, printing, cutting and marking, in that order. ' +
+            'Tap it for the list; mark each one done or skip it. Nothing here is required: Step done starts you sewing.'
         },
         {
           target: '.sw-work-open',
@@ -4825,14 +6349,15 @@
         {
           target: '.sw-mini-cut',
           title: 'Cutting',
-          body: 'Every piece the pattern asks you to cut, counted as you cut it. On a cutting step a bar of ' +
-            'the pieces sits above the step and fills in as you go. ⋯ → Cutting board groups them by fabric.'
+          body: 'Every piece the pattern asks you to cut, grouped by fabric. Tap the “0 of 2 cut” chip as you cut ' +
+            'each one, so you never wonder whether you cut the second sleeve. A piece listed two ways is chosen once. ' +
+            '✂ Cut in the bottom bar opens the cutting board.'
         },
         {
-          target: '.sw-mini-cut',
-          title: 'The cutting list',
-          body: 'Every piece the pattern asks you to cut, grouped by fabric. Tap the “0 of 2 cut” chip as you cut ' +
-            'each one — no forgetting whether you already cut the second sleeve.'
+          target: '.sw-bar-note',
+          optional: true,
+          title: 'A note or a photo',
+          body: 'Tap Note to keep a note on this step, or a photo of how yours turned out. It stays with the step, even if you import the pattern again.'
         },
         {
           target: '.sw-mini-notions',
@@ -4851,6 +6376,108 @@
     }
   };
 
+  /* ---- Wave L: the template seed (what a sewist reuses next time) ----
+   * Keeps the pattern itself (steps, cutting list, notions, fabric, size chart, seam
+   * allowance, the text the size and nap helpers read), the size chosen, the alterations,
+   * the fitting log, machine settings and fabric choices. Leaves out progress (ticks, cut
+   * counts, units made, notions owned) and anything stored as a picture of THIS project
+   * (pages, drawings, swatches), which belong to the old project's files.              */
+  function templateFromProject(proj) {
+    // sew-engine's own seed when it ships one (docs/wave-l/api/sew-engine.md §2); this one until then
+    if (typeof S.templateFromProject === 'function') {
+      try { var es = S.templateFromProject(proj); if (es && es.craftData) return es; } catch (e) { /* fall through */ }
+    }
+    var d = dataOf(proj);
+    var cd = JSON.parse(JSON.stringify(d));
+    cd.currentStep = 0;
+    cd.steps.forEach(function (s) { s.done = false; delete s.fig; s.imageRef = null; delete s.noteStale; });
+    cd.cutting.forEach(function (r) { r.cutCount = 0; });
+    cd.notions.forEach(function (n) { n.have = false; });
+    cd.units.forEach(function (u) { u.done = 0; delete u.measured; delete u.pic; delete u.fig; });
+    cd.pages = [];
+    delete cd.swatches;
+    delete cd.quiltModel;
+    if (cd.sheet && cd.sheet.taped) cd.sheet.taped = {};
+    if (cd.fitting) cd.fitting.forEach(function (f) { delete f.photo; delete f.photoKey; });
+    delete cd.prep;
+    var checklist = [];
+    var voc = vocabOf(d);
+    if (voc.showSizes) checklist.push('Check my measurements against the size chart');
+    if (d.fabric.length || d.notions.length) checklist.push('Buy the fabric and notions');
+    if (d.fabric.length) checklist.push('Prewash the fabric');
+    if (d.cutting.length) checklist.push('Cut and mark the pieces');
+    return { craftData: cd, checklist: checklist, emoji: d.kind === 'quilt' ? '🧩' : (d.kind === 'bag' ? '👜' : '👗') };
+  }
+
+  /* ---- Wave L: the sample project (shell-ux §4): a small tote bag, synthetic ---- */
+  function sampleProject() {
+    if (typeof S.sample === 'function') {
+      try {
+        var es = S.sample();
+        if (es && es.craftData && es.craftData.steps && es.craftData.steps.length) {
+          return { name: 'Sample: Tote bag', emoji: es.emoji || '👜', craftData: es.craftData, checklist: ['Buy the fabric and notions', 'Prewash the fabric'] };
+        }
+      } catch (e) { /* fall through to the app's own */ }
+    }
+    var text = [
+      '=== PAGE 1 ===',
+      'SAMPLE TOTE BAG',
+      'A small lined tote to try the app with. All seam allowances are 1 cm unless otherwise stated.',
+      'FABRIC REQUIREMENTS',
+      'Outer fabric | 50 cm of 112 cm wide cotton canvas',
+      'Lining | 50 cm of 112 cm wide quilting cotton',
+      'NOTIONS',
+      '- 50 cm fusible woven interfacing',
+      '- Thread to match',
+      '=== PAGE 2 ===',
+      'CUTTING',
+      'Bag Body: cut 2 from outer fabric, 36 x 40 cm',
+      'Bag Body: cut 2 from lining, 36 x 40 cm',
+      'Strap: cut 2 from outer fabric, 8 x 60 cm',
+      'Bag Body: cut 2 from interfacing, 36 x 40 cm',
+      'INSTRUCTIONS',
+      '1. Fuse the interfacing to the wrong side of the outer Bag Body pieces. Press well.',
+      '2. Fold each Strap in half lengthwise, wrong sides together, and press. Open, fold the long edges into the centre crease, fold again and press. Topstitch 3 mm from both long edges.',
+      '3. Place the outer Bag Body pieces right sides together and sew the sides and the bottom at 1 cm seam allowance. Trim the corners to 5 mm.',
+      '4. Sew the lining the same way, leaving a 10 cm gap in the bottom seam for turning.',
+      '5. Baste the straps to the top edge of the outer bag, 8 cm in from each side seam, raw edges matching.',
+      '6. Slip the outer bag inside the lining, right sides together, and sew around the top edge. Turn the bag through the gap and press the top edge.',
+      '7. Topstitch 5 mm from the top edge. Stitch the gap in the lining closed.',
+      ''
+    ].join('\n');
+    var cd = null;
+    try {
+      var parsed = S.parse(text, {});
+      cd = S.toCraftData(parsed, null);
+    } catch (e) { cd = null; }
+    if (!cd || !cd.steps || !cd.steps.length) {
+      cd = { kind: 'bag', sourceText: text, steps: [
+        { n: 1, text: 'Fuse the interfacing to the wrong side of the outer Bag Body pieces. Press well.' },
+        { n: 2, text: 'Fold each Strap in half lengthwise and press. Topstitch 3 mm from both long edges.' },
+        { n: 3, text: 'Sew the outer Bag Body sides and bottom at 1 cm seam allowance. Trim the corners to 5 mm.' },
+        { n: 4, text: 'Sew the lining the same way, leaving a 10 cm gap for turning.' },
+        { n: 5, text: 'Baste the straps to the top edge of the outer bag.' },
+        { n: 6, text: 'Sew the outer bag and lining together around the top edge; turn and press.' },
+        { n: 7, text: 'Topstitch 5 mm from the top edge. Close the gap in the lining.' }] };
+    }
+    cd.kind = 'bag';
+    if (!cd.cutting || !cd.cutting.length) {
+      cd.cutting = [
+        { piece: 'Bag Body', qty: 2, material: 'main', dims: '36 x 40 cm' },
+        { piece: 'Bag Body', qty: 2, material: 'lining', dims: '36 x 40 cm' },
+        { piece: 'Strap', qty: 2, material: 'main', dims: '8 x 60 cm' },
+        { piece: 'Bag Body', qty: 2, material: 'interfacing', dims: '36 x 40 cm', application: 'fusible' }];
+    }
+    if (!cd.fabric || !cd.fabric.length) {
+      cd.fabric = [{ name: 'Outer fabric', width: '112 cm', amounts: ['50 cm'], line: 'Outer fabric | 50 cm of 112 cm wide cotton canvas' },
+        { name: 'Lining', width: '112 cm', amounts: ['50 cm'], line: 'Lining | 50 cm of 112 cm wide quilting cotton' }];
+    }
+    cd.meta = cd.meta || {};
+    cd.meta.patternName = 'Sample tote bag';
+    return { name: 'Sample: Tote bag', emoji: '👜', craftData: S.normalize(cd, null),
+      checklist: ['Buy the fabric and notions', 'Prewash the fabric'] };
+  }
+
   /* ---- the craft definition ---- */
 
   App.registerCraft({
@@ -4863,14 +6490,17 @@
       C = ctx;
       if (!view || viewProjectId !== project.id || !main.contains(view.progress)) {
         ctx.clear(main);
+        var reopened = viewProjectId !== project.id;
         viewProjectId = project.id;
         view = buildView(main);
+        if (reopened) welcomeBack(project);
       }
       paint(project);
     },
 
     destroyProject: function () {
       clearUnitTimers();
+      if (view && view.main) view.main.classList.remove('sw-main');
       view = null;
       viewProjectId = null;
       dropFigUrls();
@@ -4882,13 +6512,19 @@
     sharePicture: sharePicture,
     copy: {
       dropLabel: 'Drop the sewing pattern PDF (the instructions booklet) here, or choose a file',
-      importEmpty: 'No steps found yet: import the instructions from the ⋯ menu.'
+      importEmpty: 'No steps found yet: add your pattern from the ⋯ menu.',
+      importLabel: 'Add your pattern',
+      importSub: 'The instruction booklet PDF, or paste a web page'
     },
 
     menuItems: menuItems,
     openImportSheet: openImportSheet,
     newProjectFields: newProjectFields,
     summary: function (project) { return S.summary(project); },
+    // Wave L: a template keeps what a sewist reuses; a sample to try with no pattern.
+    template: { fromProject: templateFromProject, blank: function () { return {}; } },
+    sample: sampleProject,
+    history: function (body, project, ctx) { return renderHistory(body, project, ctx); },
 
     onInit: function (ctx) {
       C = C || ctx;
@@ -4928,7 +6564,11 @@
     page: function (id, o) { openPageViewer(id, o && o.page, o && o.outline); },
     sheet: function (id) { openSheetView(id); },
     addSheet: function (id) { openAddSheet(id); },
-    import: function (id) { openImportSheet(id); }
+    import: function (id) { openImportSheet(id); },
+    ready: function (id) { openReadySheet(id); },
+    note: function (id, o) { var pr = Store.project(id); if (pr) openStepNote(id, o && typeof o.step === 'number' ? o.step : dataOf(pr).currentStep); },
+    drawing: function (id, o) { var pr = Store.project(id); if (pr) openStepDrawing(id, o && typeof o.step === 'number' ? o.step : dataOf(pr).currentStep); },
+    finished: function (id) { openFinishedSheet(id); }
   };
 
   function stateOf(p) {
@@ -5032,7 +6672,8 @@
           var top = null;
           try { top = S.quiltTop(d); } catch (e) { top = null; }
           var pg = top && typeof top.layoutPage === 'number' ? top.layoutPage : null;
-          if (!pg || pg > n) return null;
+          // the shapes need only the PDF page, not a kept image (sew-engine: Harmony's page 12)
+          if (!pg || pg > (handle.numPages || 0)) return null;
           return F.readPages(handle, [pg], { shapes: true }).then(function (infos) {
             var info = infos && infos[pg];
             if (!info) return null;
@@ -5047,10 +6688,33 @@
           });
         });
       }
+      // Wave L: each unit's own drawing for the big button (sew-engine §6b), clean ones only.
+      if (d.kind === 'quilt' && d.units.length && typeof F.unitPictures === 'function' && typeof F.renderCrops === 'function') {
+        chain = chain.then(function () {
+          var all = [];
+          for (var k = 1; k <= n; k++) all.push(k);
+          return F.readPages(handle, all, {}).then(function (infos) {
+            var pics = F.unitPictures(dataOf(Store.project(projectId) || p).units, infos || {}) || {};
+            var names = Object.keys(pics).filter(function (nm) { var x = pics[nm]; return x && x.clean && x.rect && typeof x.page === 'number'; });
+            if (!names.length) return null;
+            var links = names.map(function (nm) { return { page: pics[nm].page, rect: pics[nm].rect, mode: 'figure' }; });
+            return F.renderCrops(projectId, links, { handle: handle }, { modes: ['figure'] }).then(function (crops) {
+              var byName = {};
+              (crops || []).forEach(function (c, i) { if (c && c.blobKey) byName[names[typeof c.index === 'number' ? c.index : i]] = c.blobKey; });
+              if (!Object.keys(byName).length) return null;
+              out.unitPics = Object.keys(byName).length;
+              edit(projectId, function (dd) {
+                dd.units.forEach(function (u) { if (byName[u.name]) u.pic = byName[u.name]; });
+              }, 'unit', { undo: false, quiet: true });
+              return null;
+            });
+          });
+        });
+      }
       return chain;
     }).then(function () {
       if (h && h.destroy) { try { h.destroy(); } catch (e) { /* ignore */ } }
-      if (out.quilt || out.swatches) schedulePaint(projectId);
+      if (out.quilt || out.swatches || out.unitPics) schedulePaint(projectId);
       try { document.dispatchEvent(new CustomEvent('sewingapp:captured', { detail: { projectId: projectId, quilt: !!out.quilt, swatches: out.swatches ? out.swatches.length : 0 } })); } catch (e) { /* ignore */ }
       return out;
     }, function () {
@@ -5080,7 +6744,7 @@
   }
 
   window.SewingApp = {
-    version: '1.0.0',
+    version: '1.1.0',
     currentProject: function () {
       var p = viewProjectId ? Store.project(viewProjectId) : null;
       return p && p.craft === 'sewing' ? p : null;
@@ -5147,7 +6811,50 @@
         if (i >= 0) changeListeners.splice(i, 1);
       };
     },
+    // Wave L (docs/wave-l/api/sew-ux.md)
+    /** [{ key, label, sub, state: 'todo'|'done'|'skip', auto }] — the Get ready stages for this project. */
+    readySteps: function (p) {
+      p = projOf(p);
+      return p ? readySteps(p, dataOf(p)).map(function (r) { return { key: r.key, label: r.label, sub: r.sub, state: r.state, auto: r.auto }; }) : [];
+    },
+    /** { started, ready, alt } — where the project's prep state is kept: craftData.prep or the craft settings. */
+    prep: function (p) { p = projOf(p); return p ? prepOf(p) : null; },
+    prepInCraftData: function () { return prepKept(); },
+    /** Wave L (tester #24): a fabric line ticked "bought" on the shopping list (kept in prep.alt 'buy:<text>'). */
+    fabricBought: function (p, text) {
+      p = projOf(p);
+      return !!(p && prepOf(p).alt['buy:' + String(text || '').toLowerCase().replace(/\s+/g, ' ').slice(0, 74)] === 'yes');
+    },
+    setFabricBought: function (p, text, on) {
+      p = projOf(p);
+      if (!p) return;
+      var k = 'buy:' + String(text || '').toLowerCase().replace(/\s+/g, ' ').slice(0, 74);
+      setPrep(p.id, function (x) { if (on) x.alt[k] = 'yes'; else delete x.alt[k]; });
+    },
+    /** { rowId: true } for cutting rows of an alternative the sewist did not choose (the board leaves them out). */
+    cutSkipped: function (p) { p = projOf(p); return p ? cutSkipped(p, dataOf(p)) : {}; },
+    /** S.cutTotals over the rows this make needs. */
+    cutTotals: function (p) { p = projOf(p); return p ? cutTotalsMine(p, dataOf(p)) : null; },
+    /** Photo keys of the sewist's own photos on a step (after loadPhotos). */
+    stepPhotos: function (p, stepId) {
+      p = projOf(p);
+      if (!p) return Promise.resolve([]);
+      return loadPhotos(p.id).then(function () { return stepPhotos(p.id, stepId); });
+    },
+    summaryLine: function (p) { p = projOf(p); return p ? summaryLine(p) : ''; },
     __test: {
+      ready: function (id) { var p = projOf(id); return p ? readySteps(p, dataOf(p)) : []; },
+      history: function (body, id) { var p = projOf(id); return p ? renderHistory(body, p, C) : false; },
+      readyCardShown: function (id) { var p = projOf(id); return p ? showReadyCard(p, dataOf(p)) : false; },
+      setPrep: function (id, fn) { var p = projOf(id); if (p) setPrep(p.id, fn); },
+      altGroups: function (id) { var p = projOf(id); return p ? altGroups(dataOf(p)) : []; },
+      chipExplain: chipExplain,
+      stepCountWords: stepCountWords,
+      templateFromProject: function (id) { var p = projOf(id); return p ? templateFromProject(JSON.parse(JSON.stringify(p))) : null; },
+      sample: sampleProject,
+      addStepPhoto: function (id, stepId, file) { return addStepPhoto(id, stepId, file); },
+      removeStepPhoto: function (id, key) { return removeStepPhoto(id, key); },
+      menuFull: function (p) { p = projOf(p); return p ? menuItems(p).map(function (it) { return { id: it.id, icon: it.icon, label: it.label, sub: it.sub, group: it.group }; }) : []; },
       state: function (id) { var p = projOf(id); return p ? stateOf(p) : null; },
       advance: function (id) { advance(id); },
       stepDone: function (id) { stepDone(id); },

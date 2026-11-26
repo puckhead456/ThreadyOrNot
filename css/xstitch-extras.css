@@ -121,3 +121,8 @@
 @media (prefers-reduced-motion: reduce) {
   .xse-bar-fill { transition: none; }
 }
+
+/* wave L (xs-ux): Watch it grow leads with the picture and Play; the note on
+   the order follows, quiet (it explains, it does not warn) */
+.xse-note.xse-grow-note { font-size: calc(14px * var(--text-scale, 1)); color: var(--text-muted); margin-top: 6px; background: none; border: 0; padding: 0 2px; }
+.xse-sheet-grow .xse-canvas-wrap { max-height: 46vh; }

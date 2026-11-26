@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Knitting through the real New project sheet (wave L, knit-engine)</title>
+<style>
+  body { font: 13px/1.4 Menlo, Consolas, monospace; background:#111; color:#eee; padding:16px; }
+  .pass { color:#7bd389; } .fail { color:#ff6b6b; background:#2a1414; } .skip { color:#c9a96b; }
+  .group { margin-top:18px; font-weight:bold; color:#9cf; }
+  #summary { margin-top:20px; font-size:18px; font-weight:bold; }
+  iframe { position:absolute; left:-3000px; width:420px; height:860px; }
+</style>
+</head>
+<body>
+<h1>Knitting fields through the real New project sheet</h1>
+<p>Drives the app's own sheet (🧣 Knitting → the PDF on the file input → the book's pattern tab →
+the size chip → Save) for real fixtures read from <code>../tmp-pdf</code> at run time (a missing
+file skips its group), then reads what the saved parts carry. Private store key; every project and
+its page images are deleted afterwards.</p>
+<div id="out"></div>
+<div id="summary"></div>
+<iframe id="f" title="app"></iframe>
+<script>
+'use strict';
+var KEY = 'stitchkeeper-wavel-knit-engine-sheet';
+var out = document.getElementById('out'), passed = 0, failed = 0, skipped = 0;
+function el(c, t) { var e = document.createElement('div'); e.className = c; e.textContent = t; out.appendChild(e); }
+function ok(c, label, detail) { if (c) passed++; else failed++; el(c ? 'pass' : 'fail', (c ? 'PASS - ' : 'FAIL - ') + label + (c || !detail ? '' : '  (' + detail + ')')); }
+function eq(a, b, label) { var A = JSON.stringify(a), B = JSON.stringify(b); ok(A === B, label, 'expected ' + B + ' got ' + A); }
+function skip(label) { skipped++; el('skip', 'SKIP - ' + label); }
+function group(t) { el('group', t); }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function tx(n) { return n ? String(n.textContent || '').replace(/\s+/g, ' ').trim() : ''; }
+async function until(fn, ms) { var t0 = Date.now(); while (Date.now() - t0 < (ms || 30000)) { var v = null; try { v = fn(); } catch (e) { v = null; } if (v) return v; await sleep(150); } return null; }
+
+/** The real sheet, start to Save; -> the saved project, or null (fixture missing / sheet failed). */
+async function viaSheet(w, name, opts) {
+  var d = w.document, S = w.Store;
+  var resp = await fetch('../tmp-pdf/' + name, { cache: 'no-store' });
+  if (!resp.ok) return null;
+  var blob = await resp.blob();
+  d.querySelector('[data-action="new-project"]').click();
+  var sheet = await until(function () { return d.querySelector('dialog.sheet[open]'); }, 5000);
+  if (!sheet) { ok(false, name + ': the New project sheet opens'); return null; }
+  var kb = Array.prototype.filter.call(sheet.querySelectorAll('.craft-seg button'), function (b) { return /knit/i.test(b.textContent); })[0];
+  if (kb) kb.click();
+  await sleep(150);
+  var input = await until(function () { return sheet.querySelector('.new-pdf:not(.new-craft-pdf) input[type=file]'); }, 3000);
+  var dt = new w.DataTransfer();
+  dt.items.add(new w.File([blob], name, { type: 'application/pdf' }));
+  input.files = dt.files;
+  input.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await until(function () { return sheet.querySelector('.size-chip') || sheet.querySelector('.pdf-error, .drop-error'); }, 120000);
+  // (a book: let it finish reading every page before the tab is picked)
+  await until(function () { return !/still reading/i.test(tx(sheet.querySelector('.new-pdf'))); }, 120000);
+  if (opts.pattern) {
+    var tab = Array.prototype.filter.call(sheet.querySelectorAll('[role="tab"], .pdf-pattern-tab, button'), function (b) { return tx(b) === opts.pattern; })[0];
+    if (!tab) { ok(false, name + ': the book offers the "' + opts.pattern + '" tab'); return null; }
+    tab.click(); await sleep(500);
+  }
+  if (opts.sizeText) {
+    var chip = Array.prototype.filter.call(sheet.querySelectorAll('.size-chip'), function (c) { return tx(c) === opts.sizeText; })[0];
+    if (!chip) { ok(false, name + ': a size chip ' + opts.sizeText); return null; }
+    chip.click(); await sleep(400);
+  }
+  var save = Array.prototype.filter.call(sheet.querySelectorAll('button'), function (b) { return tx(b) === 'Save'; });
+  save[save.length - 1].click();
+  await sleep(600);
+  var guard = d.querySelector('dialog.sheet[open] .btn.primary');
+  if (guard && /anyway/i.test(tx(guard))) { guard.click(); await sleep(400); }
+  await until(function () { var s = d.getElementById('screen-project'); return s && !s.hidden; }, 15000);
+  return S.project(S.getState().activeProjectId);
+}
+function partOf(S, p, re) { return S.project(p.id).parts.filter(function (q) { return re.test(q.name); })[0] || null; }
+
+async function run(w) {
+  var S = w.Store;
+  group('Sock book, Flying Trapeze Socks, 8" (W12, W1, rounds flag)');
+  var p = await viaSheet(w, 'knit-interweave-8-socks.pdf', { pattern: 'Flying Trapeze Socks', sizeText: '8"' });
+  if (!p) skip('knit-interweave-8-socks.pdf');
+  else {
+    var alt = S.project(p.id).parts.filter(function (q) { return q.alternatives; });
+    eq(alt.length, 1, 'one part carries the "Which heel flap?" choice (Part.alternatives) through the sheet');
+    eq(alt[0] && alt[0].alternatives.options.map(function (o) { return o.label; }), ['Linen stitch heel', 'Traditional heel stitch'], '... linen or traditional');
+    var leg = alt[0];
+    ok(leg && /all other sizes: Work Rnds 5-24/.test((S.lineForRow(leg, 50) || {}).text || ''), 'leg round 50 is "all other sizes: Work Rnds 5-24 once" (W1)');
+    var gus = partOf(S, p, /^Gusset$/);
+    eq(gus && gus.rowWord, 'rnd', 'the Gusset is worked in rounds (rowWord rnd)');
+  }
+  group('Patons boyfriend, single PDF, L (refBlock, startCounts, thenNote, otherSizeNotes, joinStarts)');
+  p = await viaSheet(w, 'knit-patons-boyfriend-cable.pdf', { sizeText: 'L' });
+  if (!p) skip('knit-patons-boyfriend-cable.pdf');
+  else {
+    var fr = partOf(S, p, /^Front$/), bk = partOf(S, p, /^Back$/), bc = partOf(S, p, /^Back \(continued\)$/), sn = partOf(S, p, /^Shape Neck$/);
+    ok(fr && fr.refBlock && fr.refBlock.from === 'Back', 'Front carries the copied Back block (refBlock)');
+    eq(fr && S.targetFor(fr, 1), 85, 'Front rib on 85 sts');
+    var rib = bk ? S.linesFor(bk).filter(function (l) { return l && l.stretch; })[0] : null;
+    ok(rib && /Change to larger needles/.test(rib.thenNote || ''), 'Back rib: "Change to larger needles" comes when the rib is done (thenNote)');
+    var other = bc ? S.linesFor(bc).some(function (l) { return l && Array.isArray(l.otherSizeNotes) && l.otherSizeNotes.length; }) : false;
+    ok(other, 'Back (continued): the 4/5XL-only lines are otherSizeNotes, not notes of the L rows');
+    ok(sn && Array.isArray(sn.joinStarts), 'Shape Neck carries the second side\'s start (joinStarts)');
+    var lead = sn ? S.linesFor(sn).filter(function (l) { return l && /Join yarn/.test(l.text || ''); })[0] : null;
+    ok(lead && /slip center/i.test(lead.leadNote || ''), 'the join row keeps its lead note');
+  }
+  group('Red Heart season cardigan, 36" (proseWhy, unread)');
+  p = await viaSheet(w, 'knit-redheart-season-cardigan.pdf', { sizeText: '36"' });
+  if (!p) skip('knit-redheart-season-cardigan.pdf');
+  else {
+    var rf = partOf(S, p, /^Right Front$/);
+    ok(rf && rf.unread && rf.proseWhy && !S.lineForRow(rf, 1), 'Right Front: the pattern\'s text, no row 1 (never the shoulder bind-off)', rf && JSON.stringify([rf.unread, rf.proseWhy]));
+  }
+  group('Bernat raglan, M (leadNote)');
+  p = await viaSheet(w, 'knit-bernat-topdown-pullover.pdf', { sizeText: 'M' });
+  if (!p) skip('knit-bernat-topdown-pullover.pdf');
+  else {
+    var body = partOf(S, p, /^Body$/);
+    ok(body && S.linesFor(body).some(function (l) { return l && /Change to smaller circular/.test(l.leadNote || ''); }), 'Body: the needle change leads the first rib round');
+  }
+}
+
+var f = document.getElementById('f');
+f.onload = function () {
+  var w = f.contentWindow;
+  (function wait() {
+    if (!(w.App && w.Store && w.AppKnitting)) return setTimeout(wait, 100);
+    var S = w.Store;
+    S.__setKeyForTests(KEY); S.load();
+    S.projects().slice().forEach(function (q) { try { S.deleteProject(q.id); } catch (e) { /* ignore */ } });
+    run(w).catch(function (e) { ok(false, 'page threw', String(e && e.stack || e)); }).then(function () {
+      try {
+        S.projects().slice().forEach(function (q) { try { w.BlobStore && w.BlobStore.deletePrefix('p:' + q.id + ':'); } catch (e) { /* ignore */ } S.deleteProject(q.id); });
+        S.flush && S.flush();
+        localStorage.removeItem(KEY);
+      } catch (e) { /* ignore */ }
+      var sm = document.getElementById('summary');
+      sm.textContent = passed + ' passed, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : '');
+    });
+  })();
+};
+window.addEventListener('unload', function () { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } });
+f.src = '../index.html';
+</script>
+</body>
+</html>

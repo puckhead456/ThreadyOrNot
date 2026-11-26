@@ -742,8 +742,9 @@
       mIn.placeholder = v === 'cm' ? '5 cm' : '2 in';
       paint();
     }), 'Remembered for this project. Either unit can be typed anywhere.'));
-    body.appendChild(top);
+    /* wave L (xs-ux): the answer (stitched size, what to cut, hoop and frame) first; the settings that change it after */
     body.appendChild(out);
+    body.appendChild(top);
 
     var rev = section(body, 'Will it fit my frame?', 'xse-reverse');
     rev.appendChild(field('Frame or hoop opening', seg(FRAME_SIZES.map(function (f, i) {
@@ -887,8 +888,11 @@
       return;
     }
     var buy = k.mine.buy;
-    body.appendChild(el('p', 'xse-big-line', buy ? 'Buy ' + approx(buy + ' ' + plural(buy, 'skein')) : 'Your stash covers this project ✓'));
-    body.appendChild(el('p', 'muted', 'Skein counts are estimates from the chart, with a little spare (' + APPROX + ').'));
+    /* wave L (xs-ux): the answer first ("Buy ≈ 10 skeins"), above the explanation and the switches */
+    var big = el('p', 'xse-big-line', buy ? 'Buy ' + approx(buy + ' ' + plural(buy, 'skein')) : 'Your stash covers this project ✓');
+    var est = el('p', 'muted', 'Skein counts are estimates from the chart, with a little spare (' + APPROX + ').');
+    body.insertBefore(est, body.firstChild);
+    body.insertBefore(big, est);
     var ul = el('ul', 'xse-kit-list');
     var focus = opts && isObj(opts.focus) ? X().flossId(opts.focus.brand || 'DMC', opts.focus.code) : null;
     rows.forEach(function (r) {
@@ -971,7 +975,7 @@
     var x = X(), S = St(), q = live(p), d = dataOf(q);
     var tables = x.brandTables();
     var list = el('p', 'muted', 'Colour lists on this device: ' + tables.map(function (t) {
-      return t.brand + ' (' + fmtInt(t.n) + ' colours' + (t.provenance && t.provenance.licence ? ', ' + t.provenance.licence : '') + ')';
+      return t.brand + ' (' + fmtInt(t.n) + ' colours' + (t.provenance && t.provenance.licence ? ', ' + t.provenance.licence + ' licence' : '') + ')';
     }).join('; ') + '.');
     body.appendChild(list);
     if (tables.length < 2) {
@@ -1074,6 +1078,34 @@
     var t = info.atByRank[Math.min(info.atByRank.length - 1, k)];
     return t ? fmtDate(t) : null;
   }
+  /** Watch it grow without the renderer: the piece today, painted flat on a 2D canvas. */
+  function growFallback(canvas, d) {
+    var x = X();
+    try {
+      var w = d.chart.w, h = d.chart.h, n = w * h;
+      var cells = fn(x, 'unpackCells') ? x.unpackCells(d.chart.cells) : null;
+      if (!cells || cells.length !== n) return false;
+      var bits = fn(x, 'bitsState') ? x.bitsState(d.progress.done || '', n) : null;
+      var s = Math.max(1, Math.floor(600 / Math.max(w, h)));
+      canvas.width = w * s; canvas.height = h * s;
+      var g = canvas.getContext('2d');
+      if (!g) return false;
+      g.fillStyle = '#f4efe4';
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      for (var i = 0; i < n; i++) {
+        var v = cells[i];
+        if (v < 0 || !d.palette[v]) continue;
+        var done = bits && fn(x, 'getBit') ? x.getBit(bits, i) : false;
+        g.globalAlpha = done ? 1 : 0.14;
+        g.fillStyle = '#' + (d.palette[v].hex || '888888');
+        g.fillRect((i % w) * s, Math.floor(i / w) * s, s, s);
+      }
+      g.globalAlpha = 1;
+      canvas.setAttribute('aria-label', 'Your piece as it is today');
+      return true;
+    } catch (e) { return false; }
+  }
+
   function rankTimes(flat, d) {
     /* replayOrder's rule: the last time a cell was set wins, and only cells
        still done count; the rest show from the first frame. */
@@ -1108,7 +1140,9 @@
 
   function buildGrow(body, rec, p) {
     var r = R(), S = St(), q = live(p), d = dataOf(q);
-    var notice = el('p', 'xse-note');
+    /* wave L (xs-ux): the picture and Play answer the question in the first
+       screenful; the note about the order comes after, short and quiet. */
+    var notice = el('p', 'xse-note xse-grow-note');
     notice.textContent = 'Getting the replay ready…';
     var wrap = el('div', 'xse-canvas-wrap');
     var ratio = Math.max(0.5, Math.min(2, d.chart.h / d.chart.w));
@@ -1117,9 +1151,9 @@
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', 'The piece filling in, stitch by stitch');
     wrap.appendChild(canvas);
-    body.appendChild(notice);
     body.appendChild(wrap);
     var status = el('p', 'muted xse-status');
+    status.setAttribute('role', 'status');
     body.appendChild(status);
     var ctrl = el('div', 'xse-player');
     var play = btn('btn primary small', '▶ Play');
@@ -1144,6 +1178,7 @@
       saves.appendChild(el('span', 'muted xse-small', 'Saving a video is not supported on this device; save a frame instead.'));
     }
     body.appendChild(saves);
+    body.appendChild(notice);
     var handle = null, tl = null, info = null, busy = false;
     play.disabled = true; range.disabled = true; savePic.disabled = true;
     if (saveVid) saveVid.disabled = true;
@@ -1156,7 +1191,15 @@
       handle.setModel(d);
       rec.handle = handle;
     } catch (e) {
-      notice.textContent = 'The replay could not start on this device.';
+      handle = null;
+    }
+    if (!handle) {
+      /* a kind fallback: the piece as it is today, flat, and why */
+      growFallback(canvas, d);
+      notice.textContent = 'The replay needs graphics this device does not offer, so here is your piece as it is today: ' +
+        'done stitches in their colours, the rest faint.';
+      ctrl.hidden = true;
+      saves.hidden = true;
       return;
     }
     rec.cleanup(function () {
@@ -1194,9 +1237,8 @@
       info = { total: tl.count, before: tl.before || 0, atByRank: !tl.fallback && flat ? rankTimes(flat, d) : null };
       rec.tl = tl;
       if (tl.fallback) {
-        notice.textContent = (tl.label || 'Not your real order') + '. This project has no record of the order you stitched in, ' +
-          'so this is a made-up order, not your history.';
-        notice.classList.add('xse-warn');
+        notice.textContent = (tl.label || 'Not your real order') + ': a made-up order, not your history. The app has no record ' +
+          'of the order you stitched in; from now on it keeps one.';
       } else {
         notice.textContent = 'Your stitches in the order you marked them (' + fmtInt(tl.count) + ' in all)' +
           (tl.before ? ', with ' + fmtInt(tl.before) + ' marked before the app kept a record shown from the start.' : '.');
@@ -1448,7 +1490,7 @@
     body.appendChild(el('p', 'muted', 'Some big charts come as separate files, one per quarter. Pick the other parts and the app ' +
       'puts them together as a new project. The originals stay as they are.'));
     if (!cands.length) {
-      body.appendChild(el('p', 'xse-note', 'Import the other parts first (each as its own project), then come back here.'));
+      body.appendChild(el('p', 'xse-note', 'Add the other parts first, each as its own project (＋ New, then Add your chart), then come back here.'));
     }
     var ul = el('ul', 'xse-join-list');
     var me = el('li', 'xse-join-row');
@@ -1574,7 +1616,7 @@
       ok: function (p, d) { return fns(R(), ['mount', 'timelapse']) && hasChart(d) && doneCount(d) > 0; } },
     { id: 'framed', label: 'Framed picture', icon: '🖼️', hint: 'The piece in a hoop or frame, to share', build: buildFramed, title: 'Framed picture',
       ok: function (p, d) { return fn(R(), 'picture') && fns(SC(), ['draw', 'share']) && hasChart(d) && fn(X(), 'totals'); } },
-    { id: 'print', label: 'Print what’s left', icon: '🖨️', hint: 'A printable chart with your done stitches shaded', build: buildPrint, title: 'Print what’s left',
+    { id: 'print', label: 'Print the chart', icon: '🖨️', hint: 'A printable chart, your done stitches shaded if you like', build: buildPrint, title: 'Print the chart',
       ok: function (p, d) { return fns(X(), ['printableHTML', 'totals']) && hasChart(d); } },
     { id: 'join', label: 'Join with other files', icon: '🧩', hint: 'Put quarter files of one design together', build: buildJoin, title: 'Join with other files',
       ok: function (p, d) { return fns(X(), ['joinCharts', 'quadrantLayout']) && hasChart(d) && fns(St(), ['createProject', 'projects']); } }

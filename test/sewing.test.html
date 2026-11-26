@@ -3135,6 +3135,213 @@ group('Wave K: sew-audit engine defects');
   assertFalse(/1 columns/.test(w), 'audit: no "(1 columns detected)"');
 })();
 
+group('Wave L: alternative cuts are one choice; the Get ready state is kept');
+(function () {
+  var S = window.Sewing;
+  // a size that cuts its own fronts and back instead of the regular ones
+  var rows = [
+    { id: 'c1', piece: 'Robe Front', qty: 1, material: 'main', note: '' },
+    { id: 'c2', piece: 'Robe Back', qty: 1, material: 'main', note: '' },
+    { id: 'c3', piece: 'Belt', qty: 2, material: 'lining', note: '' },
+    { id: 'c4', piece: 'Robe Fronts', qty: 2, material: 'main', note: 'Curvy size only' },
+    { id: 'c5', piece: 'Robe Back', qty: 1, material: 'main', note: 'Curvy size only' },
+    { id: 'c6', piece: 'Robe Front', qty: 1, material: 'main', note: '' }
+  ];
+  assertEqual(S.markAlternatives(rows), 1, 'one group: the Curvy size against the regular one');
+  assertEqual(rows.map(function (r) { return r.alt ? r.alt.option : '-'; }).join(','), 'regular,regular,-,curvy,curvy,regular', 'the Curvy rows and the regular rows of the same pieces; the belt is in both');
+  var d = S.normalize({ cutting: rows }, null);
+  assertTrue(d.cutting.every(function (r, i) { return !!r.alt === !!rows[i].alt; }), 'normalize keeps each row\'s alt');
+  var g = S.altGroups(d);
+  assertEqual(g.length, 1, 'altGroups: one group');
+  assertEqual(g[0].question, 'Regular size or Curvy size?', 'one question for the screen');
+  assertEqual(g[0].chosen + ':' + g[0].defaulted, 'regular:true', 'nothing chosen: the first option counts, and says it was not chosen');
+  assertEqual(g[0].options[1].replaces.join(','), 'c1,c2,c6', 'the Curvy option replaces the regular rows of the same pieces');
+  var t = S.cutTotals(d);
+  assertEqual([t.total, t.notChosen], [5, 2], 'cut totals count one branch: 1 + 1 + 2 + 1 regular pieces, the 2 Curvy rows left out');
+  assertTrue(S.chooseAlt(d, 'a1', 'curvy'), 'chooseAlt picks the Curvy size');
+  assertEqual(d.cutChoice, { a1: 'curvy' }, 'kept as cutChoice');
+  assertEqual(S.cutTotals(d).total, 5, 'now 2 + 1 Curvy + 2 belts');
+  assertEqual(S.normalize(d, null).cutChoice, { a1: 'curvy' }, 'normalize keeps the choice');
+  assertFalse(S.chooseAlt(d, 'a1', 'petite'), 'an option that is not there is refused');
+  var b = S.cuttingBoard(d);
+  assertTrue(b.groups.some(function (gr) { return gr.rows.some(function (r) { return r.notChosen; }); }) && b.alternatives.length === 1, 'the board marks the rows not being cut and lists the group');
+  // a size-only row with no regular counterpart is an extra piece, not a choice (never guessed)
+  var extra = [{ piece: 'Gusset', qty: 2, note: 'Curvy size only', material: 'main' }, { piece: 'Front', qty: 2, material: 'main' }];
+  assertEqual(S.markAlternatives(extra), 0, 'a Curvy-only piece that replaces nothing is not made a choice');
+  // versions of one piece in a piece inventory: long and short cuffs
+  var inv = S.parse('=== PAGE 5 ===\nPATTERN PIECE INVENTORY\n1 – Front body, cut x1 pair\n2 – Back body, cut x1\n3 – Sleeve (short or long), cut x1 pair\n' +
+    '4 – Cuff (long), cut x2 pair + interfacing\n5 – Cuff (short), cut x1 pair + interfacing\n6 – Front facing, cut x1 pair + interfacing\n' +
+    '=== PAGE 6 ===\n1. Sew the darts and press them towards the centre.\n2. Sew the shoulder seams and press them open.\n');
+  var ig = S.altGroups(inv);
+  assertEqual(ig.length === 1 && ig[0].options.map(function (o) { return o.key; }).join(), 'long,short', 'long and short cuffs are one choice');
+  assertTrue(inv.cuttingList.filter(function (r) { return /sleeve/i.test(r.piece); }).every(function (r) { return !r.alt; }), 'the sleeve cut for both stays outside the choice');
+  var cdi = S.toCraftData(inv);
+  assertTrue(cdi.cutting.filter(function (r) { return r.alt; }).length === 4, 'toCraftData keeps alt (main + interfacing, long + short)');
+  // sew-ux's Get ready state
+  var pr = S.normalize({ prep: { started: true, ready: { size: 'done', print: 'skip', cut: 'later', bogus: 'done' }, alt: { c4: 'no', c5: 'yes' } } }, null).prep;
+  assertEqual(pr, { started: true, ready: { size: 'done', print: 'skip' }, alt: { c4: 'no', c5: 'yes' } }, 'craftData.prep is kept (unknown stages and values dropped)');
+  assertFalse('prep' in S.normalize({}, null), 'and absent when there is none');
+  // a heading glued to its step number, a number glued after a full stop, pages given bottom-up
+  var glued = S.parse('=== PAGE 1 ===\nSewing instructions\nBinding the Sleeve Opening3. Make sure the slit is marked on both sleeves.\n' +
+    '2. Press each seam to one side and turn the garment out.\nFrench Seams1. Lay the back and the fronts wrong sides together and pin.\n' +
+    '=== PAGE 2 ===\n6. Open the slit and keep matching the raw edges.\n4. Prepare the binding strips by pressing each side to the middle.5. Apply the binding to the wrong side first.\n' +
+    '=== PAGE 3 ===\n8. French seam the sleeve the same way.\n7. Wrap the binding over to the right side and pin it.\n');
+  assertEqual(glued.steps.map(function (s) { return s.n; }).join(','), '1,2,3,4,5,6,7,8', 'steps glued to a heading or a full stop are found, and put back in number order');
+  assertTrue(/^Make sure the slit/.test(glued.steps[2].text) && !/Opening3/.test(glued.steps[2].text), 'the glued heading is not part of the step text');
+  assertTrue(glued.warnings.some(function (w) { return /out of order/.test(w); }), 'and it says the order was put back');
+  var restartK = S.parse('=== PAGE 1 ===\nPockets\n1. Sew the pocket band to the pocket.\n2. Fold the band over.\nSleeves\n1. Sew a band to each sleeve.\n2. Press the band out.\n3. Set the sleeves aside.\n');
+  assertEqual(restartK.steps.map(function (s) { return s.n; }).join(','), '1,2,1,2,3', 'numbering that restarts per section is left in its order');
+  // Moda-style requirements and cutting (Charm Monday's shape; text written for this test)
+  var moda = S.parse('=== PAGE 1 ===\nSize: 60"x 80"\n- All instructions include a ¼" seam allowance.\nFabric requirements:*\n8 Charm packs or 12–light fat quarters\n' +
+    '15–dark fat quarters\nBinding ⅝ yard\nBacking 5 yards\nCutting:\nLight squares\nfrom 60 cut 120–2½"x 4½" rectangles\nfrom 60 cut 240–2½"x 2½" squares\n' +
+    'Dark charm squares\nfrom 60 cut 120–2½"x 4½"\nBinding: cut 8–2½"x WOF\n*Fabric requirements are also given for fat quarters. From each fat quarter cut 3–5"x 22" strips,\n' +
+    'then cut 12–5"x 5" squares. All that said, let\'s make a quilt!\n=== PAGE 2 ===\n2½"x 4½\n2½"x 2½ 2½"x 2½ Make 140\n8½"x 8½" with seams\n');
+  window.__moda = moda;
+  assertEqual(moda.cuttingList.map(function (r) { return r.qty + ' ' + r.piece + (r.note ? ' (' + r.note + ')' : ''); }),
+    ['120 2 1/2"x 4 1/2" rectangle (Light squares)', '240 2 1/2"x 2 1/2" square (Light squares)', '120 2 1/2"x 4 1/2" (Dark charm squares)', '8 2 1/2"x WOF'],
+    '"from 60 cut 120–…" rows under their light / dark headings; sizes on a drawing and the fat-quarter footnote are not cut rows');
+  var mLines = S.toLines ? S.toLines(S.normalizeText(moda.sourceText)) : [];
+  var mk = S.classify && mLines.length ? S.classify(mLines) : null;
+  assertTrue(moda.fabric.length >= 3, 'the requirements under "Fabric requirements:*" are read (' + moda.fabric.map(function (f) { return f.name + ' = ' + (f.amounts[0] || f.rawAmounts[0]); }).join(' | ') + ') kinds: ' + (mk ? JSON.stringify(mLines.slice(0, 12).map(function (l, i) { return (mk.kinds || mk)[i] + ':' + String(l.text).slice(0, 18); })) : '-'));
+  // step details (parity with crochet's row detail) and the read summary
+  var sdp = S.parse('=== PAGE 1 ===\nNOTIONS\n- 1 x 20cm invisible zip\n- Thread to match\nCUTTING LIST\nPocket: cut 2\nFront Bodice: cut 1 on fold\n' +
+    'Seam allowance is 1.5cm throughout.\n=== PAGE 2 ===\n1. Sew the pocket to the front bodice and press for 10 seconds.\n2. Insert the invisible zip in the left side seam.\n3. Finish the second pocket as in step 1.\n', { craftHint: 'garment' });
+  var sdd = S.toCraftData(sdp);
+  var det = S.stepDetails(sdd, 0);
+  assertTrue(det.needs.pieces.map(function (x) { return x.name; }).sort().join() === 'Front Bodice,Pocket', 'stepDetails: the pieces the card names (' + det.needs.pieces.map(function (x) { return x.name; }).join(', ') + ')');
+  assertEqual(det.time && det.time.text, '10 seconds', 'a time only when the booklet prints one');
+  assertTrue(det.sa && det.sa.mm === 15, 'the seam allowance in force (1.5 cm)');
+  assertTrue(S.stepDetails(sdd, 1).needs.notions.some(function (n) { return /zip/.test(n.text); }), 'the notion the card names (the zip)');
+  var d2 = S.stepDetails(sdd, 2);
+  assertEqual(d2.refs.map(function (r) { return r.text + '→' + r.card; }).join(), 'step 1→0', '"as in step 1" is a link to its card');
+  assertEqual(S.stepDetails(sdd, 1).time, null, 'no time invented');
+  var rs = S.readSummary(sdp, {});
+  assertTrue(rs.lines.length >= 4 && rs.lines[0].what === 'Steps' && rs.lines[0].count === 3 && rs.lines[0].confidence === 1, 'readSummary: what was read, how many, how sure');
+  assertTrue(rs.lines.filter(function (l) { return l.what === 'Fabric'; })[0].confidence === 0 && rs.notRead.some(function (n) { return n.what === 'Fabric'; }), 'what was not read is said (no fabric table here)');
+  // a size chart printed in blocks of sizes, each repeating the rows (Albion's shape)
+  var split = S.parse('=== PAGE 6 ===\nSIZE CHART:\nBODY MEASUREMENTS\nB CUP SIZES A B C D\nBUST (IN) 32 33 34 35\nBUST (CM) 81.3cm 83.8cm 86.5cm 89cm\nWAIST (IN) 25 26 27 28\nWAIST (CM) 63.5cm 66cm 68.5cm 71cm\n' +
+    'D CUP SIZES E F G\nBUST (IN) 41 43 45\nBUST (CM) 104cm 109cm 114cm\nWAIST (IN) 34 36 38\nWAIST (CM) 86.5cm 91.5cm 96.5cm\n' +
+    '=== PAGE 7 ===\n1. Sew the darts and press them towards the centre.\n2. Sew the shoulder seams.\n');
+  var msl = S.toLines('B CUP SIZES A B C D\nBUST (IN) 32 33 34 35\nWAIST (IN) 25 26 27 28\nD CUP SIZES E F G\nBUST (IN) 41 43 45\nWAIST (IN) 34 36 38');
+  var mj = S._mergeSplitCharts(msl);
+  assertEqual(mj + ' ' + msl.map(function (l) { return l.text; }).join(' / '), '1 SIZES A B C D E F G / BUST (IN) 32 33 34 35 41 43 45 / WAIST (IN) 25 26 27 28 34 36 38 /  /  / ', 'the blocks are joined');
+  var dl = S.toLines(S.normalizeText(split.sourceText)); S._mergeSplitCharts(dl);
+  var dps = S.parseSizes(dl);
+  assertEqual(split.sizes && split.sizes.labels.join(','), 'A,B,C,D,E,F,G', 'a chart in two blocks of sizes is one chart, A–G (' + JSON.stringify(split.sizes) + ') direct: ' + JSON.stringify(dps && dps.labels) + ' ' + JSON.stringify(dps && dps.warnings) + ' lines: ' + dl.slice(0, 7).map(function (l) { return l.text; }).join(' / '));
+  var bustCm = split.sizes && split.sizes.chart.filter(function (r) { return /bust/i.test(r.label); })[0];
+  assertTrue(bustCm && bustCm.values.length === 7, 'every size has its bust measurement');
+  // numbered tips under their own heading, read across two columns into the steps (Shannon's shape)
+  var tipsK = S.parse('=== PAGE 2 ===\nCreate pockets\n1. Stitch the pocket band to the pocket.\n2. Fold the band over the edge.\n3. Sew down each side of the pocket.\n' +
+    'Cuddle Basics\n1. Seam allowances are half an inch unless noted.\n2. Cut the plush with a rotary cutter.\n3. Sew with polyester thread.\n' +
+    '4. Make the other pocket the same way.\n5. Set the pockets aside.\nAdd the Sleeve Bands\n1. Sew a band to each sleeve.\n2. Press the band out.\n' +
+    '4. Reduce presser foot pressure on thick layers.\n5. Use a walking foot if you can.\n3. Set the sleeves aside.\n', { craftHint: 'garment' });
+  assertEqual(tipsK.steps.map(function (s) { return s.n; }).join(','), '1,2,3,4,5,1,2,3', 'the pocket steps 1–5 and the sleeve steps 1–3 stay, in order');
+  assertEqual(tipsK.variations.map(function (s) { return s.n + (s.tip ? 't' : ''); }).join(','), '1t,2t,3t,4t,5t', 'the five tips are kept apart, in their order');
+  assertTrue(tipsK.variations.every(function (s) { return s.optional && s.section === 'Cuddle Basics'; }), 'as optional extras under their heading');
+  assertTrue(/^Make the other pocket/.test(tipsK.steps[3].text), '"4. Make the other pocket" goes with the pocket steps, not the tips');
+  // the tip flag survives save, normalize, a backup's JSON round trip and a re-import
+  var tcd = S.toCraftData(tipsK);
+  var tsaved = S.normalize(JSON.parse(JSON.stringify(S.normalize(tcd, null))), null);
+  assertEqual(tsaved.steps.filter(function (s) { return s.tip; }).map(function (s) { return s.n + ':' + s.section; }).join(), '1:Cuddle Basics,2:Cuddle Basics,3:Cuddle Basics,4:Cuddle Basics,5:Cuddle Basics', 'the five tips keep tip: true and their heading through save and a backup round trip');
+  assertTrue(tsaved.steps.filter(function (s) { return !s.optional; }).every(function (s) { return !s.tip; }), 'no step card is marked a tip');
+  var tre = S.toCraftData(tipsK, tsaved);
+  assertEqual(tre.steps.filter(function (s) { return s.tip; }).length, 5, 'and through a re-import');
+  assertFalse('tip' in S.normalize({ steps: [{ text: 'Sew the seam.', tip: true }] }, null).steps[0], 'a step that is not optional never carries tip');
+  // one step count for every screen, and what the Get ready stages need
+  var sc = S.stepCount({ steps: [{ n: 1, text: 'a' }, { n: 2, text: 'b' }, { n: 2, text: '(continued) b' }, { n: 3, text: 'c', done: true }, { n: 1, text: 'v', optional: true }] });
+  assertEqual([sc.steps, sc.cards, sc.extras, sc.done, sc.text], [3, 4, 1, 1, '3 steps (on 4 cards) · 1 optional extra'], 'stepCount: printed steps, the cards they use, the extras, done');
+  var pq = S.prepNeeds(S.parse('=== PAGE 2 ===\nPreparation\n1. Print all the template patterns (pages 13-17) at 100% and check the 1" square.\n2. Trace them onto template plastic.\n', { craftHint: 'quilt' }));
+  assertTrue(pq.print && pq.print.pages.join() === '13,14,15,16,17' && pq.print.scale === '100%' && pq.print.page === 2 && /template patterns/.test(pq.print.sentence), 'prepNeeds: "Print … (pages 13-17) at 100%" is a Print stage, quoted, with its pages');
+  assertTrue(!!pq.cut.empty, 'and a quilt with no cutting list still has a Cut stage, saying what to do');
+  var pq2 = S.prepNeeds(S.parse('=== PAGE 2 ===\nFabric A, cut:\n(1) 21 1/2" square\n1. Print all the template patterns (pages 13-17) at 100%.\n2. Trace them.\n=== PAGE 13 ===\nThis box should measure 1" x 1" printing at 100%\n', { craftHint: 'quilt' }));
+  assertEqual(pq2.print && pq2.print.check, '1" x 1"', 'the printer check is the size the booklet says to measure, not a cut piece');
+  var pq3 = S.prepNeeds(S.parse('=== PAGE 2 ===\nFabric A, cut:\n(1) 21 1/2" square\n1. Print all the template patterns (pages 13-17) at 100%.\n2. Trace them.\n', { craftHint: 'quilt' }));
+  assertEqual(pq3.print && pq3.print.check, null, 'with no check printed: none (a 21 1/2" cut square is never offered)');
+  var pg2 = S.prepNeeds(S.parse('=== PAGE 1 ===\nFABRIC REQUIREMENTS\nMAIN 150cm 1.9m\n=== PAGE 2 ===\n1. Sew the darts.\n2. Sew the side seams.\n', { craftHint: 'garment' }));
+  assertTrue(pg2.print && pg2.print.need && /pattern sheet/.test(pg2.cut.empty), 'a garment with no cutting list: Print the sheet, and Cut says to add the sheet');
+  // step numbers printed beside the paragraph with no full stop (Charm Monday's shape)
+  var bare = S.parse('=== PAGE 2 ===\n1 To make Block A sew two squares together. Press. Make 58.\nTo make Block B sew a light square on the diagonal to a dark rectangle. Press to the corner\n' +
+    '2 to make a triangle. Sew another square the same way. Make 140.\nTwo rows work together to make the quilt top. Sew 4 Block As and 5 Block\n3 Bs. Press away from the Block Bs. Join the rows.\n', { craftHint: 'quilt' });
+  assertEqual(bare.steps.map(function (s) { return s.n + ':' + s.text.slice(0, 12); }), ['1:To make Bloc', '2:To make Bloc', '3:Two rows wor'].map(function (x) { return x.slice(0, 14); }),
+    '"1 To make…", and the 2 and 3 that the text layer put on each paragraph\'s second line, are three steps');
+  assertTrue(/to make a triangle/.test(bare.steps[1].text) && /Bs\. Press away/.test(bare.steps[2].text), 'and no words are lost');
+  var dottedK = S.parse('=== PAGE 1 ===\n1. Sew the seam.\n2 cm from the edge, stitch again.\n2. Press it open.\n');
+  assertTrue(dottedK.steps.length === 2 && /2 cm from the edge/.test(dottedK.steps[0].text), 'a booklet with "1." steps is left alone ("2 cm" is not step 2)');
+  // "(4) each" over a list of templates; a diagram caption dropped into a row (Harmony's shapes)
+  var tq = S.parse('=== PAGE 7 ===\nCutting\nFabric D, cut:\n(4) 3 1/2" x WOF strips\n(4) each D¹ and D², oriented as shown in the cutting diagram\n' +
+    'Fabric I, cut:\n(1) 5 1/4" x WOF strip; subcut\n(16) 2" x 5 1/4" pieces\n(4) each I¹, I², I³, I4, I5, and I6, oriented as shown in the cutting diagram\n' +
+    'Fabric M, cut:\n(2) 6 3/4" x WOF strips; subcut\n(8) 6 3/Fabric N - N, N, N, and N: Cut 4 each4" squares\n(8) 3 1/2" squares\n' +
+    'Quilt Top Assembly\n1. Arrange the blocks in rows and sew them together.\n2. Press the seams.\n', { craftHint: 'quilt' });
+  var rowsOf = function (re) { return tq.cuttingList.filter(function (r) { return re.test(r.piece); }); };
+  assertEqual(rowsOf(/^D[¹²] template/).map(function (r) { return r.qty; }).join(','), '4,4', '"(4) each D¹ and D²": 4 of each template, one row each (8 pieces, not 4)');
+  assertEqual(rowsOf(/^I.{1,2} template/).length + ':' + rowsOf(/^I.{1,2} template/).reduce(function (a, r) { return a + r.qty; }, 0), '6:24', 'six I templates, 24 pieces');
+  assertTrue(rowsOf(/template/).every(function (r) { return !r.subcut; }), 'templates are cut with their template, not from the strip above');
+  var m6 = rowsOf(/^6 3\/4" square/);
+  assertTrue(m6.length === 1 && m6[0].qty === 8 && m6[0].subcut, 'the caption inside the row is taken out: eight 6 3/4" squares, from the strip');
+  assertFalse(tq.cuttingList.some(function (r) { return /each4/.test(r.piece); }), 'no garbled "each4" row');
+  var odd = S.parse('=== PAGE 3 ===\nCutting\nFabric B, cut:\n(6) 2 1/each5" squares\n1. Sew.\n2. Press.\n', { craftHint: 'quilt' });
+  assertTrue(odd.cuttingList.length === 0 || odd.cuttingList.every(function (r) { return !!r.unsure; }), 'a row the PDF garbled is marked "not sure", with what to check');
+  // one fabric printed for two bolt widths is ONE fabric to buy (the sewist's blocker)
+  var wd = S.parse('=== PAGE 1 ===\nSIZE CHART (cm)\n36 38 40 42 44\nBust 84 88 92 96 100\nWaist 66 70 74 78 82\nHip 90 94 98 102 106\n' +
+    'FABRIC REQUIREMENTS\nMAIN 150cm 1.9m 1.9m 1.9m 1.9m 1.9m\nMAIN 115cm 2.3m 2.3m 2.3m 2.4m 2.4m\n' +
+    '=== PAGE 2 ===\n1. Sew the darts and press them down.\n2. Sew the side seams.\n');
+  var nd = S.fabricNeed(wd, { size: '42' });
+  assertTrue(nd.lines.length === 2 && nd.lines.every(function (l) { return l.widthChoice === 'w1'; }), 'without your width: both lines are one choice (widthChoice)');
+  assertTrue(nd.widthChoices && nd.widthChoices.length === 1 && /150cm or 115cm|150 ?cm or 115 ?cm/.test(nd.widthChoices[0].question), 'and the width is asked once (' + (nd.widthChoices && nd.widthChoices[0].question) + ')');
+  var sl = S.shoppingListV2(wd, { size: '42' }).filter(function (x) { return x.section === 'fabric'; });
+  assertEqual(sl.length, 1, 'the shopping list has ONE fabric line, not 1.9 m and 2.4 m to buy together');
+  assertTrue(/1\.9 ?m if 150 ?cm wide, or 2\.4 ?m if 115 ?cm wide/.test(sl[0].text), 'it says "or": ' + sl[0].text);
+  var nd2 = S.fabricNeed(wd, { size: '42', width: { value: 150, unit: 'cm' } });
+  assertTrue(nd2.lines.length === 1 && !nd2.lines[0].widthChoice && !nd2.widthChoices, 'with your width known: the one line for it');
+  // a sheet page printing two pieces, and each piece again on a page of its own
+  var sh2 = S.readSheet('=== PAGE 1 ===\nACME DRESS\nBACK\ncut 1 on fold\nFRONT\ncut 2\n=== PAGE 2 ===\nACME DRESS\nBACK\ncut 1 on fold\n=== PAGE 3 ===\nACME DRESS\nFRONT\ncut 1 on fold\n');
+  assertEqual(sh2.pieces.map(function (p) { return p.name + ' ' + p.cuts.map(function (c) { return c.qty + c.how; }).join('+') + ' p' + p.pages.join(','); }),
+    ['Back 1fold p1,2', 'Front 1fold p1,3'], 'a piece printed with others and on its own sheet is one piece, with its own sheet\'s cut lines');
+  // a picture-only booklet: what the step screen can offer later
+  var pd = S.normalize({ pictureText: { pages: [3, 4, 5, 3, 0], total: 6 }, pages: [{ n: 3, blobKey: 'p:x:page:3' }, { n: 4, blobKey: 'p:x:page:4' }] }, null);
+  assertEqual(pd.pictureText, { pages: [3, 4, 5], total: 6, read: [] }, 'normalize keeps the picture pages (deduplicated, sorted)');
+  var plan = S.pictureTextPlan(pd);
+  assertEqual([plan.can, plan.kept.join(), plan.missing.join()], ['now', '3,4', '5'], 'pages kept on the device can be read now; the one not kept needs the PDF again');
+  assertTrue(/Pages 3 and 4 are pictures of text kept on this device/.test(plan.why) && /choose the PDF again/.test(plan.why), 'and it says so plainly (' + plan.why + ')');
+  assertEqual(S.pictureTextPlan({ pictureText: { pages: [5] } }).can, 'needs-pdf', 'with no page images kept: the PDF is needed');
+  assertEqual(S.pictureTextPlan({}).can, 'none', 'a booklet with text: nothing to offer');
+  var src = '=== PAGE 1 ===\nCOVER\n=== PAGE 2 ===\n\n=== PAGE 3 ===\nReal text on page three of the booklet.\n';
+  var merged = S.withPageText(src, 2, '1. Sew the side seams.\n2. Press them open.');
+  assertTrue(/=== PAGE 2 ===\n1\. Sew the side seams\.\n2\. Press them open\.\n=== PAGE 3 ===/.test(merged), 'the read text goes on its own page');
+  assertEqual(S.withPageText(src, 3, 'something else'), src, 'never over a page\'s own text');
+  assertTrue(/=== PAGE 5 ===\nLate page/.test(S.withPageText(src, 5, 'Late page')), 'a page with no marker is added in page order');
+  var un = S.normalize({ units: [{ name: 'Unit 2a', target: 4, done: 1, pic: 'p:abc:fig:9:x1' }, { name: 'Unit 2b', target: 4, pic: 'https://elsewhere' }] }, null).units;
+  assertEqual([un[0].pic, un[1].pic], ['p:abc:fig:9:x1', undefined], 'a unit keeps its own picture (a fig crop key), nothing else');
+
+  // importCheck: numbering that restarts per section, two columns read into each other
+  function card(n, text, page) { return { n: n, text: text, page: page, marker: '1.' }; }
+  var restart = { kind: 'garment', pages: 3, sourceText: '', steps: [
+    card(1, 'Stitch the pocket band.', 2), card(2, 'Fold the band.', 2), card(3, 'Sew down each side.', 2),
+    card(1, 'Seam allowances are half an inch.', 2), card(2, 'Trace with a marker.', 2), card(3, 'Cut with a rotary cutter.', 2),
+    card(4, 'Flip the band out.', 2), card(5, 'Make the other pocket.', 2), card(4, 'Shake the cut pieces.', 2),
+    card(1, 'Sew a band to each sleeve.', 3), card(2, 'Set the sleeves aside.', 3)] };
+  var rc = S.importCheck(restart, {});
+  assertEqual(rc.rows.filter(function (r) { return /^Step \d/.test(r.label); }).length, 0, 'importCheck: sections that restart at 1, read into each other, report no missing step');
+  assertEqual(rc.rows[0].read + '/' + rc.rows[0].printed, '11/11', 'and every card is counted');
+  var gapped = { kind: 'garment', pages: 3, sourceText: '', steps: [card(1, 'a.', 2), card(2, 'b.', 2), card(4, 'd.', 2), card(1, 'x.', 3), card(2, 'y.', 3)] };
+  assertEqual(S.importCheck(gapped, {}).rows.filter(function (r) { return /^Step \d/.test(r.label); }).map(function (r) { return r.label; }), ['Step 3'], 'a real gap in one section is still named');
+
+  // shell-ux's sample lines: the fabric named twice in the note, the fabric taken for the piece
+  var tote = S.parse('=== PAGE 1 ===\nCutting\nBag panel (Fabric A) - cut 2 - 40 x 42 cm\nFabric B: Cut 2 lining panels 40 x 42 cm\nFrom Fabric C, cut 2 straps 8 x 60 cm\n' +
+    'Steps\n1. Sew the panels together along the bottom edge with a 1 cm seam.\n2. Press the seam open.\n');
+  window.__toteRows = tote.cuttingList;
+  var r0 = tote.cuttingList[0], r1 = tote.cuttingList[1];
+  assertTrue(r0 && /bag panel/i.test(r0.piece) && r0.qty === 2 && r0.note === 'Fabric A', '"Bag panel (Fabric A) - cut 2": the note is "Fabric A" once (' + (r0 && r0.note) + ')');
+  assertTrue(r1 && /lining panel/i.test(r1.piece) && r1.qty === 2 && /fabric b/i.test(r1.note), '"Fabric B: Cut 2 lining panels": the piece is the lining panel, Fabric B its fabric (' + (r1 && r1.piece + ' / ' + r1.note) + ')');
+  // a size-group header naming sizes the chart did not read keeps each amount in its column
+  var fg = S.parse('=== PAGE 1 ===\nSIZE CHART\nSIZE A B C D E F G H\nBust 80 84 88 92 96 100 104 108\nWaist 62 66 70 74 78 82 86 90\nHip 88 92 96 100 104 108 112 116\n' +
+    'FABRIC CONSUMPTION\nSIZE SIZES A-D SIZES E-H SIZE I-L SIZE M-P\n60" 1.3 yd 1.5 yd 1.9 yd 2.1 yd\n' +
+    'Steps\n1. Sew the darts and press them down.\n2. Sew the shoulder seams.\n');
+  var f60 = fg.fabric.filter(function (f) { return /60/.test(f.width); })[0];
+  assertEqual(f60 && f60.amounts.join('|'), '1.3 yd|1.3 yd|1.3 yd|1.3 yd|1.5 yd|1.5 yd|1.5 yd|1.5 yd', 'Albion-style table: A–D all 1.3 yd, E–H 1.5 yd (not spread two sizes a column)');
+  assertEqual(f60 && f60.name, 'Fabric', '"FABRIC CONSUMPTION" is the block\'s title, not the fabric\'s name');
+})();
+
 // =======================================================================
 var sum = document.getElementById('summary');
 sum.className = failed ? 'bad' : 'ok';

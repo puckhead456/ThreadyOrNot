@@ -25,7 +25,7 @@
 }
 .knit-stretch-sub { font-size: 13px; color: var(--text-muted); line-height: 1.3; }
 .knit-stretch-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-.knit-stretch-btns .btn { min-height: 40px; padding: 6px 12px; font-size: 14px; }
+.knit-stretch-btns .btn { min-height: 44px; padding: 6px 12px; font-size: 15px; }
 .knit-stretch-btns .knit-stretch-go {
   flex: 1 1 100%;
   min-height: 52px;
@@ -141,7 +141,10 @@
 .knit-chart-strip .kcs-c2 { fill: var(--accent); }
 .knit-chart-strip .kcs-c3 { fill: var(--primary); }
 .knit-chart-strip .kcs-done { opacity: 0.45; }
-.knit-chart-strip .kcs-band { fill: none; stroke: var(--accent); stroke-width: 1.4; }
+.knit-chart-strip .kcs-band { fill: none; stroke: var(--accent); stroke-width: 1.2; }
+/* wave L (contrast): a white rim and a dark line under the accent, so the band shows on any cell colour */
+.knit-chart-strip .kcs-band-out { fill: none; stroke: #fff; stroke-width: 3.4; }
+.knit-chart-strip .kcs-band-mid { fill: none; stroke: #111; stroke-width: 2.2; }
 
 .knit-chart-wrap {
   overflow: auto;
@@ -227,13 +230,162 @@
 .knit-seg-st { color: var(--accent); }
 .knit-marker-moved { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
 
+/* ==========================================================================
+   Wave L (knit-ux): one calm row.
+   What a knitter needs first sits first, whatever order the pieces were made in:
+   0 what to do BEFORE this row (lead note, "as given for Back", an unread part)
+   1 the stretch card (its big button is the row's one action besides +)
+   2 the shaping card ("at the same time")
+   3 the worked-out help for this row (evenly suggestion, mirror warning, past the end)
+   4 the chart / panels chip and this row's colours
+   5 the length chip and the other piece (js/app.js's)
+   6 on demand: terms, your note, the key's colours, pick-up helper, mirror chip,
+     lines not read
+   ========================================================================== */
+.knit-extra { gap: 8px; }
+.knit-extra > .knit-lead, .knit-extra > .knit-refblock, .knit-extra > .knit-unread { order: 0; }
+.knit-extra > .knit-stretch { order: 1; }
+.knit-extra > .knit-shaping { order: 2; }
+.knit-extra > .knit-calc { order: 3; }
+.knit-extra > .knit-chart-chip, .knit-extra > .knit-colours, .knit-extra > .knit-chart-strip { order: 4; }
+.knit-extra > .knit-until-chip, .knit-extra > .knit-mate-chip { order: 5; }
+.knit-extra > .knit-terms-chip, .knit-extra > .knit-note-chip, .knit-extra > .knit-yarn-chip,
+.knit-extra > .knit-pickup-chip, .knit-extra > .knit-mirror-chip, .knit-extra > .knit-notread-chip { order: 6; }
+.knit-extra > .knit-calc.knit-lead, .knit-extra > .knit-calc.knit-refblock, .knit-extra > .knit-calc.knit-unread { order: 0; }
+
+/* chips: a 44 px touch target, and the words wrap rather than clip (320 px, Pixel Wyrm) */
+.knit-extra .knit-chip {
+  min-height: 44px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+/* the quiet, on-demand chips read as quiet */
+.knit-extra > .knit-terms-chip, .knit-extra > .knit-note-chip, .knit-extra > .knit-notread-chip {
+  font-weight: 600;
+  border-style: dashed;
+}
+.work-hint.knit-extra .knit-chip { min-height: 40px; }
+
+/* reading text follows Settings → Text size (shell-ux §6) */
+.knit-stretch-sub, .knit-calc, .knit-colours, .knit-shaping { font-size: calc(14px * var(--text-scale, 1)); }
+.knit-stretch-title { font-size: calc(17px * var(--text-scale, 1)); }
+
+/* before the row */
+.knit-lead { border-style: solid; border-color: var(--accent); }
+.knit-lead-tag { font-weight: 800; }
+.knit-lead-text { font-weight: 700; }
+.knit-refblock { display: flex; flex-direction: column; gap: 2px; }
+.knit-refblock-head { font-weight: 800; }
+.knit-refblock-line { color: var(--text); }
+.knit-refblock-more { align-self: flex-start; min-height: 44px; }
+.knit-unread { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-style: solid; border-color: var(--accent); }
+.knit-notread-intro { margin: 0 0 8px; }
+.knit-notread-part { margin: 0 0 14px; }
+.knit-notread-head { font-size: 16px; margin: 0 0 6px; }
+.knit-notread-line, .knit-notread-text {
+  padding: 8px 10px;
+  margin: 0 0 6px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  font-size: calc(15px * var(--text-scale, 1));
+  line-height: 1.4;
+}
+
+/* the chart sheet: why it is a chart, the two-mark setup shown step by step */
+.knit-chart-tools .btn { min-width: 44px; min-height: 44px; }
+.knit-chart-wrap { touch-action: pan-x pan-y; overscroll-behavior: contain; }
+.knit-chart-why { margin-top: 6px; }
+.knit-chart-why summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.knit-chartlist-row {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%;
+  min-height: 52px; padding: 8px 12px; margin: 0 0 8px; text-align: left;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+  font: inherit; cursor: pointer;
+}
+.knit-chartlist-name { font-weight: 800; font-size: calc(16px * var(--text-scale, 1)); }
+.knit-chartlist-sub { font-size: calc(14px * var(--text-scale, 1)); color: var(--text-muted); }
+.knit-calib-step { display: flex; gap: 12px; align-items: center; padding: 8px 10px; border: 2px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface); }
+.knit-calib-picbox { flex: none; }
+.knit-calib-pic { display: block; width: 84px; height: 60px; }
+.knit-calib-pic .kcp-cell { fill: var(--surface); stroke: var(--text-muted); stroke-width: 0.8; }
+.knit-calib-pic .kcp-cell.on { fill: var(--accent); }
+.knit-calib-pic .kcp-finger { fill: var(--primary); fill-opacity: 0.85; stroke: var(--text); stroke-width: 1; }
+.knit-calib-pic .kcp-num { fill: var(--text); font-size: 8px; font-family: var(--font-body); }
+.knit-calib-stepno { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.knit-calib-hint { font-size: calc(16px * var(--text-scale, 1)); font-weight: 700; line-height: 1.3; }
+.knit-calib-acts { gap: 8px; flex-wrap: wrap; }
+.knit-calib-form .field { flex: 1 1 12em; }
+.knit-calib-form input { width: 7em; min-height: 44px; font-size: 18px; }
+.knit-calib-bar .btn { min-height: 44px; }
+
 /* phone, short screen */
 @media (max-height: 700px) {
   .knit-stretch { padding: 6px 10px; }
   .knit-stretch-btns .knit-stretch-go { min-height: 44px; font-size: 16px; }
-  .knit-stretch-btns .btn { min-height: 36px; }
+  .knit-stretch-btns .btn { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .knit-stretch, .knit-colours, .knit-shaping { transition: none; }
+}
+
+/* wave L (knit-ux): a new idea says what it is, once (js introOnce) */
+.knit-intro {
+  flex: 1 1 100%;
+  font-size: calc(14px * var(--text-scale, 1));
+  line-height: 1.35;
+  color: var(--text);
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+}
+.knit-extra > .knit-intro-top { order: 0; }
+.knit-extra > .knit-intro-chart { order: 4; }
+.knit-stretch .knit-intro, .knit-shaping .knit-intro { padding: 4px 8px; margin-top: 2px; }
+.knit-markers .knit-intro { margin-top: 4px; text-align: left; }
+.work-hint .knit-intro { display: none; }   /* working mode stays bare: it was said on the counter */
+.knit-hist-sub { display: block; font-size: calc(14px * var(--text-scale, 1)); color: var(--text-muted); }
+.knit-sep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* wave L round 4: "↔ Write it out from Left Front, mirrored" is this part's way in, not a reference chip: it never folds */
+.knit-extra > .knit-mirror-offer { order: 3; border-style: dashed; border-color: var(--accent); font-weight: 800; }
+
+/* round 5 (knitter tester #28): in working mode the stretch card is the big button and its title
+   only (the rest is on the counter); sideways, just the button */
+.work-hint .knit-stretch .knit-stretch-sub,
+.work-hint .knit-stretch .knit-stretch-use,
+.work-hint .knit-stretch .knit-stretch-measure,
+.work-hint .knit-stretch .knit-stretch-reopen { display: none; }
+.work-hint .knit-stretch { padding: 4px 8px; gap: 2px; }
+.work-hint .knit-stretch-btns .knit-stretch-go { min-height: 44px; font-size: 16px; }
+.knit-extra > .knit-pair-chip { order: 5; }
+
+/* round 6: then-notes, other sizes, prose parts step by step */
+.knit-then { border-style: solid; }
+.knit-othersizes { flex: 1 1 100%; order: 6; font-size: calc(14px * var(--text-scale, 1)); color: var(--text-muted); }
+.knit-othersizes summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+.knit-othersizes-line { padding: 4px 10px; border-left: 2px solid var(--border); margin: 2px 0; color: var(--text); }
+.knit-unread { flex-direction: column; align-items: stretch; }
+.knit-unread-why { color: var(--text); }
+.knit-prose-step { padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg, var(--surface)); }
+.knit-prose-no { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.knit-prose-text { font-size: calc(17px * var(--text-scale, 1)); line-height: 1.4; color: var(--text); }
+.knit-unread .knit-prose-done { flex: 1 1 100%; min-height: 52px; font-size: 17px; font-weight: 800; }
+.knit-unread .btn { min-height: 44px; }
+/* round 6: a choice the pattern gives (heel flap A or B) */
+.knit-extra > .knit-alt { order: 0; display: flex; flex-direction: column; gap: 6px; border-style: solid; border-color: var(--accent); }
+.knit-alt-q { font-weight: 800; font-size: calc(16px * var(--text-scale, 1)); }
+.knit-alt-why { color: var(--text-muted); }
+.knit-alt .btn { flex: 1 1 10em; min-height: 48px; }
+.knit-extra > .knit-alt-chip { order: 3; }
+.knit-alt-option.on { border-color: var(--primary); border-width: 2px; }
+/* round 7: on a short screen counter-ux moves the knitting row below the stitch button; a part given
+   as sentences has no other instruction, so its step card stays where the line would be */
+@media (max-height: 860px) {
+  .project-body > .knit-extra:has(> .knit-unread) { order: 0; }
 }

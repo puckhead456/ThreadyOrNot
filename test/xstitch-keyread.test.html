@@ -49,6 +49,8 @@ skips the fixtures; <code>?only=synthetic|fixtures</code>.</p>
 <script>
 document.write('<scr' + 'ipt src="../js/xstitch.js?v=' + Date.now() + '"><\/scr' + 'ipt>');
 document.write('<scr' + 'ipt src="../js/xstitch-keyread.js?v=' + Date.now() + '"><\/scr' + 'ipt>');
+/* wave L: whole pages find their key with the chart reader's page segmenter */
+document.write('<scr' + 'ipt src="../js/xstitch-read.js?v=' + Date.now() + '"><\/scr' + 'ipt>');
 </script>
 <script src="../js/vendor/pdf.min.js"></script>
 <script src="../js/pdftext.js"></script>
@@ -375,16 +377,24 @@ function syntheticTests() {
       }
     });
   });
-  /* not DMC: Anchor and AuriFloss keys are not read, and every row says why */
-  [['Anchor brand word', { brandWord: 'Anchor' }, /Anchor/], ['AuriFloss brand word', { brandWord: 'AuriFloss' }, /AuriFloss/],
-    ['ANCHOR column header, no brand word', { brandWord: false, header: 'ANCHOR' }, /Anchor/]].forEach(function (c, ci) {
+  /* not DMC (wave L): Anchor and AuriFloss keys are read as their own brand, codes exactly as
+     printed (leading zeros kept), colours from the key's own swatches; never a wrong code */
+  [['Anchor brand word', { brandWord: 'Anchor' }, 'Anchor', false], ['AuriFloss brand word', { brandWord: 'AuriFloss' }, 'AuriFloss', false],
+    ['ANCHOR column header, no brand word', { brandWord: false, header: 'ANCHOR' }, 'Anchor', false],
+    ['Anchor with leading zeros (0403, 0001 ...)', { brandWord: 'Anchor' }, 'Anchor', true]].forEach(function (c, ci) {
     chain = chain.then(function () {
       var o = { rows: pickCodes(8, 50 + ci), font: 'Arial', dh: 18, index: true, symbols: true, counts: true };
       for (var k in c[1]) o[k] = c[1][k];
+      if (c[3]) o.rows = o.rows.map(function (e, q) { var cd = String(1 + q * 57 + (q === 2 ? 340 : 0)); while (cd.length < 4) cd = '0' + cd; return { code: cd, name: e.name, hex: e.hex, stitches: e.stitches }; });
       return XSKeyRead.read(synthKey(o), {}).then(function (r) {
-        log(r.entries.length >= 6 && r.entries.every(function (e) { return !e.code && e.read.status === 'blank'; }), c[0] + ': no code is claimed', r.entries.map(function (e) { return e.code || e.read.status; }).join(' '));
-        log(r.entries.every(function (e) { return c[2].test(e.read.why || '') && /only DMC/.test(e.read.why); }), c[0] + ': every row says why (' + (r.entries[0] && r.entries[0].read.why) + ')');
-        log(c[2].test(r.brandSeen || ''), c[0] + ': brandSeen', r.brandSeen + ' cols ' + r.columns.map(function (x) { return x.kind + '@' + x.x0 + '..' + x.x1; }).join(','));
+        var wrong = 0, exact = 0;
+        r.entries.forEach(function (e, q) { if (e.code) { if (o.rows[q] && e.code === o.rows[q].code) exact++; else wrong++; } });
+        log(wrong === 0, c[0] + ': no wrong code', r.entries.map(function (e) { return e.code || e.read.text || e.read.status; }).join(' '));
+        log(exact >= 6, c[0] + ': at least 6 of 8 codes read exactly as printed', exact + ' of 8: ' + r.entries.map(function (e) { return e.code || ('[' + e.read.text + ']'); }).join(' '));
+        log(r.entries.every(function (e) { return e.brand === c[2]; }), c[0] + ': every row carries the brand ' + c[2], r.entries.map(function (e) { return e.brand; }).join(','));
+        log(r.entries.every(function (e) { return !e.code || (e.hexFrom === 'pattern-key' && /^[0-9a-f]{6}$/i.test(e.hex || '')); }), c[0] + ': colours come from the key\'s swatches (hexFrom pattern-key)');
+        log(r.brandSeen === c[2], c[0] + ': brandSeen', r.brandSeen);
+        log(r.stats.warnings.some(function (w) { return w.indexOf(c[2]) >= 0 && /swatches/.test(w); }), c[0] + ': the warning says the colours are the key\'s own', r.stats.warnings.join(' | '));
       });
     });
   });
@@ -577,6 +587,18 @@ function fixtureTests() {
           });
         });
         return c2;
+      });
+    });
+  });
+  /* wave L: the same keys from the WHOLE page, nothing cropped (the key is found by the page segmenter) */
+  ['xs-tinymodernist-matryoshka', 'xs-tinymodernist-autumn', 'xs-satsuma-stayhome-color', 'xs-satsuma-summersflight-color', 'xs-satsuma-sunshine', 'xs-apl-tapestry-painted'].forEach(function (name) {
+    chain = chain.then(function () {
+      return fetchJson('../tmp-pdf/' + name + '.key.truth.json').then(function (tj) {
+        if (!tj) return;
+        var k = (Array.isArray(tj.keys) ? tj.keys : [tj])[0];
+        return ledgerCase(name + ' p' + k.page + ', whole page (key found on the page)', pdfPage(name, k.page, null, 2200), k.entries, {}).then(function (r) {
+          if (r) log(r.keyFoundMs === undefined || r.keyFoundMs < 4000, name + ': whole page read in ' + (r.keyFoundMs || r.ms) + ' ms', r.keyRegion ? 'key found at ' + JSON.stringify(r.keyRegion) : 'no key region: whole page read');
+        });
       });
     });
   });

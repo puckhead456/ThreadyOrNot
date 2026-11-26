@@ -171,7 +171,7 @@ The wave-1 data-safety bundle (13 #1–#3, 09 #2/#3/#4, 12 #1/#3). Nothing here 
 - **A failed write is loud.** `Store.writeNow()` / `flush()` return `{ok, kind:'quota'|'private'|'unknown'|null, error, retried, blocked:'corrupt'|'conflict'|'nostate'|null}` and retry once with the undo stack cleared. `Store.saveFailed()`, `Store.lastSaveError()` and `Store.onStorageError(fn)` report it; `Store.storageHealth()` → `{writable, privateMode, bytesUsed, corruptKey}` answers it at boot. **App shows a persistent, non-dismissable `role="alert"` banner above every screen** (`#app-banners`, `--banner-h` pushes the screens down): quota → "Your last taps are not saved. Free up space or download a backup." with **Download backup** (and **Free up space** when the open craft module publishes a `freeUpSpace(projectId, ctx)` on its registration); private mode → the calmer "Private browsing: nothing will be saved after you close this tab."
 - **Unreadable state is quarantined, not overwritten.** An unparseable read is copied to `<KEY>.corrupt.<ts>` and every write is refused until `Store.acknowledgeCorrupt()`. `Store.isCorrupt()`, `corruptSnapshot()`, `corruptKey()`. **App boots into a full-screen locked sheet** "Your saved projects could not be read" with **Download the copy** (the snapshot as `<corruptKey>.json`) and **Start fresh**.
 - **Pre-flight.** `Store.wouldExceedQuota(bytes)`. App calls it before a backup import (`file.size * 2`) and before reading a PDF (the same bound capped at 1 MB, because only the extracted *text* is stored, never the file).
-- **Two tabs.** Every write bumps `state.revision` and stamps `state.writerId`. A `storage` event carrying a foreign writer is adopted silently when nothing local is in flight (`Store.onExternalChange` → App re-renders and toasts "Updated from another tab"), and otherwise raises `Store.conflict()` / `Store.onConflict` — auto-saving stops and **App shows a sticky bar** "This app is open in another tab and both made changes." with **Keep mine** / **Use the other tab's** → `Store.resolveConflict('keepMine'|'takeTheirs')`.
+- **Two tabs.** Every write bumps `state.revision` and stamps `state.writerId`. A `storage` event carrying a foreign writer is adopted silently when nothing local is in flight (`Store.onExternalChange` → App re-renders and toasts "Updated from another tab"), and otherwise raises `Store.conflict()` / `Store.onConflict` — auto-saving stops and **App shows a sticky bar** "This app is open in another tab and both made changes." with **Keep mine** / **Use the other tab's** → `Store.resolveConflict('keepMine'|'takeTheirs')`. **Since wave L** this bar shows only under `Store.setConflictPolicy('ask')`; the default policy is `'merge'`: a project only the other tab changed is taken silently, a project both changed keeps the newer change and the other goes to the safety copies (`Store.onMerge` → one toast with "Safety copies"), and "Updated from another tab" reads "Brought in the changes from your other tab", at most once a minute (`docs/wave-l/api/data.md` §5).
 - **Persistent storage + the backup nag.** `Store.requestPersist()` → `Promise<boolean>`, called by App **once per session after the first completed row** (a gesture, not cold boot). `Store.backupStatus()` → `{due, days, lastBackupAt, snoozedUntil, persistGranted}`; `due` is "5+ separate days of work since the last backup, not snoozed, at least one project". App puts a one-line dismissible bar at the top of the home list — "Your work lives only on this phone. Save a backup →" with **Back up now** (wave F: it writes the `.thready` file, `exportJSON` stamps `lastBackupAt` and the bar re-renders away) and **Not now** (`Store.snoozeBackupNag(14)`) — and appends "Add to Home Screen keeps it safer." on iOS Safari outside standalone mode.
 - **Import preview.** Settings → Import backup (a `.thready` or a `.json`, see "Backup file" below) caps the file at 50 MB (`Store.BACKUP_FILE_MAX_BYTES`, checked before a byte is read; it was App's 25 MB for JSON until wave F), then `previewImport` drives a sheet: a counts line "N new · M will be replaced · K identical · J older" and a row per non-identical project and template (name, craft, both dates, and "· 1 page image" when the file carries some) with a segmented **Skip / Replace / Keep both** (a brand-new item gets **Skip / Import** instead). Defaults: new → import, file-is-newer → replace, identical or local-is-newer → skip. Keep-both clones get fresh ids and " (from backup)", and since wave F **their own copy of the page images** (the file's, else the local original's), so deleting one twin never strips the other's pages. `importJSON` snapshots the whole state first, so the result toast offers **Undo import** (`Store.canUndoImport()` / `Store.undoImport()`) for the rest of the session; the undo takes the imported images back out and restores any local ones the import replaced.
 - Templates (`Store.templates`): array of `{ id, name, emoji, countMode, parts: [{name, makeCount}], checklist: string[] }`:
@@ -629,7 +629,10 @@ import"), and the cross-stitch and sewing enhancements are listed in `docs/CRAFT
 Wave K adds optional registration fields (`workMode`, `template`, `settings`, `copy`,
 `sharePicture`, `counterPaint`, and on the store side `heavy`) and the shared surfaces every craft
 uses; the contract is `docs/CRAFTS.md` → "Wave K: shared surfaces", the behaviour is "Wave K:
-every craft as rich as crochet" below.
+every craft as rich as crochet" below. Wave L adds `sample`, `history`, `milestone`,
+`importPreview`, `copy.importLabel` / `importSub`, grouped `menuItems` (`group`, `sub`, `id`) and an
+`importAccept` that may be a function; the contract is `docs/CRAFTS.md` → "Wave L: shared contracts",
+the behaviour "Wave L: the friendliest version of every craft" below.
 
 ### Counter crafts and the parser slot (wave H)
 
@@ -889,7 +892,8 @@ count. The binding product rules of the wave:
 ### Knitting
 
 - **"Work until" stretches are their own rows.** A line like "work even until it measures 4 in"
-  is a stretch: "Stretch · row 10 of ≈ 28", no row target until the knitter taps **I'm at the
+  is a stretch: "Stretch · row 10 of ≈ 28" (wave L words: a tag "Rnd 7 · 6th of this stretch" and a card
+  "≈ 87 rnds to go"), no row target until the knitter taps **I'm at the
   length** (one Undo), with **Use ≈ 28** (from the gauge) and **I measured** (moves the planned
   end; offers a new row gauge, applied only on "Use it"). The rows after it are numbered from where
   the knitter ended. New knitting projects only; older ones get an opt-in "Number 'work until'
@@ -976,6 +980,236 @@ count. The binding product rules of the wave:
   **Fabric and shopping list** (your width, shrinkage, nap; across all projects), **Fabric
   colours**, **Timer** (the sewist's own seconds, no default), **Glossary**, **Fitting log** (with
   photos, carried to a second make).
+
+## Wave L: the friendliest version of every craft
+
+The owner's request (2026-11-19): make the app as friendly as possible for someone who has never seen
+it, and give the other crafts as much detail as crochet. Shared brief and the 12-point friendliness
+bar: `docs/wave-l/BUILD.md`; log and decisions: `docs/wave-l/STATUS.md`; reports
+`docs/wave-l/<worker>.md`, contracts `docs/wave-l/api/<worker>.md`, fresh-eyes testers
+`docs/wave-l/testers/`. The wave K product rules above still bind. Added in wave L:
+
+- **Never a confident wrong number.** A count, size or instruction the app cannot read surely shows
+  the pattern's own sentence (or "not sure", "colour not known", "not read") and no target, rather
+  than a guess. Every ≈ value says where it came from; a value the pattern does not print but the app
+  supplies is marked as the app's (cross-stitch `from`, crochet / knitting target source).
+- **One voice.** "Add your pattern" (a chart craft: "Add your chart") is the one name for getting a
+  pattern in; each craft's full screen has its own name (Work in 3D, Stitch mode, Sewing mode) and
+  "working mode" is never shown to a maker; sentence case, a maker's words, no "I" in the app's
+  messages.
+- **Reversible before confirmable**: Undo (with words and Redo) for anything that can be undone; a
+  confirm only for what cannot; leaving a pattern that was read but not saved asks once.
+
+### Shared (every craft)
+
+- **First run**: "What do you make?" (four craft cards), then "＋ Start a <craft> project" and **Try a
+  sample first**. A sample (`def.sample()`, else a shell fallback; `Project.sample`) wears a "sample"
+  pill, never triggers the backup nag and is removed with "Remove the samples" (one Undo).
+- **Grouped ⋯ menu** in every craft, groups always in this order: Working, The pattern, <Craft> tools,
+  This project (Checklist, Name and emoji, Notes, History, Status, Save as template, then the craft's
+  own), Save and share (Share a picture, Send this project, Open a project file, Back up everything),
+  Help (Questions about <craft>, Show me around). Each item has a one-line explanation.
+- **Settings is an index**: Look (Theme with a live preview, each card "light" / "dark"; **Text size**
+  Standard / Large / Larger, which scales reading text only, never counters or canvases), While you work
+  (including "Big buttons on the left" and "Simple view for 3D"), Your things (profile, templates, backup
+  and restore), Crafts (every registered craft), Help (Help and tours, Read scanned pages, About with
+  What's new and Install).
+- **Help by craft**: one Help sheet with chips per craft and "The app" (short tours, common questions,
+  "Make a … sample"); three tours per craft (crochet four); a tour step whose target is not on screen is
+  skipped; one home for tours, ⋯ → Help → Show me around.
+- **Updates**: a calm "A new version is ready · Update now / Later" banner, only while no project is
+  open; nothing reloads by itself; a short What's new after the update. **Install** sheet with steps per
+  browser.
+- **Home**: a progress bar on every card and a spoken name with craft, status, place, % and last worked;
+  from 8 projects a sticky "Find a project" box and craft chips with counts; the shelf is "Finished and
+  put away" ("Set aside" replaces "frogged" for sewing and cross-stitch); status changes carry Undo; the
+  card speaks for the part last counted on; after 5 minutes away a "Welcome back to <name>: <where you
+  were>" line once.
+- **Import, every craft**: the drop zone shows the reader's stages in words ("Opening the PDF",
+  "Reading page 3 of 12", "Checking the pages"), one bar and a working **Stop reading** (stops at the
+  next page, "Stopped reading. Nothing was changed."), "Found: … (so far: still reading)" while the
+  text streams, and plain failures by code (a locked PDF, pages that are pictures with the text-reader
+  offer). A pattern read under the wrong craft offers "Switch to <craft>". A booklet of alternative sizes
+  imports the size on screen ("Which size are you making?", "Import every size instead"); the import
+  check is computed for the picked size. Projects are named from the pattern's printed title, else the
+  file name with its words spaced. The picker accepts what the words promise.
+- **Safety copies**: without any backup, the phone keeps the last 10 states of the projects plus one a
+  day for a week (IndexedDB, per store key, never restoring settings). Settings → Backup and restore
+  lists them in plain words; each opens a preview per project ("Goes back to how it was (Row 6 → Row
+  2)", "Deleted since: comes back", "Made after this copy: kept as it is") with Restore one or "Go back
+  to this copy", both undoable.
+- **Two tabs merge by project**: a project only one tab changed is taken silently; a project both
+  changed keeps the newer change, the other goes to the safety copies, with one kind toast. The wave 1
+  conflict bar remains only under `Store.setConflictPolicy('ask')`.
+- **Backups say what they are**: a manifest with sizes and counts and a per-project check; the restore
+  preview says plainly when a file does not hold what it claims, with the time ("goes back to today at
+  14:05"); one project can be restored from a file; "Last backed up 3 days ago · 2 projects changed
+  since" on the Settings row, the section and the home reminder; Back up everything and Send this
+  project say afterwards what was saved and where, or that nothing was. Persistence is asked for after
+  a backup and said in one sentence. **Storage** per project and kind with safe clean-ups behind a
+  confirm and a calm "nearly full" warning before a write fails; every storage error is a sentence.
+  Templates over 256 KB are kept in IndexedDB rather than refused.
+- **Undo says what it undid** ("Undone: Finished rows 12–14 on Body", in the part's own word, round or
+  row) with Redo; History opens with "Today: 4 rows, 120 stitches" and a folded journal, then the craft's
+  own history (`def.history`).
+- **Celebrations in the craft's words** (`def.milestone`, `ctx.milestone`): one cadence, buzz and
+  announcement in every craft.
+- **Full screen (the working-mode engine)**: "✋ Buttons on the left" (per device, not in backups); a
+  readout cell may carry a colour swatch beside the colour's name; sideways, a craft surface gets the
+  bigger free rectangle and a readout column taller than its room scrolls; the corner buttons are whole
+  at 320 × 568 and 812 × 375.
+- **3D detail per device**: a one-second self-check on the first 3D view picks high / mid / low / simple
+  (kept on the device); Settings → "Simple view for 3D" and the viewer's "Looks slow? Use the simple
+  view"; WebGL context loss is survived. A crochet row tap updates the model incrementally (300 rounds:
+  store 46.8 → 2.2 ms, renderer 44.9 → 1.1 ms); a knitting row tap still rebuilds it.
+- Toasts on a project screen sit under the header, never over the actions row or the bottom bar; a tap
+  puts one away; an action toast lasts 6 s with a 44 px button.
+
+### Crochet
+
+- **The counter**: "ROUNDS DONE" / "ROWS DONE" over the big number (the number is unchanged);
+  **More ▾ / Next ▾** under the pattern line (the whole row and its notes, the next row with the size
+  marked, "Last: this is the last round of Body", "Then: …"); the instruction tag wraps above the text,
+  which is never cut to one line; the readout says what the hands do ("inc 3 of 6 · stitch 5 of 12" on
+  a single-action round, "Repeat 3 of 20 · stitch 2 of 4" on written repeats, "Before the repeats ·
+  stitch 2", else "stitch 13 of 42"; the stitch-group buzz is never words); "RND 13 · 2 of 3" on a run
+  line; one stitch-button layout (number left, piece right, "tap" under the number until the first
+  count).
+- **Finding your place**: tap the big number or ⋯ → Working → **Go to a round**: "Which round are you
+  on?", "So 4 rounds are done of 10", "Count rounds done instead". Finishing a part says "Body complete
+  ✓ · next: Wings" with **Go to Wings**; every part chip has a progress bar and says "4 of 10 rounds
+  done".
+- **Targets say where they came from** (`Store.targetInfo`): "4 of 10 · from the pattern" /
+  "· ≈ worked out by the app" / "· set by you", on the counter and in the part editor.
+- **Notes on a round**: 📌 Placing → "A note for a round"; on that round the counter shows "📌 Place the
+  eyes 6 sts apart" under the line (and full screen), announced.
+- **Garments** (crochet-engine; new imports, `Project.rowPhases`): "work until it measures" is an open
+  stretch with knitting's card and the same rules (no target until "I'm at the length", "Use ≈ N" from
+  the pattern's printed gauge, `Project.lengthGauge`, "I measured"); a wrapped row is joined before
+  anything reads it and never counted from half a line; a row's count is read from the end of its step,
+  never from "Skip first N" / "to last N"; a total under a repeat is the repeat's end (`printedEnd`) and
+  the repeat's rows get ≈ counts from the written rows' changes, else only the last row carries the
+  printed count; a repeat names its row ("Row 10 · repeat 2 of 12 · row 1 of 2"); "Work a further 16
+  rows" shows "row k of 16" when the size's number is read surely, else the sentence; a repeat worked
+  to a length shows "repeat k" alone; a garment "worked … in 1 piece" is one part whose "Shape …"
+  headings are sections ("Shape Sleeve · row 3"); a row with no printed count that works groups into
+  one place, chain spaces, shells, clusters or chains over skips gets no computed count
+  (`countUnsure: 'shell'`). A length the printed gauge already turns into rows keeps its ≈ target.
+  Amigurumi reading is exactly as before.
+- **Size booklets**: the bee's Keyring / Medium / Big import one size (the open tab) and open on it.
+- The pattern sheet shows a side note once (`Line.noteAttached`) and joins a plain line the PDF broke.
+
+### Knitting
+
+- **Stretches**: the tag counts like the rest of the screen ("Rnd 7 · 6th of this stretch"); the card
+  says what is left ("≈ 87 rnds to go · until it measures 30 cm · ≈ 89 rnds in all at the pattern's
+  gauge"), what it ends on ("85 sts · 88 at the end", "end on a WS row"), and asks once when the stretch
+  is ended on the other side; a length "from beg" or "from cast-on" takes off the rows of the piece's
+  earlier parts ("… less the ≈ 22 rows of Back"); a count-ended stretch says "Until you have 48 sts" /
+  "I have 48 sts"; a chart-ended one "Until the end of Chart III" with "I finished the chart" when the
+  chart was not read.
+- **Size-only lines**: "<size> only: …" and "all other sizes: …" scope one line each; lines for other
+  sizes are folded under "For other sizes (N): skipped for you", never shown as the row's notes.
+- **Needle changes and holders** appear where they are worked: "First: …" before the row,
+  "When this is done: …" after the last row or stretch.
+- **Charts worked to their end** become counted rounds when the chart was read (chart rows 1..N,
+  colours per cell); a chart worked N times is N × its rows.
+- **Parts written in sentences** are offered as the pattern's text in order, step by step with Step done
+  (one Undo each); a part the reader cannot number is never opened on the one line it could.
+- **"Work from ** to ** as given for Back"** starts on that block's cast-on; a stretch's printed count is
+  its end count.
+- **Alternatives** ("use either linen st or traditional heel st") are one part: "Which heel flap?",
+  asked until answered, changeable, one Undo. (At the end of the wave the Flying Trapeze imported
+  through the New project sheet had one flap part but did not carry the choice: HANDOFF "Left after
+  wave L".)
+- **Named stitch blocks inside a stretch** show their row ("Box st pat row 2 of 4"); cable panels carry
+  on into a "(continued)" part of the same piece ("Carried on from Front").
+- **Mirroring**: RS ↔ WS swap; "beginning" / "end" swap only as a row's side; a line naming a side that
+  nothing changed, or a bind-off "at beginning of next row", is "mirror this yourself", never "same as".
+- **Row or round per row** in one part (a sock's leg rounds and heel-flap rows), in the label, the
+  buttons, full screen and the check table.
+- Charts: a keyboard and screen-reader path (arrows walk the squares, each said in words; the two-mark
+  setup by ↑ / ↓ and Enter), a three-step setup for a plain picture chart, ⋯ → The pattern → "All N
+  charts"; each new feature introduces itself once per device; knitting milestones ("Heel turned! On to
+  the gusset."); "⇄ Knit both socks at once?" on a part made twice; the Socks and Hat templates show
+  stretches, markers, repeats and short rows; short-row taps reach the activity log.
+- **3D Whole piece** merges the parts of one piece (`Part.knitPiece`, `Part.knitRole`) before assembly;
+  a caption says plainly when the pieces do not meet ("the side seams do not quite meet yet").
+
+### Cross-stitch
+
+- **Add your chart** is one door: it says what the project has and the next step, then one zone that
+  works out what a file is, then "Or tell it what you have". The reader that fits the PDF is the primary
+  button; "Key and pages only, no chart (count each colour yourself)" is the quiet choice. ✕ on a review
+  that read something asks once and never leaves an empty project.
+- **Keys as printed, any brand**: codes exactly as printed (leading zeros kept), never converted to
+  DMC; "colour not known" (hatched) when neither a swatch nor a named DMC equivalent gives one, "colour
+  from the pattern's own key" or "≈ colour of the DMC thread the pattern names for it" otherwise; the
+  pattern's other-brand columns ("Also: Anchor 2 · Madeira 2402"); the key read from the PDF's layout
+  when that is cleaner than the reading order; a warning never blames the pattern for what the app
+  missed.
+- **Printed or the app's usual** (`parseKey().from`): strands, backstitch / knot strands, fabric count
+  and over one / two are marked on the review as printed, worked out (≈) or the app's usual ("2 strands
+  (the app's usual: the pattern does not say)", "≈ over 2 (worked out from the finished size)"); what
+  the pattern says it contains is quoted ("The pattern says it contains: fractionals, backstitch, french
+  knots", `mentions`); key rows keep a printed quantity in its own unit ("1 spool (from the pattern)",
+  `qty` / `qtyUnit`), and the Floss list's estimate says "(the app's estimate)". Backstitch and knot rows
+  show their own strands.
+- **Chart readers for PDFs**: the vector grid (as before), symbol-font magazine charts checked square
+  by square by glyph and tint (two witnesses; a disagreement stays "?" naming both candidates), and
+  drawn-symbol charts (Anchor / Yarnspirations) matched by shape; two-page charts joined by their
+  printed ruler numbers, never guessed; backstitch, French knots, beads and fractionals read from the
+  PDF onto their layers. The pattern's own symbols are kept (drawn glyphs drawn as printed; a font
+  symbol's letter kept). "Max stitch count 40 (h) x 79 (w)" is a printed size and is compared with the
+  read.
+- **Picture reads**: the reader works at its own scale and finds the design inside the grid; one page is
+  never "joined"; a join places pages by printed overlap bands, shows each seam's agreement and says
+  "This join is probably wrong" under 50 %; every read can be stopped and has a time limit
+  ("too slow" says what to try); **"Is the size right?"** sits on the review with the reader's own size
+  check under it (a disagreement demotes Use); a typed size or dragged crop re-reads only the box (about
+  0.4 s); a key picture finds the key on a whole page.
+- **One skein number**: "≈ 84 skeins (≈ 56–125)" in the Floss list, the shopping list (titled, with Copy
+  and Share) and the kit list, with its assumptions.
+- **The project screen**: the big button whole above the bar at 375 × 812 and 320 × 568, two columns
+  sideways; the chart takes focus from the keyboard (arrows, Enter / Space marks with the current tool,
+  + − zoom, 0 fits, each move spoken); a flicked pan glides, double-tap zooms ×3; **High-contrast chart**
+  offered from the chart; key swatches always carry a symbol; page drawing after an import runs in the
+  background with "7 of 22 · about 1 min left" and Stop while the chart is usable.
+- **Parity**: celebrations (first colour, each colour, 25 / 50 / 75 %, a printed page, the piece; each
+  once per project), History (total, milestones, sessions), ⋯ → The pattern → **What was read**,
+  per-colour ≈ time at the stitcher's pace, a 40 × 40 sample, 16 FAQ, first-use sentences for each tool.
+  Settings → Cross-stitch: "Stitched picture on the big button: Automatic / Always simple / Always
+  stitched" and "Test the stitched view on this device".
+
+### Sewing
+
+- **Get ready** card on a new project: Size · Fabric · Print · Cut · Mark (a bag no size; a quilt fabric
+  and cut only), each opening its sheet with Mark done / Skip, ticking itself from what the sewist did
+  ("✓ Done, from what you ticked"); Print from the booklet's own sentence and "at 100% ("Actual size")";
+  the printer test square only when the booklet names one (at most 4" / 10 cm). On a screen under 700 px
+  tall the card is one line.
+- **What to buy**: one fabric at several bolt widths is one block joined by "or" ("Buy one of these, not
+  both"), one figure once the width is typed; a "bought" tick per fabric line.
+- **One step count** everywhere ("8 steps (on 15 cards) · + 4 optional extras, not counted"); numbered
+  tips under a "… Basics" / "Tips" heading are kept apart from steps ("Tip 3 of 10").
+- **Step screen**: your size's number marked large in the step text with the printed run dimmed after
+  it; set-up chips explain themselves in a sentence with the step's own amount; "Uses: ✂ Front Bodice ·
+  🧷 Invisible zip" and the booklet's terms as chips (`stepDetails`); a note and photos on a step (📝 Note
+  in the bottom bar; Notions live in Get ready); tapping the drawing opens the drawing, the page one
+  swipe further; "probably this step's drawing" under a figure linked by position or count.
+- **Cutting**: alternatives asked once in the pattern's words ("Regular size or Curvy size?",
+  "Long version or Short version?") and only the chosen branch counted; "(4) each D¹ and D²" is one row
+  per template; a row the reader doubts says "? Not sure · check page n"; "Use these pieces" adds once.
+- **Import review**: "How sure, page by page" (`readSummary`); the import check reads step numbers that
+  restart per section; missing steps are explained with the fixes; picture pages can be read with the
+  text reader later from kept page images (`pictureText`).
+- **Quilts**: the quilt top fills block by block from a vector model even with no pages kept, and says
+  what a grey block waits for ("B1 waits for step 1"); unit drawings on the big button.
+- **Sewing mode** sideways: 21 px text with the seam allowance under the step number; landscape phone
+  and tablet: two columns with Step done in view; 320 × 568: the whole button above the bar.
+- A sewing template keeps the pattern, size, alterations, fitting log and machine settings; the tote
+  sample; half-way and finished celebrations ("Finished! 🎉" with a photo of the make); "Welcome back:
+  Step 3 of 5" after 8 hours.
 
 ## Guided help (tours)
 
@@ -1135,7 +1369,7 @@ Uses `navigator.vibrate` when present (Android), WebAudio oscillator sounds synt
 
 ## Screens (App)
 
-1. **Home** (`#screen-home`): header (mascot + "Stitchkeeper" + settings gear). Empty state if no projects ("No projects yet" + New project button). Active/paused project cards: emoji, name, status pill, summary of the active part, updated-ago, timer total. The crochet summary (wave E, `crochetPartSummary` in `js/app.js`) names the round being **worked** with its own target, in the piece's own word: "Body · Rnd 6 of 20 · 33/36 sts" ("of 20" only when the part has a target), "· piece 2 of 8" for a make-count, "Body · not started yet" for an untouched part, and "Body · done ✓ · 6 parts to go" (or "all 2 done ✓", "every part done") when it is finished. It used to pair the completed-row count with the next round's target ("Rnd 1 · 0/12"). `Store.summaryFor`'s crochet fallback is unchanged. Sewing: "step 4 of 6" in printed steps, "all 8 steps done" once finished. Tap card → open project. "Finished shelf" collapsible section listing finished/frogged projects. Floating "+ New" button.
+1. **Home** (`#screen-home`): header (mascot + "Stitchkeeper" + settings gear). Empty state if no projects ("No projects yet" + New project button). Active/paused project cards: emoji, name, status pill, summary of the active part, updated-ago, timer total. The crochet summary (wave E, `crochetPartSummary` in `js/app.js`) names the round being **worked** with its own target, in the piece's own word: "Body · Rnd 6 of 20 · 33/36 sts" ("of 20" only when the part has a target), "· piece 2 of 8" for a make-count, "Body · not started yet" for an untouched part, and "Body · done ✓ · 6 parts to go" (or "all 2 done ✓", "every part done") when it is finished. It used to pair the completed-row count with the next round's target ("Rnd 1 · 0/12"). `Store.summaryFor`'s crochet fallback is unchanged. Sewing: "step 4 of 6" in printed steps, "all 8 steps done" once finished. Tap card → open project. "Finished shelf" collapsible section listing finished/frogged projects (since wave L "Finished and put away (n)"; see "Wave L" for the first-run welcome, samples, the search box from 8 projects and the progress bar). Floating "+ New" button.
 2. **New/Edit project sheet**: name, emoji grid (🧶🐑🐄🐖🐔🐰🐉🐲🦖🐢🐙🐸🦊🐻🧣🧥🧸🌵🌙⭐), template picker (cards with emoji + part list preview; edit mode hides template), Rows/Rounds toggle, group size stepper (1–50), notes textarea. Save/Cancel. Delete project (edit mode; confirm).
 3. **Project screen** (`#screen-project`): 
    - Header: back, emoji+name (tap → edit), timer chip (tap to start/stop; shows h:mm:ss), overflow menu (Parts, Checklist, Notes, History, Status, Export).
@@ -1143,17 +1377,17 @@ Uses `navigator.vibrate` when present (Android), WebAudio oscillator sounds synt
    - Repeat readout (if enabled): "Repeat 2 of 6 · row 3 of 4".
    - Big row counter: label "ROW"/"ROUND", number in `--font-display` at `--counter-size`, `–` and `+` buttons; progress bar + "12 / 40" when targetRows.
    - Pattern line: current pattern row's text (from `Patterns.lineFor(lines, patternRow)`); tap → opens full pattern sheet with the line highlighted and scrolled into view. Hidden if no pattern.
-   - Stitch section: HUGE tap button (min 45vh on phones) showing stitch count; below it "Group 3 of 12 · stitch 4 of 10" and, if target, "24 / 30" with a slim bar. Actions row: `–1`, **⤢ 3D view**, "reset stitches" link. The 3D control is a labelled `.btn` in that row — **never inside the tap surface**, where it used to be a 44×44 corner hole that cost a stitch on a mis-tap, came last in the tab order and failed WCAG 1.4.11 in `dragon-fury` (2.53:1) and `dragon-pixel` (1.81:1). On `--surface-2`/`--text` it measures 9.9–12.5:1 in all six themes, and tab order is stitch button → `–1` → 3D view → reset (02 #8, 07 #7–#8).
+   - Stitch section: HUGE tap button (min 45vh on phones) showing stitch count; below it "Group 3 of 12 · stitch 4 of 10" and, if target, "24 / 30" with a slim bar. (Since wave L the readout says what the hands do: "inc 3 of 6 · stitch 5 of 12", "Repeat 3 of 20 · stitch 2 of 4", else "stitch 13 of 42"; the group grouping is a buzz, never words. See "Wave L" → Crochet.) Actions row: `–1`, **⤢ 3D view**, "reset stitches" link. The 3D control is a labelled `.btn` in that row — **never inside the tap surface**, where it used to be a 44×44 corner hole that cost a stitch on a mis-tap, came last in the tab order and failed WCAG 1.4.11 in `dragon-fury` (2.53:1) and `dragon-pixel` (1.81:1). On `--surface-2`/`--text` it measures 9.9–12.5:1 in all six themes, and tab order is stitch button → `–1` → 3D view → reset (02 #8, 07 #7–#8).
    - Bottom bar: Undo, Keep awake toggle (sun icon), Alerts (bell, shows count), Placement notes (pin, shows if any).
    - Piece/part completed toasts: "Wing 1 of 2 done! Starting wing 2." Part done: "Body complete ✓". Project done → `Store.finishProject` + `Celebrate.play(theme,{kind:'project'})` + sheet "All parts done! 🎉 Assembly checklist →". When parts still block it (`Store.blockingParts`), the same sheet becomes "Finish <name>?", lists them and offers **Finish anyway** (`finishProject(id,{force:true})`); Settings → Project status → Finished takes the same route. A tap on an already-finished part toasts "Already finished — undo a row to keep counting", once per part per session.
 4. **Part editor sheet**: name, make count stepper, target rows, repeat (enable, start, end, times), stitch alerts (comma list), placement notes, pattern text (textarea, monospace-ish, shows "Parsed: 24 rows, targets found" using `Patterns.summary`), Reset counts, Delete part (not if only one). Save asks first when the make count would throw finished pieces away: `Store.makeCountImpact(projectId, partId, n)` → `{piecesLost, piecesDone, makeCount}` drives a confirm "This part has 12 pieces done — drop to 2?" (13 #9).
 5. **Pattern sheet**: full pattern with lines; current line highlighted; tapping a line with a row number jumps the counter to that row (confirm).
 6. **Checklist sheet**: checkable items, "3 of 8 done", add item, ✕ delete, ▲▼ reorder, tap an item's text to rename it inline (Enter/blur saves, Escape cancels), "Clear completed" and "Clear all" (both confirm), and "Reload from <template>" (replaces the list with `Project.templateId`'s checklist; hidden when the project has no template or it no longer exists). Store: `renameChecklistItem`, `moveChecklistItem(projectId, itemId, delta)`, `clearChecklist(projectId, { completedOnly })`, `reloadChecklistFromTemplate(projectId)`.
 7. **Notes sheet**: project notes textarea (autosaves).
-8. **History sheet**: list of completed rows with time (newest first), "Clear".
-9. **Settings sheet**: theme grid (6 cards with swatches, grouped Stardew / Dragon, current one highlighted; tap applies instantly), haptics toggle, sounds toggle, auto-advance toggle, Backup (wave F: "Last backup: …", **📥 Back up now** saves `thready-or-not-backup-YYYY-MM-DD.thready` via Blob + `<a download>`, the object URL kept 60 s; **📤 Share backup** where `navigator.canShare` accepts the zip; **📂 Import backup** reads `.thready` or `.json` — see "Backup file"), About/version.
+8. **History sheet**: list of completed rows with time (newest first), "Clear". (Since wave L: "Today: …" first, then days of runs, "**Body** · rnds 3–14 · 12 rounds · 10:02–11:15", and a craft's own `def.history`.)
+9. **Settings sheet** (since wave L an index of sections, see "Wave L" → Shared; the items below live in its sections): theme grid (6 cards with swatches, grouped Stardew / Dragon, current one highlighted; tap applies instantly), haptics toggle, sounds toggle, auto-advance toggle, Backup (wave F: "Last backup: …", **📥 Back up now** saves `thready-or-not-backup-YYYY-MM-DD.thready` via Blob + `<a download>`, the object URL kept 60 s; **📤 Share backup** where `navigator.canShare` accepts the zip; **📂 Import backup** reads `.thready` or `.json` — see "Backup file"), About/version.
 
-Status change sheet: Active / Paused / Finished / Frogged with short explanations.
+Status change sheet: Active / Paused / Finished / Frogged with short explanations (since wave L, sewing and cross-stitch say "Set aside" for Frogged, and a status toast carries Undo).
 
 ## UX rules
 - Mobile first, 100dvh layouts, `env(safe-area-inset-*)` padding, `touch-action: manipulation`, `user-select: none` on tap surfaces, no 300ms delay, `-webkit-tap-highlight-color: transparent`.

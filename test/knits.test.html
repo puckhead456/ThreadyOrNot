@@ -1203,6 +1203,105 @@ var rhl = K.parse(RH);  eq(['Small: K1', 'Medium: K1'].map(function (x) { var l 
   eq(chartName('Rnd 3: Work Chart A over 32 sts, knit to end.'), 'A', '"Work Chart A over 32 sts" is Chart A');
   eq(chartName('Work rnds 1-4 of Chart A.'), 'A', '"Work rnds 1-4 of Chart A." still Chart A');
   eq(chartName('Work the Lace chart.'), 'Lace', '"Work the Lace chart." is the Lace chart');
+
+  // ------------------------------------------------------------------ wave L
+  group('Wave L (knit-engine) - never a confident wrong number');
+  eq(chartName('Rnd 2: Work even until 16 rnds of chart are complete.'), 'Chart', 'a chart named by a sentence fragment ("even until 16 rnds of") is the unnamed chart');
+  eq(chartName('Rnd 2: Knit until Rnd 9 of chart is complete.'), 'Chart', '"Rnd 9 of chart is complete" is the unnamed chart, never "Chart is"');
+  eq(chartName('Rnd 2: Work Rows 1-12 of Leg chart.'), 'Leg', '... a real name stays (Leg)');
+  var CMX = K.parse('Cast on 80 (96) sts. Join.\nRnd 1: *K2. P2. Rep from * around.\nCont in pat until work measures 5 (6)" [12.5 (15) cm] from beg.');
+  var cmx = lineWith(CMX, 'Cont in pat');
+  eq(cmx && cmx.stretch && cmx.stretch.count, 80, 'a length with its size list and metric conversion ("5 (6)" [12.5 (15) cm]") is never a stitch total (it read 6, then 15)');
+  var CTR = K.parse('Cast on 67 (75) sts.\nRow 1: Knit.\nWork Garter st in first and last 5 sts and Pattern st on center 57 (65) sts until piece measures 4".');
+  var ctr = lineWith(CTR, 'Work Garter st');
+  eq(ctr && ctr.stretch && ctr.stretch.count, 67, 'the stitches of a part of the row ("on center 57 sts") are not the row\'s count: the stretch keeps 67');
+  var SZL = K.parse('Sizes: 18 (21)"\nHAT\nCast on 80 (96) sts. Join.\nRnd 1: Knit.');
+  eq(SZL.filter(function (l) { return l.kind === 'setup'; }).map(function (l) { return l.count; }), [80], 'a "Sizes: 18 (21)"" line is never a cast-on of 18 / 21 sts');
+  var CO7 = K.parse('Cast on 47 sts.\nRow 1 (WS): Knit.\nRow 2 (RS): Cast on 7 sts for band using the cable cast on, knit to end.\nRow 3 (WS): Purl.\nAT THE SAME TIME, when work measures 7" from rib, end on RS.');
+  var co7 = CO7.filter(function (l) { return l.stretch; })[0];
+  eq(co7 && [co7.stretch.ends.kind, co7.stretch.ends.value, co7.stretch.count], ['length', 7, 54],
+    '"AT THE SAME TIME, when work measures 7"" is a stretch on the count after the band\'s cast-on (47 + 7 = 54, never the 47 before it)');
+  var CO8 = K.parse('Cast on 47 sts.\nRow 1 (WS): Knit.\nRow 2 (RS): Cast on some sts for the band using the cable cast on, knit to end.\nRow 3 (WS): Purl.\nAT THE SAME TIME, when work measures 7" from rib, end on RS.');
+  var co8 = CO8.filter(function (l) { return l.stretch; })[0];
+  eq(co8 && co8.stretch.count, null, '... and when that cast-on is not counted, the stretch has no count (never the 47 before it)');
+  eq(K.until('Repeat these two rows as set for 4" = 39 rows, end on WS.'), { kind: 'length', value: 4, unit: 'in', endOn: 'ws', printedRows: 39 },
+    'the pattern\'s own rows for a length ("4" = 39 rows") are kept with it (printedRows)');
+  eq(K.until('when buttonhole band measures 8½ (8½, 9¼)" = 13 (13, 15) rows', 2).printedRows, 15, '... size-resolved (13 (13, 15) rows -> 15 at the third size)');
+
+  group('Wave L (knit-engine) - rows the reader now numbers');
+  var BH = K.parse('Cast on 54 sts.\nNext row (WS) Purl to last 9 sts, [k1, p1] 4 times, p1. Work sts as set for 2 more rows.\nNext (buttonhole) row (RS) K1, k1, p1, ssk, yo, knit to end.\nNext row (WS) Purl.');
+  eq(BH.filter(function (l) { return l.kind === 'row'; }).map(function (l) { return l.row + (l.side || ''); }), ['1ws', '4rs', '5ws'], '"Next (buttonhole) row (RS)" is a row - row 4, after the 3 rows before it');
+  var bh2 = lineWith(BH, 'for 2 more rows');
+  eq(bh2 && [bh2.row, bh2.rowEnd], [1, 3], '"Next row (WS) ... Work sts as set for 2 more rows." is 3 rows (it was one, and the buttonhole row came 2 rows early)');
+  eq(K.until('K9 rows.'), { kind: 'rows', value: 9, unit: 'rows', endOn: null }, '"K9 rows." is 9 rows');
+  var RN = 'Turn Heel\nRow 1 (WS): Sl 1, p13 (15, 17), p2tog, p1, turn.\nRow 8: Sl 1, k11, ssk, k1, turn.\n2nd and 3rd Sizes Only-Row 9: Sl 1, p12, p2tog, p1, turn.\nRow 10: Sl 1, k13, ssk, k1, turn.\n3rd Size Only-Row 11: Sl 1, p14, p2tog, p1, turn.\nRow 12: Sl 1, k15, ssk, k1, turn.\nAll Sizes-Row 9 (11, 13): Sl 1, p12 (14, 16), p2tog, turn.';
+  function rowsAt(sz) { return K.parse(RN, { size: sz, sizeCount: 3 }).filter(function (l) { return l.kind === 'row'; }).map(function (l) { return l.row; }); }
+  eq(rowsAt(0), [1, 8, 9], 'size 1 of 3: the "2nd and 3rd sizes only" rows are notes; "All Sizes-Row 9 (11, 13)" is row 9');
+  eq(rowsAt(2), [1, 8, 9, 10, 11, 12, 13], 'size 3 of 3: rows 9-12, then "Row 9 (11, 13)" is row 13 (it was a second row 9)');
+  var TT = 'LEG\nStart with 62 sts.\nNext rnd Knit to m, pm for new beg-of-rnd.\nWork even through Row 11 of Foot chart.\nRemoving old beg-of-rnd m when you\ncome to it, work Rows 1-12 of Leg\nchart for your size 5 times, working\nmarked rows as foll:\nRow 6 Work to last st, sl 1 pwise,\nremove m, pm for new beg of rnd.\nRow 10 Work end of rnd, remove m, k1, pm.';
+  var ttl = K.parse(TT);
+  var tth = lineWith(ttl, 'Removing old');
+  ok(tth && tth.chart && tth.chart.name === 'Leg' && tth.chart.row === 1 && tth.chart.rowEnd === 12 && /5 times/.test(tth.text) && /Chart row 6: Work to last st/.test(tth.text) && /Chart row 10: Work end of rnd/.test(tth.text),
+    'the wrapped "work Rows 1-12 of Leg chart ... 5 times, working marked rows as foll:" is one line, its marked chart rows inside it', tth && tth.text);
+  eq(ttl.filter(function (l) { return l.kind === 'row'; }).map(function (l) { return l.row; }), [1], '... so its "Row 6" / "Row 10" are not rows 6 and 10 of the Leg');
+  var ttw = lineWith(ttl, 'Work even through Row 11');
+  eq(ttw && ttw.stretch && ttw.stretch.ends, { kind: 'chartRow', chart: 'Foot', row: 11, endOn: null }, '"Work even through Row 11 of Foot chart" is a stretch the knitter ends (never "Foot row 1" again)');
+  var SADDLE = 'Sizes: 36 (40, 44)"\nBack:\nCO 67 (75, 81) sts.\nK9 rows.\nWhen back measures 14" from beginning, BO 7 sts at beginning of next 2 rows.\nBO all sts.\nLeft Front:\nCO 42 (46, 50) sts.\nK9 rows.\nWhen piece measures 4", increase 1 st at side seam.\nWhen armhole measures same as back, BO 15 sts for shoulder.\nRight Front:\nWork as for left front, reversing shaping.\nSleeves:\nCO 35 (37, 39) sts, K9 rows.\nWhen sleeve measures 18" from beginning, BO 26 sts at the beginning of the next 2 rows.\nFinishing:\nWeave in ends.';
+  var sdl = K.splitSections(SADDLE);
+  // (the real saddle cardigan's pieces are asserted in knits.fixtures.html, wave L group)
+  ok(!/Copied from/.test(sdl.map(function (s) { return s.text; }).join('\n')), '"When armhole measures same as back" is a length, never the Back\'s rows copied in');
+  eq(K.detectSizes('Finished Measurements:\n36" (40", 44") chest\nBack:\nCO 67 (75, 81) sts.'), ['36"', '40"', '44"'], 'no size line: the sizes are read from "Finished Measurements: 36" (40", 44") chest"');
+  eq(K.title('Lacy Toe-Up Socks\nEnjoy knitting a pair\nof socks\nDesigned by A. Knitter\nCast on 16 sts.'), null, 'a sentence\'s tail ("of socks") over "Designed by" is never a title');
+
+  var SW = K.parse('Rnd 1: K9, pm. (84 sts)\nRnd 2: K to 3 sts before marker, k2tog, k1. (82 sts)\nRnd 3: Knit. (82 sts)\nRep last 2 rnds 9 times more. (64 sts)\nKnit every rnd until the foot measures 5 cm (2") less than the full foot length. (64 sts)');
+  var swr = lineWith(SW, 'Rep last 2 rnds'), sws = lineWith(SW, 'Knit every rnd');
+  ok(swr && !/Knit every/.test(swr.text) && swr.count === 64, 'a sentence after "Rep last 2 rnds 9 times more. (64 sts)" is not swallowed into the repeat', swr && swr.text);
+  ok(sws && sws.stretch && sws.stretch.ends.kind === 'length', '... it is a stretch of its own ("until the foot measures 5 cm")');
+  var SW2 = K.parse('Rnd 1: Knit.\nRnd 2: Knit.\nRep last 2 rnds 4 times more. 48 sts.\nWork even until foot measures 7".');
+  ok(!/Work even/.test(lineWith(SW2, 'Rep last').text), '... nor after "... 48 sts."');
+
+  group('Wave L round 2 - mirroring never says "same" on a line that must change (tester W9)');
+  function mirL(t) { var m = K.mirror(t); return m.mirrorYourself ? 'YOURSELF' : m.text; }
+  eq(mirL('Work even until piece measures same as Back to beginning of shoulder shaping, ending with a RS row.'), 'Work even until piece measures same as Back to beginning of shoulder shaping, ending with a WS row.', '"beginning of shoulder shaping" stays; "ending with a RS row" becomes WS');
+  eq(mirL('Bind off 8 sts on next WS row.'), 'Bind off 8 sts on next RS row.', '"on next WS row" becomes RS');
+  eq(mirL('Bind off 7 sts at beginning of next row.'), 'YOURSELF', 'a bind-off "at beginning of next row" is for the knitter to mirror');
+  eq(mirL('Dec 1 st at beg of next row.'), 'Dec 1 st at end of next row.', 'a decrease at the beginning of a row moves to its end');
+  var mt = K.mirrorSentences('Shape Neck\nBind off 3 sts at beginning of next row. Bind off\n3 sts at beginning of next RS row.');
+  ok(mt.every(function (x) { return !/^\d/.test(x.source); }), 'mirrorSentences: sentences joined over the wrap (no line starts with a number)', JSON.stringify(mt.map(function (x) { return x.source; })));
+  eq(mt.map(function (x) { return x.heading ? 'H' : x.mirrorYourself ? 'Y' : x.text; }), ['H', 'Y', 'Bind off 3 sts at beginning of next WS row.'], '... heading, mirror-yourself, worked out');
+  var SZ = K.parse('Sizes: 5 (6, 7)"\nTo fit a toddler (child, woman\'s small) foot.\nCast on 60 sts. Join.\nWork Rnds 1-44 of chart once.\nToddler size only: Proceed to heel flap.\nall other sizes: Work Rnds 5-24 once.\nRow 1: (RS) Knit.', { size: 1, sizeCount: 3 });
+  var ao = lineWith(SZ, 'all other sizes');
+  ok(ao && !ao.sizeSkip && lineWith(SZ, 'Toddler size only').sizeSkip, '"all other sizes:" is worked for size 2; "Toddler size only:" is skipped (never a dropped line)');
+  var SZ0 = K.parse('Sizes: 5 (6, 7)"\nTo fit a toddler (child, woman\'s small) foot.\nCast on 60 sts. Join.\nWork Rnds 1-44 of chart once.\nToddler size only: Proceed to heel flap.\nall other sizes: Work Rnds 5-24 once.\nRow 1: (RS) Knit.', { size: 0, sizeCount: 3 });
+  ok(lineWith(SZ0, 'all other sizes').sizeSkip && !lineWith(SZ0, 'Row 1').sizeSkip, '... size 1 (toddler) skips it and still works row 1');
+  var SZU = K.parse('Cast on 60 sts.\nWork 4 rows.\nall other sizes: Work Rnds 5-24 once.\nRow 1: Knit.', { size: 0, sizeCount: 3, sizes: ['S', 'M', 'L'] });
+  ok(!lineWith(SZU, 'all other sizes').sizeSkip, '"all other sizes" with no "<x> only" before it: kept for every size (never dropped)');
+  var NC = K.parse('Cast on 40 sts.\nRow 1: Knit.\nRow 2: Purl.\nChange to larger needles.\nRow 3: Knit.');
+  eq(rowLine(NC, 3).leadNote, 'Change to larger needles.', '"Change to larger needles" printed before row 3 is its leadNote');
+
+  group('Wave L (knit-engine) - counts a part starts on (E19)');
+  var DOC = 'Sizes: S (M)\nBACK\nCast on 40 (44) sts.\nRow 1: Knit.\nRow 2: Purl.\nFRONT\nCast on 40 (44) sts.\nRow 1: Knit.\nRow 2: K2tog, knit to end. 39 (43) sts.\nSHAPE NECK\n1st row: (RS). K2. ssk. Pat across next 7 sts (neck edge). Turn. Leave rem sts on a st holder.\nNext row: P10.\nSLEEVE\nNext row: Knit to end.';
+  // (the part texts as an import may hold them: no "Start with" line of their own)
+  var parts = [{ name: 'Shape Neck', text: 'SHAPE NECK\n1st row: (RS). K2. ssk. Pat across next 7 sts (neck edge). Turn. Leave rem sts on a st holder.\nNext row: P10.' },
+    { name: 'Sleeve', text: 'SLEEVE\nNext row: Knit to end.' }];
+  var ps = K.partStarts(DOC, parts, 2);
+  var byName = {}; parts.forEach(function (p, i) { byName[p.name] = ps[i]; });
+  eq(byName['Shape Neck'], [39, 43], 'a part that goes on from the one before it ("Shape Neck") starts on that part\'s last count, per size');
+  ok(!byName['Sleeve'], 'a new piece ("Sleeve") never starts on the piece before it\'s count');
+  var neckL = K.parse(parts[0].text, { size: 0, sizeCount: 2, startCount: byName['Shape Neck'] });
+  eq(rowLine(neckL, 1) && rowLine(neckL, 1).count, 10, '... so the "Turn" row works out: 39 - 29 waiting = 10 sts');
+  var JN = 'Sizes: S (M) only:\nFRONT\nCast on 40 (44) sts.\nRow 1: Knit.\nSizes S and M only:\nShape Neck:\n1st row: (RS). K10. Turn. Leave rem sts on a st holder.\nNext row: P10.\nWith RS facing, slip center 20 (24) sts onto a st holder.\nJoin yarn to rem sts. Knit to end.';
+  var jparts = K.splitSections(JN), jn = K.partJoins(JN, jparts.map(function (p) { return p.text; }), 2);
+  ok(Array.isArray(jn), 'Knits.partJoins answers one entry per part');
+  var sample = K.sample();
+  ok(sample && sample.synthetic === true && /Thready Sample Hat/.test(sample.text), 'Knits.sample(): the app\'s own sample pattern (written for the app)');
+  var sp = K.splitSections(sample.text);
+  eq(sp.map(function (p) { return p.name; }), ['Hat', 'Crown'], '... two parts, Hat and Crown');
+  eq(K.detectSizes(sample.text), ['18"', '21"'], '... two sizes');
+  var hatL = K.parse(sp[0].text, { size: 1, sizeCount: 2 });
+  eq(hatL.filter(function (l) { return l.stretch; }).map(function (l) { return [l.stretch.ends.value, l.stretch.count]; }), [[1.5, 96], [6, 96]], '... a rib stretch and a "Cont in pat" stretch, both on 96 sts at the second size');
+  var crL = K.parse(sp[1].text, { size: 0, sizeCount: 2 });
+  eq(crL.filter(function (l) { return l.kind === 'row'; }).map(function (l) { return l.count; }), [72, 72, 64, 64, 56, 56, 48, 40, 32, 24, 16, 8], '... a crown with a count on every round (80 -> 8)');
 })();
 
 } catch (e) {

@@ -303,7 +303,7 @@
   height: 44px;
 }
 .xs-key-have.on { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
-.xs-key-empty { margin: 4px 0 10px; font-size: 13px; }
+.xs-key-empty { margin: 4px 0 10px; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.4; }
 
 /* --------------------------------------------------------------------------
    2. Sheets
@@ -1078,6 +1078,10 @@ html[data-theme="dragon-pixel"] #screen-craft.work-mode .work-cell.xs-work-cell 
   white-space: normal; overflow: hidden; max-width: 100%;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25;
 }
+/* wave L (xs-ux): each fact on its own line ("29 left in block 2,6" / "page 3 ·
+   589 of 1,064"), so a wide font wraps between facts and never cuts one. */
+#screen-craft.work-mode .work-cell.xs-work-cell .work-sub { white-space: pre-line; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+#screen-craft.work-mode .work-cell.xs-work-cell .work-cap { text-overflow: clip; }
 #screen-craft.work-mode .work-read { gap: 6px; }
 /* #9 the designer's own symbol, and #7 the key read from a picture */
 .xs-swatch .xs-glyph { width: 18px; height: 18px; display: block; margin: auto; }
@@ -1091,3 +1095,127 @@ html[data-theme="dragon-pixel"] #screen-craft.work-mode .work-cell.xs-work-cell 
 .xs-tile-seams { margin: 6px 0; padding-left: 18px; font-size: 14px; }
 .xs-tile-seams .is-off { color: var(--danger); font-weight: 700; }
 .xs-kind-select { width: 100%; min-height: 44px; }
+
+/* ---- wave L (xs-ux) -------------------------------------------------- */
+/* the empty chart card teaches: what goes here and the one button */
+.xs-page-empty .xs-empty-title { font-size: 18px; font-weight: 800; color: var(--text); margin: 4px 0 6px; }
+.xs-page-empty .xs-empty-text { font-size: calc(15px * var(--text-scale, 1)); line-height: 1.4; margin: 0 auto 12px; max-width: 32em; }
+.xs-page-empty .xs-empty-add { min-height: 48px; }
+/* "Add your pattern": what the project has, the next step, then the list */
+.xs-import-now { background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 10px; }
+.xs-import-now p { margin: 0; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.4; }
+.xs-import-now .xs-import-next { margin-top: 4px; font-weight: 700; }
+.xs-import-or { margin: 14px 0 6px; }
+.xs-import-more .xs-read-item { align-items: flex-start; min-height: 56px; text-align: left; }
+.xs-import-more .xs-read-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.xs-import-more .xs-read-item-sub { font-size: calc(14px * var(--text-scale, 1)); line-height: 1.35; white-space: normal; }
+/* the chart picture with no key: the key from another picture, right here */
+.xs-read-keyother { margin-top: 8px; }
+/* the chart canvas takes keyboard focus (arrows move, Enter marks) */
+.xs-chart:focus-visible { outline: 3px solid var(--accent-2, var(--primary)); outline-offset: -3px; }
+/* the strip on the project screen: an up / down swipe scrolls the page,
+   sideways and pinch move the chart (the full chart is one tap away) */
+.xs-chart-wrap.xs-strip .xs-chart { touch-action: pan-y; }
+/* History for a chart: milestones and stitching sessions (def.history) */
+.xs-hist-total { font-weight: 700; font-size: calc(16px * var(--text-scale, 1)); margin: 0 0 8px; }
+.xs-hist-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.xs-hist-item { display: flex; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border);
+  font-size: calc(15px * var(--text-scale, 1)); line-height: 1.4; }
+.xs-hist-when { flex: 0 0 auto; }
+/* wave L: the key as printed. A colour the app does not know is hatched, never a made-up grey;
+   where a swatch's colour comes from and the pattern's other brands are one quiet line */
+.xs-swatch.is-unknown {
+  background: repeating-linear-gradient(45deg, var(--surface-2) 0 4px, var(--surface) 4px 8px) !important;
+  color: var(--text) !important; border: 1px dashed var(--text-muted);
+}
+.xs-key-src { display: block; font-size: calc(13px * var(--text-scale, 1)); line-height: 1.35; color: var(--text-muted); overflow-wrap: anywhere; }
+/* wave L: drawing the chart pages after a big PDF: words, a count, a rough time, Stop */
+.xs-pagejob { padding: 10px 12px; }
+.xs-pagejob-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.xs-pagejob-text { margin: 0; font-weight: 700; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.35; overflow-wrap: anywhere; }
+.xs-pagejob-stop { flex: 0 0 auto; min-height: 44px; }
+.xs-pagejob-bar { margin: 8px 0 4px; }
+.xs-pagejob-note { margin: 0; font-size: calc(13px * var(--text-scale, 1)); }
+/* round 2: the size check sits on the review, with the reader's own measure */
+.xs-read-size { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; margin: 10px 0; }
+.xs-read-size .xs-h3 { margin: 0 0 4px; }
+.xs-size-note { font-size: calc(14px * var(--text-scale, 1)); }
+.xs-size-note.is-off { color: var(--danger); font-weight: 700; }
+/* round 2: the code and name never cut (Pixel Wyrm: "DMC 702 · …"); they wrap instead */
+.xs-cb-code { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.25; }
+.xs-key-code { -webkit-line-clamp: unset; display: block; overflow: visible; overflow-wrap: anywhere; }
+.xs-cb-sub, .xs-key-sub { font-size: calc(13px * var(--text-scale, 1)); }
+/* a word breaks only when it alone is wider than the line ("Anch / or" never) */
+.xs-cb-code, .xs-key-code, .xs-key-src { overflow-wrap: break-word; word-break: normal; }
+/* small phones and wide fonts: the key row's three buttons go under the name, so the name keeps the width */
+@media (max-width: 360px) {
+  .xs-key-row { flex-wrap: wrap; }
+  .xs-key-row .xs-key-main { flex: 1 1 100%; }
+  .xs-key-row .xs-key-iso { margin-left: auto; }
+}
+/* five bottom-bar words in Pixel Wyrm at 320 px: "Floss" was cut at the edge */
+@media (max-width: 340px) {
+  html[data-theme="dragon-pixel"] .xs-chart-card ~ .bottombar .bar-btn span:last-child,
+  html[data-theme="dragon-pixel"] .craft-body .bottombar .bar-btn span:last-child { font-size: 9px; letter-spacing: 0; }
+}
+/* round 4: Cancel / Stop beside every read that can take a while */
+.xs-read-stop { min-height: 44px; margin: 4px 0 8px; }
+.xs-read-stop[hidden] { display: none; }
+.xs-key-found:empty { display: none; }
+/* round 4: "What was read" and the renderer test */
+.xs-summary { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr); gap: 8px 12px; margin: 0 0 10px; }
+.xs-summary dt { font-weight: 700; font-size: calc(14px * var(--text-scale, 1)); }
+.xs-summary dd { margin: 0; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.4; overflow-wrap: break-word; }
+.xs-summary dd.is-off { color: var(--danger); }
+.xs-bench-out:empty { display: none; }
+.xs-bench-btn { min-height: 44px; }
+
+/* ---- round 6 (tester #8): the big button whole and in thumb reach at every size ---- */
+/* Stitch mode's button rides on the chart strip (bottom right) instead of a row of its own */
+.xs-chart-card { position: relative; }
+.xs-chart-card > .xs-stitch-mode-btn {
+  position: absolute; right: 18px; bottom: 18px; z-index: 3; width: auto;
+  min-height: 44px; padding: 0 14px; background: var(--surface); box-shadow: var(--shadow);
+}
+/* the page-drawing band and the key wait below the button */
+.craft-body > .xs-pagejob { order: 2; }
+.craft-body > .xs-key-card { order: 3; }
+.craft-body > .xs-chart-card ~ .bottombar { order: 9; }
+.xs-pagejob .xs-pagejob-note { display: none; }
+/* short phones (320 × 568, 375 × 640): a shorter strip and button, so the whole button sits above the bar */
+@media (max-height: 700px) {
+  .xs-chart-wrap.xs-strip { height: 22vh; min-height: 110px; }
+  #xs-stitch-btn { min-height: 150px; height: 150px; }
+}
+@media (max-height: 600px) {
+  .xs-chart-wrap.xs-strip { height: 20vh; min-height: 100px; }
+  #xs-stitch-btn { min-height: 140px; height: 140px; }
+}
+/* sideways (812 × 375): two columns like crochet, the chart on the left, the colour and the button on the right */
+@media (orientation: landscape) and (max-height: 500px) {
+  .craft-body:has(> .xs-chart-card) {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start;
+    column-gap: var(--gap); row-gap: 10px;
+  }
+  .craft-body:has(> .xs-chart-card) > * { grid-column: 1 / -1; }
+  .craft-body:has(> .xs-chart-card) > .xs-chart-card { grid-column: 1; grid-row: 1 / span 2; }
+  .craft-body:has(> .xs-chart-card) > .xs-cb { grid-column: 2; grid-row: 1; }
+  .craft-body:has(> .xs-chart-card) > .stitch-section { grid-column: 2; grid-row: 2; }
+  .craft-body:has(> .xs-chart-card) .xs-chart-wrap.xs-strip { height: calc(100vh - 190px); min-height: 130px; max-height: none; }
+  .craft-body:has(> .xs-chart-card) #xs-stitch-btn { min-height: 0; height: calc(100vh - 250px); }
+  .craft-body:has(> .xs-chart-card) > .bottombar { grid-column: 1 / -1; }
+}
+@media (max-width: 360px) {
+  .xs-chart-card > .xs-stitch-mode-btn { font-size: 13px; padding: 0 10px; right: 12px; bottom: 12px; }
+}
+.xs-one-pages { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.xs-one-pages .btn { min-height: 44px; }
+.xs-hc-btn.on { background: var(--primary); color: var(--primary-text); }
+/* round 7: what the pattern says it contains, with its own words on tap */
+.xs-mentions { margin: 4px 0 8px; }
+.xs-mentions summary { min-height: 44px; display: flex; align-items: center; font-weight: 700; cursor: pointer; }
+.xs-mentions-lines { margin: 4px 0 0; padding-left: 18px; font-size: calc(14px * var(--text-scale, 1)); color: var(--text-muted); }
+/* round 7 (tester #24): the "I own" box says what it is */
+.xs-key-have { flex-direction: column; font-size: 11px; line-height: 1; }
+.xs-key-have[aria-checked="false"]::after { content: 'own'; font-size: 11px; color: var(--text-muted); }
+.xs-key-have[aria-checked="true"]::after { content: '✓ own'; font-size: 11px; }

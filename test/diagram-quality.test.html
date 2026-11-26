@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>3D quality per device, context loss, the row tap (wave L)</title>
+<style>
+  body { font: 14px/1.4 Menlo, Consolas, monospace; background:#111; color:#eee; padding:16px; }
+  .pass { color:#7bd389; } .fail { color:#ff6b6b; background:#2a1414; } .skip { color:#d8b75a; }
+  .group { margin-top:18px; font-weight:bold; color:#9cf; border-bottom:1px solid #333; padding-bottom:4px; }
+  #summary { margin-top:20px; font-size:18px; font-weight:bold; }
+  canvas { position:absolute; left:-9999px; top:0; width:320px; height:320px; }
+</style>
+</head>
+<body>
+<h1>3D quality per device (wave L, data)</h1>
+<p>The self-check that picks a quality tier for this device, the "simple view" switch, the low tier's
+budgets, context loss and recovery, and the cost of a row tap on a 300-round part. Uses its own
+localStorage key for the store and restores <code>thready.3dQuality</code> afterwards.</p>
+<div id="out"></div>
+<div id="summary">running…</div>
+<script src="../js/patterns.js?v=dev"></script>
+<script src="../js/knits.js?v=dev"></script>
+<script src="../js/vendor/pdf.min.js"></script>
+<script src="../js/pdftext.js?v=dev"></script>
+<script src="../js/knit-chart.js?v=dev"></script>
+<script src="../js/store.js?v=dev"></script>
+<script src="../js/diagram-geo.js?v=dev"></script>
+<script src="../js/diagram.js?v=dev"></script>
+<script src="diagram.knit-synth.js?v=dev"></script>
+<script>
+'use strict';
+var out = document.getElementById('out');
+var passed = 0, failed = 0, skipped = 0;
+function line(cls, t) { var d = document.createElement('div'); d.className = cls; d.textContent = t; out.appendChild(d); }
+function log(ok, label, detail) { if (ok) passed++; else failed++; line(ok ? 'pass' : 'fail', (ok ? 'PASS' : 'FAIL') + ' - ' + label + (detail ? '  (' + detail + ')' : '')); }
+function ok(c, l, d) { log(!!c, l, d); }
+function skip(l, w) { skipped++; line('skip', 'SKIP - ' + l + ' (' + w + ')'); }
+function group(t) { line('group', t); }
+function canvasEl() { var c = document.createElement('canvas'); document.body.appendChild(c); return c; }
+function gone(h, c) { try { h.destroy({ release: true }); } catch (e) { /* ignore */ } if (c.parentNode) c.parentNode.removeChild(c); }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function median(a) { var s = a.slice().sort(function (x, y) { return x - y; }); return s[Math.floor(s.length / 2)]; }
+
+var Q = window.Diagram && window.Diagram.quality;
+var savedQ = null;
+try { savedQ = localStorage.getItem('thready.3dQuality'); } catch (e) { /* none */ }
+Store.__setKeyForTests('ZL_diagram_quality.v1');
+
+function bigPart() {
+  var lines = ['Rnd 1: 6 sc in magic ring. (6)'];
+  for (var i = 2; i <= 300; i++) lines.push('Rnd ' + i + ': sc in each st around. (' + (6 + i) + ')');
+  var p = Store.createProject({ name: 'Big', craft: 'crochet' });
+  Store.updatePart(p.id, p.parts[0].id, { name: 'Body', patternText: lines.join('\n') });
+  return Store.project(p.id);
+}
+
+var chain = Promise.resolve();
+function step(fn) { chain = chain.then(fn).catch(function (e) { log(false, 'threw', String(e && e.stack || e)); }); }
+
+step(function () {
+  group('1. The rule that picks a tier (pure)');
+  if (!Q) { log(false, 'Diagram.quality exists'); return; }
+  function fill(ms, n) { var a = []; for (var i = 0; i < (n || 30); i++) a.push(ms); return a; }
+  ok(Q.pick(fill(16.7), fill(2)) === 'high', '60 fps → high');
+  ok(Q.pick(fill(30), fill(4)) === 'mid', '33 fps → mid');
+  ok(Q.pick(fill(45), fill(5)) === 'low', '22 fps → low');
+  ok(Q.pick(fill(90), fill(10)) === 'simple', '11 fps → simple');
+  ok(Q.pick(fill(16.7), fill(40)) === 'low', 'a CPU-bound phone (40 ms to submit, frames still on vsync) is caught by the submit time');
+  var lo = Q.budgets('low'), hi = Q.budgets('high');
+  ok(lo.budgetK < hi.budgetK && lo.maxTier === 1 && lo.bake === false, 'low: a third of the vertices, relief tier ≤ 1, no bake', JSON.stringify(lo));
+  var rounds = [];
+  for (var r = 0; r < 120; r++) rounds.push({ n: 60, count: 60, h: 1 });
+  var tHigh = Q.lodFor(40, 0, 'viewer', rounds, false, null, null);
+  var tLow = Q.lodFor(40, 0, 'viewer', rounds, false, null, { budgetK: lo.budgetK, maxTier: lo.maxTier });
+  ok(tLow <= 1 && tLow <= tHigh, 'the same piece at the same size gets a lower relief tier on the low tier', 'high ' + tHigh + ', low ' + tLow);
+});
+
+step(function () {
+  group('2. The self-check on a real model, remembered per device');
+  Q.set(null);
+  var c = canvasEl();
+  var h = window.Diagram.mount(c, { fitPurpose: 'viewer', reducedMotion: false });
+  if (!h.isLive()) { gone(h, c); return skip('self-check', 'no WebGL here'); }
+  var p = bigPart();
+  h.setModel(Store.diagramModel(p.parts[0], p), { animate: 'none' });
+  var tapped = false;
+  var t0 = performance.now();
+  var job = Q.measure(h, { ms: 1000 });
+  // the counter is never blocked: a tap during the check is handled at once
+  var tt = performance.now();
+  Store.tapStitch(p.id, p.parts[0].id);
+  tapped = performance.now() - tt < 50;
+  return job.then(function (res) {
+    var ms = performance.now() - t0;
+    ok(!!res && res.frames >= 5, 'about a second of real frames was measured', res && (res.frames + ' frames, median ' + res.frameMs + ' ms, p90 ' + res.frameP90 + ' ms, submit ' + res.submitMs + ' ms, ' + res.verts + ' vertices, ' + Math.round(ms) + ' ms in all'));
+    ok(tapped, 'a tap during the check is handled at once');
+    var saved = Q.get();
+    ok(!!saved && saved.tier === res.tier && saved.source === 'measured', 'the tier is remembered on this device', JSON.stringify(saved));
+    line('pass', 'measured: this machine (headless, ' + (res.frameMs || '?') + ' ms a frame) picks "' + res.tier + '"');
+    gone(h, c);
+    var c2 = canvasEl();
+    var h2 = window.Diagram.mount(c2, { fitPurpose: 'viewer' });
+    ok(h2.getStats().quality.tier === res.tier, 'a new 3D view starts at the remembered tier');
+    gone(h2, c2);
+    Q.set('mid');
+    return Q.measure((function () { var c3 = canvasEl(); var h3 = window.Diagram.mount(c3, {}); h3.setModel(Store.diagramModel(p.parts[0], p), { animate: 'none' }); setTimeout(function () { gone(h3, c3); }, 1500); return h3; })(), { ms: 300 }).then(function () {
+      ok(Q.get().tier === 'mid' && Q.get().source === 'chosen', 'a tier the maker chose is never overwritten by a measurement');
+    });
+  });
+});
+
+step(function () {
+  group('3. "Looks slow? Use the simple view"');
+  Q.set('simple');
+  var c = canvasEl();
+  var statuses = [];
+  var h = window.Diagram.mount(c, { onStatus: function (s) { statuses.push(s); } });
+  var p = bigPart();
+  h.setModel(Store.diagramModel(p.parts[0], p), { animate: 'none' });
+  return sleep(80).then(function () {
+    ok(h.webgl === false && !h.isLive(), 'no WebGL context at all on the simple view');
+    var st = statuses[statuses.length - 1];
+    ok(st && st.status === 'simple' && /simple view/.test(st.message), 'the host is told, in words', st && st.message);
+    ok(h.setQuality('high').remount === true, 'leaving the simple view asks the host for a fresh canvas (a canvas keeps its first kind of context)');
+    gone(h, c);
+    Q.set(null);
+  });
+});
+
+step(function () {
+  group('4. Whole garment and pieces board inside their budgets on the low tier');
+  var G = window.DiagramGeo, KS = window.KnitSynth;
+  if (!G || !G.assemble || !KS) return skip('garment budgets', 'DiagramGeo.assemble / KnitSynth missing');
+  function verts(quality, model) {
+    var c = canvasEl();
+    var h = window.Diagram.mount(c, { fitPurpose: 'viewer', reducedMotion: true, quality: quality });
+    if (!h.isLive()) { gone(h, c); return null; }
+    var t0 = performance.now();
+    h.setModel(model, { animate: 'none', finished: true });
+    var s = h.getStats();
+    var r = { verts: s.verts, ms: performance.now() - t0, budget: s.quality.budget, bake: s.quality.bake, tier: s.lod.tier };
+    gone(h, c);
+    return r;
+  }
+  var P = G.assemble(KS.sweaterParts({ sleeve: 'done', neckband: 'done' }));
+  var hi = verts('high', P.model), lo = verts('low', P.model);
+  if (!hi) return skip('garment budgets', 'no WebGL here');
+  ok(lo.verts <= 140000 * 0.45 + 2000 && lo.verts < hi.verts && lo.bake === false,
+    'the whole pullover on the low tier: under 45% of the 140k vertex budget, no bake',
+    'low ' + lo.verts + ' vertices in ' + Math.round(lo.ms) + ' ms; high ' + hi.verts + ' in ' + Math.round(hi.ms) + ' ms');
+  var B = G.assemble(KS.sweaterParts({ sleeve: 'done', neckband: 'done' }), 'board');
+  var blo = verts('low', B.model);
+  ok(blo.verts <= 140000 * 0.45 + 2000, 'the pieces board on the low tier too', blo.verts + ' vertices in ' + Math.round(blo.ms) + ' ms');
+  var p = bigPart();
+  var one = verts('low', Store.diagramModel(p.parts[0], p));
+  ok(one.verts <= 160000 * 0.35 + 1000 && one.tier <= 1, 'a 300-round part on the low tier stays inside its budget', one.verts + ' vertices, relief tier ' + one.tier);
+});
+
+step(function () {
+  group('5. Context loss and recovery');
+  var c = canvasEl();
+  var seen = [];
+  var h = window.Diagram.mount(c, { fitPurpose: 'viewer', onStatus: function (s) { seen.push(s.status); } });
+  if (!h.isLive()) { gone(h, c); return skip('context loss', 'no WebGL here'); }
+  var p = bigPart();
+  h.setModel(Store.diagramModel(p.parts[0], p), { animate: 'none' });
+  var gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+  var ext = gl && gl.getExtension('WEBGL_lose_context');
+  if (!ext) { gone(h, c); return skip('context loss', 'WEBGL_lose_context missing'); }
+  return sleep(100).then(function () {
+    ext.loseContext();
+    return sleep(150);
+  }).then(function () {
+    ok(seen.indexOf('lost') >= 0 && !h.isLive(), 'a lost context is reported (the host shows the outline message)', seen.join(','));
+    Store.tapStitch(p.id, p.parts[0].id);
+    h.setModel(Store.diagramModel(p.parts[0], p), { animate: 'stitch' });
+    ok(true, 'a tap while the context is gone does not throw');
+    ext.restoreContext();
+    return sleep(400);
+  }).then(function () {
+    var s = h.getStats();
+    ok(seen.indexOf('restored') >= 0 && h.isLive(), 'the context comes back and is reported as restored', seen.join(','));
+    ok(s.verts > 0 && s.chunks > 0, 'with the piece rebuilt (the tap made while it was gone included)', s.verts + ' vertices, ' + s.chunks + ' chunks');
+    return sleep(100).then(function () {
+      ok(h.getStats().drawCalls > 0, 'and drawn again', 'draw calls ' + h.getStats().drawCalls);
+      gone(h, c);
+    });
+  });
+});
+
+step(function () {
+  group('6. A row tap on a 300-round part (counter-ux ask 3)');
+  var c = canvasEl();
+  var h = window.Diagram.mount(c, { fitPurpose: 'button', reducedMotion: true });
+  var p = bigPart();
+  var prt = p.parts[0];
+  for (var r = 0; r < 150; r++) Store.tapRow(p.id, prt.id);
+  h.setModel(Store.diagramModel(Store.project(p.id).parts[0], Store.project(p.id)), { animate: 'none' });
+  var tModel = [], tSet = [], tBuild = [], rebuilt = [];
+  for (var i = 0; i < 8; i++) {
+    Store.tapRow(p.id, prt.id);
+    var q = Store.project(p.id);
+    var t0 = performance.now();
+    var m = Store.diagramModel(q.parts[0], q);
+    var t1 = performance.now();
+    h.setModel(m, { animate: 'round' });
+    var t2 = performance.now();
+    tModel.push(t1 - t0); tSet.push(t2 - t1);
+    var s = h.getStats();
+    tBuild.push(s.buildMs); rebuilt.push(s.rebuilt);
+    if (i === 7) line('pass', 'measured: the last setModel split: ' + JSON.stringify(s.setMs));
+  }
+  // where the store's time goes: the expand walk alone
+  var lns = Store.linesFor(Store.project(p.id).parts[0]);
+  var te0 = performance.now(), prevC = 0, stt = null;
+  for (var rr = 1; rr <= 300; rr++) {
+    var ex = window.Patterns.expand(lns, rr, prevC, stt);
+    if (ex) { stt = ex.state; prevC = (ex.stitches || []).length; }
+  }
+  line('pass', 'measured: the expand walk alone over 300 rounds: ' + (performance.now() - te0).toFixed(1) + ' ms');
+  line('pass', 'measured: row tap at row 150 of 300 — Store.diagramModel median ' + median(tModel).toFixed(1) +
+    ' ms, setModel median ' + median(tSet).toFixed(1) + ' ms (chunk build ' + median(tBuild).toFixed(1) + ' ms, ' +
+    median(rebuilt) + ' chunks rebuilt of ' + h.getStats().chunks + ')');
+  ok(median(rebuilt) <= 4, 'only the rows that changed are rebuilt on the GPU side', median(rebuilt) + ' chunks');
+  ok(h.getStats().setMs && h.getStats().setMs.geoReused === true, 'the layout of the earlier rows is reused, not worked out again');
+  ok(median(tModel) < 10, 'Store.diagramModel reuses its per-row work (was 25-47 ms here)', median(tModel).toFixed(1) + ' ms');
+  // and it is the same model a fresh build gives
+  function sig(m) {
+    return JSON.stringify(m.rounds.map(function (r) { return [r.count, r.done, r.ghost, r.color, r.height, r.stitches, r.inc, r.dec, r.outlier, r.row]; })) + '|' + m.current;
+  }
+  var qm = Store.project(p.id);
+  var memoSig = sig(Store.diagramModel(qm.parts[0], qm));
+  Store.flush();
+  Store.__setKeyForTests('ZL_diagram_quality.v1');
+  var qf = Store.project(p.id);
+  ok(sig(Store.diagramModel(qf.parts[0], qf)) === memoSig, 'the reused model is exactly the model a fresh build gives');
+  // a colour change mid-piece (the walk's state moves) still matches a fresh build after a row tap
+  var cp = Store.createProject({ name: 'Stripes' });
+  var cl = ['Rnd 1: With A, 6 sc in magic ring. (6)'];
+  for (var k2 = 2; k2 <= 40; k2++) cl.push('Rnd ' + k2 + ': ' + (k2 % 5 === 0 ? 'Change to B. ' : k2 % 5 === 1 ? 'Change to A. ' : '') + 'sc in each st around. (' + (5 + k2) + ')');
+  Store.updatePart(cp.id, cp.parts[0].id, { patternText: cl.join('\n') });
+  for (var k3 = 0; k3 < 12; k3++) Store.tapRow(cp.id, cp.parts[0].id);
+  var c1 = Store.project(cp.id);
+  Store.diagramModel(c1.parts[0], c1);
+  Store.tapRow(cp.id, cp.parts[0].id);
+  Store.tapRow(cp.id, cp.parts[0].id);
+  var c2 = Store.project(cp.id);
+  var s2 = sig(Store.diagramModel(c2.parts[0], c2));
+  Store.flush();
+  Store.__setKeyForTests('ZL_diagram_quality.v1');
+  var c3 = Store.project(cp.id);
+  ok(sig(Store.diagramModel(c3.parts[0], c3)) === s2, 'with colour changes along the way too');
+  ok(median(tModel) + median(tSet) < 40, 'a row tap\'s 3D work stays under 40 ms here', (median(tModel) + median(tSet)).toFixed(1) + ' ms');
+  gone(h, c);
+});
+
+step(function () {
+  group('7. A knitting row tap on a real fixture: incremental, and the same picture as a full rebuild');
+  if (!window.PdfText || !window.Knits) return skip('knitting row tap', 'PdfText / Knits missing');
+  Store.registerCraftParser('knitting', 'Knits');
+  var NAME = 'knit-bernat-topdown-pullover.pdf';
+  return fetch('../tmp-pdf/' + NAME, { cache: 'no-store' }).then(function (r) { return r.ok ? r.blob() : null; }, function () { return null; })
+  .then(function (blob) {
+    if (!blob) return skip('knitting row tap', NAME + ' not in tmp-pdf');
+    return window.PdfText.extract(blob).then(function (x) {
+      var p = Store.createProject({ name: 'Knit big', craft: 'knitting' });
+      Store.importPatternSections(p.id, Store.splitSections(x.text, 'knitting'), { mode: 'parts', text: x.text, size: 1 });
+      var proj = Store.project(p.id);
+      var best = null, bestN = 0;
+      proj.parts.forEach(function (pt) {
+        var m = Store.diagramModel(pt, proj);
+        if (m.rounds.length > bestN) { bestN = m.rounds.length; best = pt; }
+      });
+      if (!best || bestN < 20) return skip('knitting row tap', 'no long part read');
+      var pid = best.id;
+      Store.setActivePart(p.id, pid);
+      for (var r = 0; r < Math.floor(bestN / 2); r++) Store.tapRow(p.id, pid);
+      function pixels(h) {
+        var c = h.snapshot({ size: 240, crop: false, background: '#000000' });
+        if (!c) return null;
+        return c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      }
+      function run(memoOn) {
+        Store.__diagram.memo(memoOn);
+        var c = canvasEl();
+        var h = window.Diagram.mount(c, { fitPurpose: 'viewer', reducedMotion: true, bake: false });
+        var q0 = Store.project(p.id);
+        h.setModel(Store.diagramModel(Store.part(q0, pid), q0), { animate: 'none' });
+        var tm = [], ts = [];
+        for (var i = 0; i < 6; i++) {
+          Store.tapRow(p.id, pid);
+          var q = Store.project(p.id);
+          var t0 = performance.now();
+          var m = Store.diagramModel(Store.part(q, pid), q);
+          var t1 = performance.now();
+          h.setModel(m, { animate: 'none' });
+          tm.push(t1 - t0); ts.push(performance.now() - t1);
+          var lastM = m;
+        }
+        return { h: h, c: c, model: median(tm), set: median(ts), stats: h.getStats(), last: lastM };
+      }
+      var before = run(false);
+      var bm = before.model + before.set;
+      // the same check on the old path (memo off): any difference here is the renderer's own
+      var oldPix = pixels(before.h);
+      var cF = canvasEl();
+      var hF = window.Diagram.mount(cF, { fitPurpose: 'viewer', reducedMotion: true, bake: false });
+      var qF = Store.project(p.id);
+      hF.setModel(Store.diagramModel(Store.part(qF, pid), qF), { animate: 'none' });
+      var freshPix = pixels(hF);
+      var dOld = 0;
+      if (oldPix && freshPix) for (var kk = 0; kk < oldPix.length; kk++) if (oldPix[kk] !== freshPix[kk]) dOld++;
+      line('pass', 'measured: the old path (full rebuild every tap) vs a fresh canvas: ' + dOld + ' channel values differ');
+      gone(hF, cF);
+      gone(before.h, before.c);
+      for (var u = 0; u < 6; u++) Store.undo();
+      var after = run(true);
+      line('pass', 'measured: ' + NAME + ' "' + best.name + '" (' + bestN + ' rows) at row ' + Math.floor(bestN / 2) +
+        ': full rebuild ' + before.model.toFixed(1) + ' + ' + before.set.toFixed(1) + ' ms → incremental ' +
+        after.model.toFixed(1) + ' + ' + after.set.toFixed(1) + ' ms (Store.diagramModel + setModel, median of 6 row taps); ' +
+        'setModel split ' + JSON.stringify(after.stats.setMs) + '; memo ' + JSON.stringify(Store.__diagram.hits(pid)));
+      (function () {
+        // which rounds differ between two pushes (for the layout reuse)
+        var q1 = Store.project(p.id), m1 = Store.diagramModel(Store.part(q1, pid), q1);
+        var keep1 = m1.rounds.map(function (r) { return [r.stitches, r.inc, r.dec, r.height, r.count]; });
+        Store.tapRow(p.id, pid);
+        var q2 = Store.project(p.id), m2 = Store.diagramModel(Store.part(q2, pid), q2);
+        var diffs = [];
+        m2.rounds.forEach(function (r, i) {
+          var a = keep1[i];
+          if (!a) return;
+          var why = [];
+          if (a[0] !== r.stitches) why.push('stitches');
+          if (a[1] !== r.inc) why.push('inc');
+          if (a[2] !== r.dec) why.push('dec');
+          if (a[3] !== r.height) why.push('height');
+          if (a[4] !== r.count) why.push('count');
+          if (why.length) diffs.push(i + ':' + why.join('+'));
+        });
+        line('pass', 'measured: rounds that changed identity after one knit row tap: ' + diffs.length + ' [' + diffs.slice(0, 12).join(' ') + ']');
+        Store.undo();
+      })();
+      var hitsK = Store.__diagram.hits(pid);
+      if (hitsK && hitsK.hits > 0) {
+        ok(after.model + after.set < bm, 'a knitting row tap costs less than the full rebuild it replaces',
+          (after.model + after.set).toFixed(1) + ' vs ' + bm.toFixed(1) + ' ms');
+        ok(after.stats.setMs && after.stats.setMs.geoReused === true, 'the layout of the earlier rows is reused');
+      } else {
+        // KNOWN (needs knit-engine): an open "work until" stretch carries the working row as its
+        // rowEnd, so the part's parse changes on every row tap and no row can be proved unchanged
+        line('skip', 'KNOWN (knit-engine) - "' + best.name + '": the parse moves on every row tap (' + JSON.stringify(hitsK) +
+          '), so knitting rows still rebuild; see docs/wave-l/data.md');
+        ok(after.model + after.set < bm + 2, 'and the memo costs nothing when it cannot help (no slower than the full rebuild)',
+          (after.model + after.set).toFixed(1) + ' vs ' + bm.toFixed(1) + ' ms');
+      }
+      return Promise.resolve().then(function () {
+        var inc = pixels(after.h);
+        var sigI = JSON.stringify(after.last.rounds.map(function (r) { return [r.count, r.done, r.ghost, r.color, r.height, r.stitches, r.inc, r.dec, r.side]; }));
+        // the same state built from scratch on a fresh canvas
+        Store.__diagram.memo(false);
+        var c2 = canvasEl();
+        var h2 = window.Diagram.mount(c2, { fitPurpose: 'viewer', reducedMotion: true, bake: false });
+        var qf = Store.project(p.id);
+        var mf = Store.diagramModel(Store.part(qf, pid), qf);
+        var sigF = JSON.stringify(mf.rounds.map(function (r) { return [r.count, r.done, r.ghost, r.color, r.height, r.stitches, r.inc, r.dec, r.side]; }));
+        ok(sigI === sigF, 'the incremental model is the model a fresh build gives (knitting)');
+        h2.setModel(mf, { animate: 'none' });
+        return Promise.resolve().then(function () {
+          var full = pixels(h2);
+          Store.__diagram.memo(true);
+          if (!inc || !full) { gone(after.h, after.c); gone(h2, c2); return skip('picture check', 'no WebGL here'); }
+          var diff = 0;
+          for (var k = 0; k < full.length; k++) if (inc[k] !== full[k]) diff++;
+          var sa = after.h.getStats(), sb = h2.getStats();
+          line('pass', 'measured: incremental vs fresh handle: lod ' + sa.lod.tier + '/' + sb.lod.tier + ', verts ' + sa.verts + '/' + sb.verts +
+            ', chunks ' + sa.chunks + '/' + sb.chunks + ', zoom ' + sa.zoom + '/' + sb.zoom + ', yaw ' + sa.yaw + '/' + sb.yaw + ', pitch ' + sa.pitch + '/' + sb.pitch +
+            ', stitchPx ' + sa.stitchPx + '/' + sb.stitchPx);
+          ok(diff === 0, 'the picture after incremental row taps is identical to a full rebuild, pixel for pixel',
+            diff + ' of ' + full.length + ' channel values differ');
+          gone(after.h, after.c); gone(h2, c2);
+        });
+      });
+    });
+  });
+});
+
+chain.then(function () {
+  try {
+    if (savedQ === null) localStorage.removeItem('thready.3dQuality'); else localStorage.setItem('thready.3dQuality', savedQ);
+  } catch (e) { /* ignore */ }
+  try { localStorage.removeItem('ZL_diagram_quality.v1'); } catch (e) { /* ignore */ }
+  var el = document.getElementById('summary');
+  el.textContent = passed + ' passed, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : '');
+  el.className = failed === 0 ? 'pass' : 'fail';
+});
+</script>
+</body>
+</html>

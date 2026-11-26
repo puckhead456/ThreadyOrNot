@@ -58,11 +58,20 @@ var CARDS = [
   ['x-brands', 'Extras: Other brands and substitutes'],
   ['x-grow', 'Extras: Watch it grow'],
   ['x-framed', 'Extras: Framed picture'],
-  ['x-print', 'Extras: Print what’s left'],
-  ['x-join', 'Extras: Join with other files']
+  ['x-print', 'Extras: Print the chart'],
+  ['x-join', 'Extras: Join with other files'],
+  ['empty', 'Wave L: an empty project (Add your chart)'],
+  ['import', 'Wave L: Add your chart (one front door)'],
+  ['importkey', 'Wave L: Add your chart when the key is in (next step)'],
+  ['sample', 'Wave L: the sample project (Try a sample)'],
+  ['hint', 'Wave L: the big button introduces itself once'],
+  ['contrast', 'Wave L: the high-contrast chart (Settings → Cross-stitch)'],
+  ['pagejob', 'Round 2: drawing the chart pages after a big PDF (count, rough time, Stop)'],
+  ['brands', 'Round 2: an Anchor key and a key with other brands (colour not known, Also: …)'],
+  ['walk', 'Round 4: a real file from tmp-pdf/ through Add your chart (&file=…&step=review|read|join)']
 ];
 var THEMES = ['stardew-night', 'dragon-pixel', 'stardew-spring'];
-var SIZES = ['375x812', '375x640'];
+var SIZES = ['375x812', '375x640', '320x568', '812x375', '1280x800'];
 var Q = new URLSearchParams(location.search);
 var card = Q.get('card');
 
@@ -210,7 +219,29 @@ function runCard() {
       cd.source = { kind: 'pdf', fileName: 'hill-house.pdf', check: { verdict: 'off', summary: '12 stitches could not be given a key colour.', off: 1 } };
       cd = X.normalize(cd, null);
     }
-    var p = Store.createProject({ name: 'Gallery Hill house', craft: 'crossstitch', craftData: cd });
+    /* wave L: the once-only introductions are seen, except on the card that shows one */
+    var hints = {};
+    ['tapbutton', 'stitchmode', 'tool-tap', 'tool-paint', 'tool-block', 'tool-page'].forEach(function (k) { hints[k] = 1; });
+    Store.setCraftSetting('crossstitch', 'seenHints', card === 'hint' ? {} : hints);
+    Store.setCraftSetting('crossstitch', 'highContrast', card === 'contrast');
+    var pname = 'Gallery Hill house';
+    if (card === 'empty' || card === 'import' || card === 'walk') cd = X.normalize({}, null);
+    if (card === 'importkey') cd = X.normalize({ palette: PAL.slice(0, 6).map(function (e, i) { return { brand: e.brand, code: e.code, name: e.name, hex: e.hex, keyCount: 100 + i * 37 }; }) }, null);
+    if (card === 'sample') { var smp = T.def.sample(); cd = smp.craftData; pname = 'Gallery ' + smp.name; }
+    if (card === 'brands') {
+      /* synthetic rows shaped like the Anchor-only and the WOCS three-brand keys (no fixture text) */
+      cd.palette = [
+        { brand: 'Anchor', code: '0074', name: '', hex: '808080', hexFrom: 'none', kind: 'cross', keyCount: cd.palette[0].keyCount, stitchCount: cd.palette[0].stitchCount },
+        { brand: 'Anchor', code: '0185', name: '', hex: '808080', hexFrom: 'none', fromMaterials: true, kind: 'cross', keyCount: cd.palette[1].keyCount, stitchCount: cd.palette[1].stitchCount }
+      ].concat(cd.palette.slice(2).map(function (e, i) {
+        e.hexFrom = 'dmc-table';
+        if (i < 4) e.alt = [{ brand: 'Anchor', code: String(400 + i) }, { brand: 'Madeira', code: String(1700 + i) }];
+        return e;
+      }));
+      cd = X.normalize(cd, null);
+      cd.current.paletteIndex = 0;
+    }
+    var p = Store.createProject({ name: pname, craft: 'crossstitch', craftData: cd });
     Store.setActiveProject(p.id);
     App.render();
     await sleep(400);
@@ -219,7 +250,64 @@ function runCard() {
     function openX(x) { var ok = w.XStitchExtras && w.XStitchExtras.open(x, Store.project(id), { ctx: App.ctx, app: XA }); return ok ? '' : 'not-listed'; }
     var msg = '';
     switch (card) {
-      case 'main': case 'loupe': case 'band': break;
+      case 'main': case 'loupe': case 'band': case 'empty': case 'sample': case 'hint': break;
+      case 'brands': { var kc2 = scr.querySelector('.xs-key-card'); if (kc2) kc2.scrollIntoView(); break; }
+      case 'walk': {
+        /* round 4: a real file from tmp-pdf/ (read at runtime, never copied) through
+           "Add your chart" as a stitcher would: &file=xs-pacman.pdf&step=review|read|join */
+        var fileQ = Q.get('file') || 'xs-pacman.pdf', step = Q.get('step') || 'review';
+        var fr = await w.fetch('../tmp-pdf/' + fileQ);
+        if (!fr.ok) { msg = 'no-file'; break; }
+        var fb0 = await fr.blob();
+        T.openImportSheet(id);
+        await sleep(200);
+        var top0 = function () { var s = d.querySelectorAll('dialog.sheet'); return s.length ? s[s.length - 1] : null; };
+        var tx = function (n) { return n ? n.textContent.replace(/\s+/g, ' ') : ''; };
+        var until0 = async function (f, ms) { var t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (f()) return true; } catch (e) { /* keep waiting */ } await sleep(250); } return false; };
+        var ish = top0(), zi = ish.querySelector('input[type="file"]');
+        var dt = new w.DataTransfer();
+        dt.items.add(new w.File([fb0], fileQ, { type: /\.oxs$/.test(fileQ) ? 'application/xml' : 'application/pdf' }));
+        zi.files = dt.files;
+        zi.dispatchEvent(new w.Event('change', { bubbles: true }));
+        await until0(function () { var pv = ish.querySelector('.xs-preview'); return pv && !pv.hidden && /Import the|could not|pictures/.test(tx(pv)); }, 90000);
+        if (step === 'review') { var pv1 = ish.querySelector('.xs-preview'); if (pv1) pv1.scrollIntoView(); break; }
+        var go = (step === 'symbols' || step === 'usesym') ? ish.querySelector('.xs-preview .xs-sym-btn')
+          : Array.prototype.slice.call(ish.querySelectorAll('.xs-preview button')).filter(function (b) { return /read the grid|page pictures/i.test(tx(b)); })[0];
+        if (!go) { msg = 'no-reader'; break; }
+        go.click();
+        await until0(function () {
+          var s = top0(); if (!s) return false;
+          var st = s.querySelector('.xs-read-status');
+          if (st && s !== ish) return !/is-busy/.test(st.className) && tx(st).length > 0;
+          var bx = Array.prototype.slice.call(s.querySelectorAll('.xs-beta-box')).filter(function (q) { return !q.hidden && tx(q).length; })[0];
+          return /Use it|could not|No grid|Join the chart|Stopped|too long/.test(tx(bx || s.querySelector('.xs-pdfpic') || s)) && !/Reading page|Reading the chart/.test(tx(bx || d.createElement('p')).slice(0, 40));
+        }, 150000);
+        await sleep(800);
+        if (step === 'usesym') {
+          var ub = Array.prototype.slice.call(top0().querySelectorAll('.xs-beta-box button')).filter(function (b) { return /^Use it/.test(tx(b)); })[0];
+          if (ub) { ub.click(); await sleep(500); var yb = Array.prototype.slice.call(top0() ? top0().querySelectorAll('button') : []).filter(function (b) { return tx(b) === 'Use it anyway'; })[0]; if (yb) { yb.click(); await sleep(600); } }
+          App.closeAllSheets(); await sleep(300);
+          var kc3 = scr.querySelector('.xs-key-card'); if (kc3) kc3.scrollIntoView();
+          break;
+        }
+        if (step === 'join') {
+          var jb = Array.prototype.slice.call(top0().querySelectorAll('button')).filter(function (b) { return /^Join the chart pages/.test(tx(b)); })[0];
+          if (!jb) { msg = 'no-join'; break; }
+          jb.click();
+          await until0(function () { return /Joined|could not|Stopped|reads as a chart|Read \d+ × \d+/.test(tx(top0())) && !/Joining/.test(tx(top0().querySelector('.xs-render-progress') || d.createElement('p'))); }, 200000);
+          await sleep(800);
+        }
+        var last = top0();
+        var anchorN = last && (last.querySelector('.xs-read-results') || Array.prototype.slice.call(last.querySelectorAll('.xs-beta-box')).filter(function (q) { return !q.hidden && tx(q).length; })[0] || last.querySelector('.xs-pdfpic'));
+        if (anchorN) anchorN.scrollIntoView();
+        break;
+      }
+      case 'pagejob': {
+        var fakeH = { numPages: 22, renderPage: function () { return new Promise(function (res) { setTimeout(function () { var c = d.createElement('canvas'); c.width = 30; c.height = 40; res(c); }, 1500); }); } };
+        T.renderPages(id, fakeH, { design: {} }, d.createElement('p'), null);
+        await sleep(5200); break;
+      }
+      case 'import': case 'importkey': T.openImportSheet(id); break;
       case 'main-key': { var kc = scr.querySelector('.xs-key-card'); if (kc) kc.scrollIntoView(); var cb = d.getElementById('craft-body'); break; }
       case 'stitchmode': App.ctx.workMode.open(); await sleep(900); App.ctx.workMode.refresh(); break;
       case 'stitchmode-zoom': {
@@ -228,7 +316,7 @@ function runCard() {
         await sleep(300); break;
       }
       case 'stitchmode-options': App.ctx.workMode.open(); await sleep(500); scr.querySelector('.work-more').click(); break;
-      case 'chart': XA.openSheet('chart'); break;
+      case 'chart': case 'contrast': XA.openSheet('chart'); break;
       case 'floss': XA.openSheet('floss'); break;
       case 'fabric': XA.openSheet('fabric'); break;
       case 'pages': XA.openSheet('pages'); break;
@@ -243,7 +331,7 @@ function runCard() {
         if (/^x-/.test(card)) msg = openX(card.slice(2));
         else msg = 'unknown-card';
     }
-    await sleep(card === 'x-grow' || card === 'loupe' || card === 'main' ? 2500 : 700);
+    await sleep(card === 'x-grow' || card === 'loupe' || card === 'main' || card === 'hint' || card === 'sample' ? 2500 : 700);
     return msg;
   }
 }

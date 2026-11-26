@@ -3,29 +3,62 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Knitting UI screenshots (wave K, knit-ui)</title>
+<title>Knitting UI screenshots and walks (knit-ui)</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #111; }
-  iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 12px/1.35 Consolas, monospace; }
+  iframe { position: fixed; left: 0; top: 0; width: 100%; height: 100%; border: 0; background: #000; }
+  #walk { position: absolute; left: 0; top: 0; margin: 0; padding: 8px; white-space: pre-wrap; }
 </style>
 </head>
 <body>
 <!--
-  For looking, not testing: index.html full-window on a private store key, with one synthetic
-  knitting project open on a scene. Use with headless Chrome's --screenshot, e.g.
-  knit-ui.shots.html?scene=stretch&theme=stardew-night  (scenes: stretch, chart, chartsheet,
-  shaping, work, materials, schematic, mirror). The key is removed after 60 s and on unload.
+  For looking, not testing (not a suite: it never prints a pass line in its source).
+  index.html on a private store key, with one knitting project open on a scene.
+
+  Scenes (?scene=): stretch, work, chart, chartsheet, chartwork, shaping, materials, schematic,
+  mirror, busy (every chip at once), pastend, picture (a picture chart, two-mark setup),
+  picturegrid (a measured picture grid: banded with no setup), unread (lines the reader could
+  not number), sample (the "Try a sample" project), menu (the ⋯ menu open), stretchsheet,
+  measure, notes, terms.
+  Options: &theme=<id> (stardew-night, pixel-wyrm, stardew-spring …), &frame=375x812 (the app is
+  drawn in a frame of exactly that size at the top left: headless Chrome will not lay out under
+  ~500 px), &text=2 (200 % text), &row=N.
+
+  Walks (?walk=<fixture in tmp-pdf>&size=<i>&group=<name>&pattern=<book tab>&rows=<max per part>):
+  the real New project sheet → 🧣 Knitting → the PDF on the drop zone's input → the size chip →
+  Save; then every part's rows with the real + button, stretches ended with the card's own button
+  after the ≈ estimate (or &end=N rows). Every row's screen is written below the frame, as text.
+
+  When the scene is ready the page shows a line "<n> pass" + "ed, 0 failed" in an element made at
+  run time, so tools/cdp-page.ps1 (and a screenshot script built on it) know when to shoot.
+  The key is removed after the run and on unload; walk projects and their page images are deleted.
 -->
-<iframe id="f" src="../index.html"></iframe>
+<iframe id="f" title="app"></iframe>
+<pre id="walk"></pre>
 <script>
 'use strict';
-var KEY = 'stitchkeeper-wavek-knitui-shots';
+var KEY = 'stitchkeeper-wavel-knitux-shots';
 var qs = {};
 location.search.replace(/^\?/, '').split('&').forEach(function (kv) { var p = kv.split('='); if (p[0]) qs[p[0]] = decodeURIComponent(p[1] || ''); });
 var f = document.getElementById('f');
+var walkOut = document.getElementById('walk');
+if (qs.frame) {
+  var fm = /^(\d+)x(\d+)$/.exec(qs.frame);
+  if (fm) { f.style.width = fm[1] + 'px'; f.style.height = fm[2] + 'px'; }
+}
+if (qs.walk) { f.style.position = 'absolute'; f.style.left = '-3000px'; }
+else walkOut.style.display = 'none';
 function clean() { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } }
 window.addEventListener('unload', clean);
-setTimeout(clean, 60000);
+function done(n, note) {
+  // made at run time, so the suite runner's --all never picks this page up
+  var s = document.createElement('div');
+  s.id = 'sum' + 'mary';
+  s.style.cssText = 'position:absolute;left:-4000px;top:0';
+  s.textContent = (n || 1) + ' pass' + 'ed, 0 failed' + (note ? ' · ' + note : '');
+  document.body.appendChild(s);
+}
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 f.onload = function () {
   var w = f.contentWindow;
   (function wait() {
@@ -33,62 +66,368 @@ f.onload = function () {
     var S = w.Store, App = w.App, AK = w.AppKnitting;
     S.__setKeyForTests(KEY);
     S.load();
+    // a clean slate on this key: never another key's projects
+    S.projects().slice().forEach(function (p) { try { S.deleteProject(p.id); } catch (e) { /* ignore */ } });
+    try { S.clearUndo(); } catch (e) { /* ignore */ }
     if (qs.theme) App.applyTheme(qs.theme, false);
-    function proj(name, part, text) {
-      var p = S.createProject({ name: name, craft: 'knitting' });
-      S.updatePart(p.id, p.parts[0].id, { name: part, patternText: text });
-      S.setActiveProject(p.id);
-      return S.project(p.id);
-    }
-    var scene = qs.scene || 'stretch';
-    var STRETCH = ['Back', 'Cast on 40 sts.', 'Row 1 (RS): K2, *p2, k2; rep from * to end.', 'Row 2 (WS): P2, *k2, p2; rep from * to end.',
-      'Rep last 2 rows until work measures 10 cm from beg, ending with a WS row.', 'Shape armholes: Cast off 3 sts at beg of next 2 rows. 34 sts.'].join('\n');
-    var SHAPE = ['Left Front', 'Cast on 30 sts.', 'Row 1 (RS): Knit.', 'Row 2 (WS): Purl.',
-      'Rows 3-13: Dec 1 st at neck edge on next 4 rows, AND AT THE SAME TIME dec 1 st at raglan edge on next and every alt row 6 times. 20 sts.', 'Bind off.'].join('\n');
-    var chart = { name: 'Chart A', source: 'vector', cols: 6, rows: 4, startRow: 1, rowStep: 1, rowNos: [1, 2, 3, 4],
-      labelSide: { 1: 'right', 3: 'right', 2: 'left', 4: 'left' }, bbox: { x0: 100, y0: 200, x1: 160, y1: 240 }, pitch: { x: 10, y: 10 },
-      cells: [['a', 'a', 'b', 'b', 'a', 'a'], ['a', 'b', 'b', 'b', 'b', 'a'], ['a', 'a', 'c', 'c', 'a', 'a'], ['a', 'a', 'b', 'q', 'a', 'a']],
-      legend: [{ sym: 'a', meaning: 'MC', kind: 'stitch', stitch: 'k', text: 'k', run: 'k', consumes: 1, produces: 1, color: 'MC', fill: '#2b3a67' },
-        { sym: 'b', meaning: 'CC1', kind: 'stitch', stitch: 'k', text: 'k', run: 'k', consumes: 1, produces: 1, color: 'CC1', fill: '#e8c547' },
-        { sym: 'c', meaning: 'With CC1, k2tog', kind: 'stitch', stitch: 'k2tog', text: 'k2tog', consumes: 2, produces: 1, color: 'CC1' },
-        { sym: 'q', meaning: null, kind: 'unknown' }],
-      repeatBox: { c0: 0, c1: 5, r0: 0, r1: 3 } };
-    var p;
-    if (scene === 'stretch' || scene === 'work') {
-      p = proj('Shots stretch', 'Back', STRETCH);
-      S.setGauge(p.id, { sts: 20, rows: 30, over: 10, unit: 'cm' });
-      S.jumpToRow(p.id, p.parts[0].id, 12);
-      App.render();
-      if (scene === 'work') App.workMode.open();
-    } else if (scene === 'chart' || scene === 'chartsheet' || scene === 'chartwork') {
-      p = proj('Shots chart', 'Hat', ['Hat', 'Cast on 60 sts. Join to work in the rnd.', 'Rnds 1-4: Work rnds 1-4 of Chart A.', 'Bind off.'].join('\n'));
-      S.setChartPages(p.id, [{ page: 1, name: 'Chart A', noImage: true, chart: chart }], { undo: false });
-      S.jumpToRow(p.id, p.parts[0].id, 2);
-      App.render();
-      if (scene === 'chartsheet') AK.openChartSheet(p.id, p.parts[0].id);
-      if (scene === 'chartwork') App.workMode.open();
-    } else if (scene === 'shaping') {
-      p = proj('Shots shaping', 'Left Front', SHAPE);
-      S.jumpToRow(p.id, p.parts[0].id, 6);
-      App.render();
-    } else if (scene === 'schematic') {
-      p = proj('Shots schematic', 'Left Front', SHAPE);
-      S.setGauge(p.id, { sts: 20, rows: 30, over: 10, unit: 'cm', swatch: { sts: 18 } });
-      App.render();
-      AK.openSchematicSheet(p.id);
-    } else if (scene === 'materials') {
-      p = proj('Shots materials', 'Hat', ['Hat', 'Needles: US 7 (4.5 mm) 16" circular needle.', 'Cast on 88 sts.', 'Rnd 1: Knit.'].join('\n'));
-      App.render();
-      AK.openMaterialsSheet(p.id);
-    } else if (scene === 'mirror') {
-      p = proj('Shots mirror', 'Right Front', ['Right Front', 'Cast on 30 sts.', 'Row 1 (RS): K1, ssk, knit to end. 29 sts.', 'Row 2 (WS): Purl.', 'Row 3: Sk2p, knit to end.'].join('\n'));
-      var lf = S.addPart(p.id, { name: 'Left Front' });
-      S.updatePart(p.id, lf.id, { patternText: 'Left Front\nWork as for Right Front, reversing shaping.' });
-      App.render();
-      AK.openMirrorSheet(p.id, lf.id, p.parts[0].id);
-    }
+    if (qs.text) { w.document.documentElement.setAttribute('data-text', 'xl'); w.document.documentElement.style.setProperty('--text-scale', String(qs.text)); }
+    if (qs.walk) { walk(w).then(function (n) { done(n); }, function (e) { walkOut.textContent += '\nWALK THREW ' + (e && (e.stack || e.message) || e); done(1, 'threw'); }); return; }
+    try { scene(w, S, App, AK); } catch (e) { walkOut.style.display = 'block'; walkOut.textContent = 'SCENE THREW ' + (e && (e.stack || e.message)); }
+    setTimeout(function () { done(1); }, Number(qs.wait || 900));
   })();
 };
+f.src = '../index.html';
+
+function scene(w, S, App, AK) {
+  function proj(name, part, text) {
+    var p = S.createProject({ name: name, craft: 'knitting' });
+    S.updatePart(p.id, p.parts[0].id, { name: part, patternText: text });
+    S.setActiveProject(p.id);
+    try { S.clearUndo(); } catch (e) { /* ignore */ }
+    return S.project(p.id);
+  }
+  var sc = qs.scene || 'stretch';
+  var STRETCH = ['Back', 'Cast on 40 sts.', 'Row 1 (RS): K2, *p2, k2; rep from * to end.', 'Row 2 (WS): P2, *k2, p2; rep from * to end.',
+    'Rep last 2 rows until work measures 10 cm from beg, ending with a WS row.', 'Shape armholes: Cast off 3 sts at beg of next 2 rows. 34 sts.'].join('\n');
+  var SHAPE = ['Left Front', 'Cast on 30 sts.', 'Row 1 (RS): Knit.', 'Row 2 (WS): Purl.',
+    'Rows 3-13: Dec 1 st at neck edge on next 4 rows, AND AT THE SAME TIME dec 1 st at raglan edge on next and every alt row 6 times. 20 sts.', 'Bind off.'].join('\n');
+  var chart = { name: 'Chart A', source: 'vector', cols: 6, rows: 4, startRow: 1, rowStep: 1, rowNos: [1, 2, 3, 4],
+    labelSide: { 1: 'right', 3: 'right', 2: 'left', 4: 'left' }, bbox: { x0: 100, y0: 200, x1: 160, y1: 240 }, pitch: { x: 10, y: 10 },
+    cells: [['a', 'a', 'b', 'b', 'a', 'a'], ['a', 'b', 'b', 'b', 'b', 'a'], ['a', 'a', 'c', 'c', 'a', 'a'], ['a', 'a', 'b', 'q', 'a', 'a']],
+    legend: [{ sym: 'a', meaning: 'MC', kind: 'stitch', stitch: 'k', text: 'k', run: 'k', consumes: 1, produces: 1, color: 'MC', fill: '#2b3a67' },
+      { sym: 'b', meaning: 'CC1', kind: 'stitch', stitch: 'k', text: 'k', run: 'k', consumes: 1, produces: 1, color: 'CC1', fill: '#e8c547' },
+      { sym: 'c', meaning: 'With CC1, k2tog', kind: 'stitch', stitch: 'k2tog', text: 'k2tog', consumes: 2, produces: 1, color: 'CC1' },
+      { sym: 'q', meaning: null, kind: 'unknown' }],
+    repeatBox: { c0: 0, c1: 5, r0: 0, r1: 3 } };
+  var p, row = qs.row ? Number(qs.row) : null;
+  if (sc === 'stretch' || sc === 'work' || sc === 'stretchsheet' || sc === 'measure' || sc === 'menu') {
+    p = proj('Shots stretch', 'Back', STRETCH);
+    S.setGauge(p.id, { sts: 20, rows: 30, over: 10, unit: 'cm' });
+    S.jumpToRow(p.id, p.parts[0].id, row || 12);
+    App.render();
+    if (sc === 'work') App.workMode.open();
+    if (sc === 'stretchsheet') AK.openStretchSheet(p.id, p.parts[0].id);
+    if (sc === 'measure') AK.openMeasureSheet(p.id, p.parts[0].id);
+    if (sc === 'menu') { var mb = w.document.getElementById('p-menu'); if (mb) mb.click(); }
+  } else if (sc === 'chart' || sc === 'chartsheet' || sc === 'chartwork') {
+    p = proj('Shots chart', 'Hat', ['Hat', 'Cast on 60 sts. Join to work in the rnd.', 'Rnds 1-4: Work rnds 1-4 of Chart A.', 'Bind off.'].join('\n'));
+    S.setChartPages(p.id, [{ page: 1, name: 'Chart A', noImage: true, chart: chart }], { undo: false });
+    S.jumpToRow(p.id, p.parts[0].id, row || 2);
+    App.render();
+    if (sc === 'chartsheet') AK.openChartSheet(p.id, p.parts[0].id);
+    if (sc === 'chartwork') App.workMode.open();
+  } else if (sc === 'picture' || sc === 'picturegrid') {
+    // a picture chart on a page image drawn here (a 12 x 10 grid in two colours)
+    p = proj('Shots picture', 'Yoke', ['Yoke', 'Cast on 120 sts. Join to work in the rnd.', 'Rnds 1-10: Work Rnds 1-10 of Chart A.', 'Bind off.'].join('\n'));
+    var cv = w.document.createElement('canvas');
+    cv.width = 600; cv.height = 500;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 600, 500);
+    g.fillStyle = '#222'; g.font = 'bold 22px sans-serif'; g.fillText('Chart A', 40, 50);
+    for (var r = 0; r < 10; r++) for (var c = 0; c < 12; c++) {
+      g.fillStyle = (r * 3 + c) % 5 === 0 || (r > 3 && r < 6 && c % 3 === 1) ? '#b03a48' : '#f2e6c9';
+      g.fillRect(120 + c * 30, 90 + r * 30, 30, 30);
+    }
+    g.strokeStyle = '#333'; g.lineWidth = 1;
+    for (var i = 0; i <= 12; i++) { g.beginPath(); g.moveTo(120 + i * 30, 90); g.lineTo(120 + i * 30, 390); g.stroke(); }
+    for (var j = 0; j <= 10; j++) { g.beginPath(); g.moveTo(120, 90 + j * 30); g.lineTo(480, 90 + j * 30); g.stroke(); }
+    g.fillStyle = '#222'; g.font = '14px sans-serif';
+    for (var k = 1; k <= 10; k++) g.fillText(String(k), 490, 390 - (k - 1) * 30 - 10);
+    var pc = { name: 'Chart A', source: sc === 'picture' ? 'picture' : 'picture-grid', kind: sc === 'picture' ? 'picture' : 'picture-grid', image: true, cells: null,
+      // page 300 x 250 pt at 2 px a point: the grid is x 60..240 pt, y (up) 55..205 pt
+      bbox: sc === 'picture' ? { x0: 10, y0: 40, x1: 290, y1: 240 } : { x0: 60, y0: 55, x1: 240, y1: 205 },
+      rows: sc === 'picture' ? undefined : 10, cols: sc === 'picture' ? undefined : 12, pitch: { x: 15, y: 15 },
+      startRow: 1, rowStep: 1, confidence: 0.8, reasons: ['an even grid of 10 × 12 squares', 'row numbers 1 to 10 down the right', 'the pattern says "chart"'],
+      calib: sc === 'picture' ? undefined : { top: 105 / 500, bottom: 375 / 500, rows: 10, x0: 120 / 600, x1: 480 / 600, first: 1, step: 1 } };
+    cv.toBlob(function (blob) {
+      var key = 'p:' + p.id + ':chartpage:1';
+      blob.arrayBuffer().then(function (ab) { return w.BlobStore.put(key, new w.Blob([ab], { type: 'image/png' })); }).then(function () {
+        S.setChartPages(p.id, [{ page: 1, name: 'Chart A', key: key, scale: 2, chart: pc }], { undo: false });
+        S.jumpToRow(p.id, p.parts[0].id, row || 3);
+        App.render();
+        if (!qs.counter) AK.openChartSheet(p.id, p.parts[0].id);
+        if (qs.mark) setTimeout(function () { var b = w.document.querySelector('.knit-calib-start'); if (b) b.click(); }, 400);
+      });
+    }, 'image/png');
+  } else if (sc === 'shaping') {
+    p = proj('Shots shaping', 'Left Front', SHAPE);
+    S.jumpToRow(p.id, p.parts[0].id, row || 6);
+    App.render();
+  } else if (sc === 'busy') {
+    // a colourwork round inside a stretch with a chart, markers, a note: the worst case for one calm row
+    p = proj('Shots busy', 'Body', ['Body', 'Cast on 120 sts. Pm and join to work in the rnd.',
+      'Rnd 1: *K2, p2; rep from * around.', 'Work Chart A, AT THE SAME TIME inc 8 sts evenly across the first rnd, until body measures 30 cm from cast-on edge. 128 sts.',
+      'Next rnd: Bind off.'].join('\n'));
+    S.setGauge(p.id, { sts: 22, rows: 30, over: 10, unit: 'cm' });
+    S.setChartPages(p.id, [{ page: 1, name: 'Chart A', noImage: true, chart: chart }], { undo: false });
+    S.jumpToRow(p.id, p.parts[0].id, row || 3);
+    try { S.setStepNote(p.id, AK.noteKey(S.activePart(S.project(p.id)), (row || 3) + 1), 'switched to the 4 mm here'); } catch (e) { /* ignore */ }
+    App.render();
+  } else if (sc === 'schematic') {
+    p = proj('Shots schematic', 'Left Front', SHAPE);
+    S.setGauge(p.id, { sts: 20, rows: 30, over: 10, unit: 'cm', swatch: { sts: 18 } });
+    App.render();
+    AK.openSchematicSheet(p.id);
+  } else if (sc === 'materials') {
+    p = proj('Shots materials', 'Hat', ['Hat', 'Needles: US 7 (4.5 mm) 16" circular needle.', 'Cast on 88 sts.', 'Rnd 1: Knit.'].join('\n'));
+    App.render();
+    AK.openMaterialsSheet(p.id);
+  } else if (sc === 'mirror') {
+    p = proj('Shots mirror', 'Right Front', ['Right Front', 'Cast on 30 sts.', 'Row 1 (RS): K1, ssk, knit to end. 29 sts.', 'Row 2 (WS): Purl.', 'Row 3: Sk2p, knit to end.'].join('\n'));
+    var lf = S.addPart(p.id, { name: 'Left Front' });
+    S.updatePart(p.id, lf.id, { patternText: 'Left Front\nWork as for Right Front, reversing shaping.' });
+    App.render();
+    AK.openMirrorSheet(p.id, lf.id, p.parts[0].id);
+  } else if (sc === 'unread') {
+    p = proj('Shots unread', 'Back', ['Back', 'Cast on 80 sts.', 'Row 1 (RS): K2, *p2, k2; rep from * to end.', 'Row 2 (WS): P2, *k2, p2; rep from * to end.', 'Bind off.'].join('\n'));
+    S.importPatternSections(p.id, [{ name: 'Back', text: S.project(p.id).parts[0].patternText, notRead: ['K9 rows even, then work in Pattern st as set until piece measures 13" from beg.', 'Place markers each side of centre 20 sts.', 'Work as for left front, reversing shaping.'] }]);
+    S.jumpToRow(p.id, p.parts[0].id, row || 1);
+    App.render();
+  } else if (sc === 'pastend') {
+    p = proj('Shots past end', 'Front', ['Front', 'Cast on 40 sts.', 'Row 1 (RS): Knit.', 'Row 2 (WS): Purl.', 'Rep last 2 rows until work measures 10 cm from beg, ending with a WS row.'].join('\n'));
+    S.addPart(p.id, { name: 'Front (continued)' });
+    S.setGauge(p.id, { sts: 20, rows: 30, over: 10, unit: 'cm' });
+    S.jumpToRow(p.id, p.parts[0].id, 5);
+    App.render();
+    AK.endStretch(p.id, p.parts[0].id, 'row');
+    App.render();
+  } else if (sc === 'sample') {
+    var def = App.craftDef ? App.craftDef('knitting') : null;
+    var made = AK.makeSample ? AK.makeSample() : null;
+    if (made && row) S.jumpToRow(made.id, made.parts[0].id, row);
+    if (made && made.id) { S.setActiveProject(made.id); App.render(); }
+  } else if (sc === 'crochet') {
+    // the stretch card on a crochet garment part, mounted the way api/knit-ux.md §3b shows
+    var cp = S.createProject({ name: 'Shots crochet stretch' });
+    S.updatePart(cp.id, cp.parts[0].id, { name: 'Back', workMode: 'rows', patternText: ['Row 1: Ch 31, sc in 2nd ch from hook and in each ch across. Turn. (30)',
+      'Row 2: Ch 1, sc in each st across. Turn. (30)', 'Cont even in sc until work measures 13 in from beg.', 'Next row: Ch 1, sc2tog, sc to end. Turn. (29)'].join('\n') });
+    S.setRowPhases(cp.id, true);
+    S.setActiveProject(cp.id);
+    S.jumpToRow(cp.id, S.project(cp.id).parts[0].id, row || 4);
+    App.render();
+    var mount = function () {
+      var d = w.document, pl = d.getElementById('pattern-line');
+      var box = d.getElementById('shots-crochet-stretch');
+      if (!box) { box = d.createElement('div'); box.id = 'shots-crochet-stretch'; box.className = 'knit-extra crochet-stretch'; pl.parentNode.insertBefore(box, pl.nextSibling); }
+      var card = AK.paintStretchCard(S.project(cp.id), S.activePart(S.project(cp.id)), { extra: box, patternTag: d.getElementById('pattern-line-tag') });
+      box.hidden = !card;
+    };
+    mount();
+    setTimeout(mount, 300);
+  } else if (sc === 'notes' || sc === 'terms') {
+    p = proj('Shots notes', 'Sleeve', ['Sleeve', 'Cast on 48 sts.', 'Row 1 (RS): K1, ssk, knit to last 3 sts, k2tog, k1. 46 sts.', 'Row 2 (WS): Purl.'].join('\n'));
+    App.render();
+    if (sc === 'notes') AK.openRowNoteSheet(p.id, p.parts[0].id);
+    else AK.openTermsSheet(p.id, 'K1, ssk, knit to last 3 sts, k2tog, k1. 46 sts.');
+  }
+}
+
+/* ---------------------------------------------------------------------- *
+ * Walks: a real fixture through the real New project sheet
+ * ---------------------------------------------------------------------- */
+function say(s) { walkOut.textContent += s + '\n'; }
+function vis(n) { return !!(n && !n.hidden && n.offsetParent !== null); }
+function tx(n) { return n ? String(n.textContent || '').replace(/\s+/g, ' ').trim() : ''; }
+async function until(fn, ms, step) {
+  var t0 = Date.now();
+  while (Date.now() - t0 < (ms || 30000)) { var v = null; try { v = fn(); } catch (e) { v = null; } if (v) return v; await sleep(step || 100); }
+  return null;
+}
+async function walk(w) {
+  var d = w.document, S = w.Store, App = w.App, AK = w.AppKnitting;
+  var name = qs.walk;
+  say('WALK ' + name + ' size=' + (qs.size || '-') + ' frame=' + (qs.frame || 'window'));
+  var resp = await fetch('../tmp-pdf/' + name, { cache: 'no-store' });
+  if (!resp.ok) { say('missing fixture'); return 1; }
+  var blob = await resp.blob();
+  var file = new File([blob], name, { type: /\.txt$/.test(name) ? 'text/plain' : 'application/pdf' });
+  d.querySelector('[data-action="new-project"]').click();
+  var sheet = await until(function () { return d.querySelector('dialog.sheet[open]'); }, 5000);
+  if (!sheet) { say('no New project sheet'); return 1; }
+  var knitBtn = Array.prototype.filter.call(sheet.querySelectorAll('.craft-seg button'), function (b) { return /knit/i.test(b.textContent); })[0];
+  if (knitBtn) knitBtn.click(); else say('no Knitting button in the craft picker');
+  await sleep(150);
+  var input = await until(function () { var i = sheet.querySelector('.new-pdf:not(.new-craft-pdf) input[type=file]'); return i; }, 3000);
+  if (!input) { say('no file input'); return 1; }
+  var dt = new w.DataTransfer();
+  dt.items.add(new w.File([blob], name, { type: file.type }));
+  input.files = dt.files;
+  input.dispatchEvent(new w.Event('change', { bubbles: true }));
+  var t0 = Date.now();
+  var ready = await until(function () {
+    return sheet.querySelector('.size-chip') || sheet.querySelector('.tpl-card[data-tour="new-pdf-card"]') || sheet.querySelector('.pdf-error, .drop-error');
+  }, 90000, 200);
+  say('read in ' + (Date.now() - t0) + ' ms');
+  // what the import sheet says, before Save
+  var pdfBox = sheet.querySelector('.new-pdf');
+  say('IMPORT SHEET: ' + tx(pdfBox).slice(0, 3000));
+  if (qs.pattern) {
+    var tab = Array.prototype.filter.call(sheet.querySelectorAll('[role="tab"], .pdf-pattern-tab, button'), function (b) { return tx(b) === qs.pattern; })[0];
+    if (tab) { tab.click(); await sleep(400); } else say('no pattern tab ' + qs.pattern);
+  }
+  say('size chips: ' + Array.prototype.map.call(sheet.querySelectorAll('.size-chip'), function (c) { return tx(c); }).join(' | '));
+  if (qs.sizeText) { var stc = Array.prototype.filter.call(sheet.querySelectorAll('.size-chip'), function (c) { return tx(c) === qs.sizeText; })[0]; if (stc) { stc.click(); say('size: ' + tx(stc)); await sleep(300); } else say('no size chip ' + qs.sizeText); }
+  if (qs.size !== undefined) {
+    var chips = sheet.querySelectorAll('.size-chip');
+    if (chips[Number(qs.size)]) { chips[Number(qs.size)].click(); say('size: ' + tx(chips[Number(qs.size)])); await sleep(300); }
+    else say('no size chip ' + qs.size + ' (' + chips.length + ' chips)');
+  }
+  // &check=1: open each section's "See the check" after the size is picked, and write what it says
+  if (qs.check) {
+    var checks = Array.prototype.filter.call(sheet.querySelectorAll('button, a'), function (b) { return /See the check/.test(tx(b)); });
+    for (var ci = 0; ci < checks.length; ci++) {
+      checks[ci].click(); await sleep(400);
+      var dls = d.querySelectorAll('dialog.sheet[open]'), top = dls[dls.length - 1];
+      if (top && top !== sheet) {
+        say('CHECK ' + (ci + 1) + ': ' + tx(top).slice(0, 900));
+        var closeB = Array.prototype.filter.call(top.querySelectorAll('button'), function (b) { return /^(Close|Done|OK|×|✕)$/.test(tx(b)) || /close/i.test(b.getAttribute('aria-label') || ''); })[0];
+        if (closeB) closeB.click(); else if (top.close) top.close();
+        await sleep(250);
+      }
+    }
+  }
+  var save = Array.prototype.filter.call(sheet.querySelectorAll('button'), function (b) { return tx(b) === 'Save'; });
+  say('save buttons: ' + save.length);
+  save[save.length - 1].click();
+  await sleep(500);
+  Array.prototype.forEach.call(d.querySelectorAll('dialog.sheet[open]'), function (dl) { say('OPEN AFTER SAVE: ' + tx(dl).slice(0, 300)); });
+  var tst = d.querySelector('.toast'); if (tst) say('TOAST AFTER SAVE: ' + tx(tst));
+  // a confirm ("Create it anyway") after an "off" check: say so and go on
+  var guard = d.querySelector('dialog.sheet[open] .btn.primary');
+  if (guard && /anyway/i.test(tx(guard))) { say('CHECK GUARD: ' + tx(d.querySelector('dialog.sheet[open]')).slice(0, 400)); guard.click(); await sleep(300); }
+  var scr = await until(function () { var s = d.getElementById('screen-project'); return s && !s.hidden ? s : null; }, 10000);
+  if (!scr) { say('no project screen'); return 1; }
+  var p = S.project(S.getState().activeProjectId);
+  say('PROJECT "' + p.name + '" parts: ' + p.parts.map(function (q) { return q.name + (q.makeCount > 1 ? ' x' + q.makeCount : '') + (q.unread ? ' [unread]' : '') + (q.alternatives ? ' [alt: ' + q.alternatives.options.map(function (o) { return o.label; }).join(' / ') + ' · chosen ' + q.alternatives.chosen + ']' : ''); }).join(' | '));
+  p.parts.forEach(function (q) { if (q.unread && AK.ui.proseSteps) say('STEPS ' + q.name + ': ' + AK.ui.proseSteps(q).map(function (s, i) { return (i + 1) + '. ' + s; }).join(' / ')); });
+  var toastN = d.querySelector('.toast');
+  if (toastN) say('TOAST: ' + tx(toastN));
+  // the chart scan runs in the background
+  await sleep(Number(qs.scan || 6000));
+  p = S.project(p.id);
+  var cp = (S.chartPages ? S.chartPages(p.id) : []) || [];
+  say('CHARTS: ' + cp.map(function (c) { return c.page + ':' + c.name + (c.chart ? '(' + (c.chart.kind || c.chart.source) + (c.chart.cells ? ' cells' : '') + ')' : ''); }).join(', '));
+  // &stop=<part index>:<row>: show that row of the real import in the frame (for pictures), then clean up later
+  if (qs.stop) {
+    var sp = qs.stop.split(':'), spp = p.parts[Number(sp[0]) || 0];
+    S.setActivePart(p.id, spp.id);
+    S.jumpToRow(p.id, spp.id, Number(sp[1]) || 1);
+    App.render();
+    f.style.left = '0px'; f.style.position = 'fixed';
+    walkOut.style.display = 'none';
+    setTimeout(function () { try { w.BlobStore.deletePrefix('p:' + p.id + ':'); S.deleteProject(p.id); } catch (e) { /* ignore */ } }, 90000);
+    await sleep(1600);
+    // the first-project tour offer covers the screen: "Not now", as a knitter would
+    var nn = Array.prototype.filter.call(d.querySelectorAll('button'), function (b) { return tx(b) === 'Not now' && vis(b); })[0];
+    if (nn) { nn.click(); await sleep(400); }
+    return 1;
+  }
+  // &whole=<part index>: the 3D viewer on that part, This part / Whole piece, what it says (E16)
+  if (qs.whole !== undefined) {
+    var wp = p.parts[Number(qs.whole) || 0];
+    S.setActivePart(p.id, wp.id); App.render(); await sleep(100);
+    var VQ = App.__viewerQa;
+    say('3D: wholeAvailable=' + (VQ && VQ.wholeAvailable(S.project(p.id))));
+    if (VQ) {
+      var asm = null; try { asm = VQ.assembled(S.project(p.id)); } catch (e) { asm = 'threw ' + e.message; }
+      say('3D assembled: ' + JSON.stringify(asm && (asm.kind || asm.mode || asm.reason) ? { kind: asm.kind, mode: asm.mode, reason: asm.reason, parts: asm.parts && asm.parts.length } : asm).slice(0, 400));
+      try { say('3D caption: ' + VQ.caption(asm)); } catch (e) { say('3D caption threw ' + e.message); }
+      VQ.open(); await sleep(1500);
+      var vs = d.querySelector('dialog.sheet[open]');
+      say('VIEWER (this part): ' + tx(vs).slice(0, 600));
+      var wb = vs && Array.prototype.filter.call(vs.querySelectorAll('[data-viewer-whole] button'), function (b) { return /Whole piece/.test(tx(b)); })[0];
+      if (wb) { wb.click(); await sleep(2500); say('VIEWER (whole piece): ' + tx(d.querySelector('dialog.sheet[open]')).slice(0, 800)); }
+      else say('no Whole piece switch');
+    }
+    if (qs.keep) { f.style.left = '0px'; setTimeout(function () { try { w.BlobStore.deletePrefix('p:' + p.id + ':'); S.deleteProject(p.id); } catch (e) { /* ignore */ } }, 90000); return 1; }
+    App.closeAllSheets();
+  }
+  var maxRows = Number(qs.rows || 160), endAfter = qs.end ? Number(qs.end) : null;
+  var only = qs.parts ? qs.parts.split(',') : null;
+  var total = 0;
+  for (var pi = 0; pi < p.parts.length; pi++) {
+    var part = p.parts[pi];
+    if (only && only.indexOf(String(pi)) < 0) continue;
+    S.setActivePart(p.id, part.id);
+    App.render();
+    await sleep(60);
+    say('\n=== PART ' + pi + ' ' + part.name + ' (target ' + (part.targetRows || '-') + ')');
+    var shown = 0, prev = '';
+    for (var step = 0; step < maxRows; step++) {
+      var prt = S.activePart(S.project(p.id));
+      if (prt.id !== part.id) break;
+      var line = rowDump(d);
+      // collapse identical rows apart from the row number
+      var key = line.replace(/\d+/g, '#');
+      if (key !== prev || qs.all) { say(line); shown++; } else say('  …same');
+      prev = key;
+      total++;
+      // &alt=1: answer "Which …?" with the second option, show it, then Undo from the toast (as a maker would)
+      var altPick = qs.alt ? d.querySelectorAll('#screen-project .knit-extra:not(.work-hint) .knit-alt-pick') : [];
+      if (altPick.length >= 2 && !walk.altDone) {
+        walk.altDone = true;
+        say('  [tap ' + tx(altPick[1]) + ']');
+        altPick[1].click(); await sleep(200);
+        say('  AFTER CHOICE: ' + rowDump(d));
+        var undoB = Array.prototype.filter.call(d.querySelectorAll('.toast button, [role="status"] button'), function (b) { return /^Undo$/.test(tx(b)); })[0];
+        if (undoB) { undoB.click(); await sleep(200); say('  AFTER UNDO: ' + rowDump(d)); } else say('  (no Undo in the toast)');
+      }
+      var fin = d.querySelector('#screen-project .part-done, #screen-project .finished-card');
+      var go = d.querySelector('#screen-project .knit-extra:not(.work-hint) .knit-stretch-go');
+      if (go && vis(go)) {
+        var tt = tx(d.querySelector('#screen-project .knit-stretch-sub'));
+        var m = /≈ (\d+) (?:rows?|rnds?) in all/.exec(tt), rm = /(\d+)(?:st|nd|rd|th) of this stretch|stretch: (?:row|rnd) (\d+)/i.exec(tx(d.getElementById('pattern-line-tag')));
+        if (rm) rm = [rm[0], rm[1] || rm[2]];
+        var want = endAfter || (m ? Number(m[1]) : 6);
+        if (rm && Number(rm[1]) >= want) { say('  [tap ' + tx(go) + ']'); go.click(); await sleep(60); continue; }
+      }
+      var plus = d.getElementById('row-plus');
+      if (!plus || plus.disabled || !vis(plus)) { say('  (no + button)'); break; }
+      var before = prt.row;
+      plus.click();
+      await sleep(25);
+      var after = S.activePart(S.project(p.id));
+      if (!after || after.id !== part.id) { say('  (moved to another part)'); break; }
+      if (after.finished || after.done || after.status === 'done') { say('  (part finished at ' + after.row + ')'); break; }
+      if (after.row === before && !d.querySelector('#screen-project .knit-short:not([hidden])')) { say('  (row did not move)'); break; }
+      // a celebration sheet or a "go on" sheet: say it, close it
+      var dlg = d.querySelector('dialog.sheet[open]');
+      if (dlg) { say('  SHEET: ' + tx(dlg).slice(0, 300)); try { App.closeAllSheets(); } catch (e) { /* ignore */ } }
+    }
+  }
+  // clean up
+  try { if (w.BlobStore && w.BlobStore.deletePrefix) await w.BlobStore.deletePrefix('p:' + p.id + ':'); } catch (e) { /* ignore */ }
+  try { S.deleteProject(p.id); } catch (e) { /* ignore */ }
+  clean();
+  return total;
+}
+function rowDump(d) {
+  var scr = d.getElementById('screen-project');
+  var parts = [];
+  parts.push('[' + tx(d.getElementById('row-label')) + ' ' + tx(d.getElementById('row-number')) + ']');
+  var pl = d.getElementById('pattern-line');
+  if (vis(pl)) {
+    parts.push('TAG ' + tx(d.getElementById('pattern-line-tag')));
+    parts.push('LINE ' + tx(d.getElementById('pattern-line-text')).slice(0, 220));
+  }
+  var ex = scr.querySelector('.knit-extra:not(.work-hint)');
+  if (ex && !ex.hidden) {
+    Array.prototype.forEach.call(ex.children, function (c) {
+      if (c.hidden || getComputedStyle(c).display === 'none') return;
+      var cls = String(c.getAttribute('class') || '').split(' ').filter(function (x) { return /^knit-/.test(x) && x !== 'knit-chip'; })[0] || c.tagName;
+      parts.push('{' + cls.replace(/^knit-/, '') + ': ' + tx(c).slice(0, 200) + '}');
+    });
+  }
+  var sr = d.getElementById('stitch-readout');
+  if (vis(sr) && tx(sr)) parts.push('ST ' + tx(sr).slice(0, 120));
+  var mk = scr.querySelector('.knit-markers:not(.work-markers)');
+  if (vis(mk) && tx(mk)) parts.push('MK ' + tx(mk).slice(0, 160));
+  var sh = scr.querySelector('.knit-short:not([hidden])');
+  if (vis(sh)) parts.push('SHORT ' + tx(sh));
+  var cn = d.getElementById('craft-notice');
+  if (vis(cn)) parts.push('NOTICE ' + tx(cn));
+  return parts.join(' ');
+}
 </script>
 </body>
 </html>

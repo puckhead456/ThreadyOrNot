@@ -41,6 +41,9 @@
   }
 
   function ensureContext() {
+    // Muted for testing: never even open the audio device, so there is no
+    // click, pop or "playing audio" indicator from a test run.
+    if (devMuted()) return null;
     var Ctor = AudioCtor();
     if (!Ctor) return null;
     if (!ctx) {
@@ -136,8 +139,13 @@
      site and installed apps are unaffected. */
   function devMuted() {
     try {
+      // A browser being driven by automation (headless test runs, the
+      // DevTools protocol) never plays sound, on any host.
+      if (window.navigator && window.navigator.webdriver === true) return true;
       var h = window.location.hostname;
-      if (h !== 'localhost' && h !== '127.0.0.1' && h !== '[::1]') return false;
+      var local = h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1' ||
+        h === '' || /\.localhost$/.test(h) || window.location.protocol === 'file:';
+      if (!local) return false;
       return window.localStorage.getItem('thready.devSound') !== '1';
     } catch (e) {
       return false;

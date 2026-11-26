@@ -94,6 +94,14 @@ var C = window.CheckSheet;
     ['Row 1:exact', 'Row 2:computed', 'Row 3–5:unknown', 'Row 6:off', 'Row 7:unknown'], 'with lines: one row per counted line, notes skipped');
   ok(/count unknown/.test(c3.rows[2].why), 'a row with no count says "count unknown"');
   eq([c3.rows[1].printed, c3.rows[1].read], [null, 12], 'a computed row: nothing printed, the app read 12');
+  // wave L (knit-engine W8): "2nd and alt rows: Purl." on 38, 46, 54 is three lines, not "Row 2–6 · 54"
+  var c3b = C.fromCountReport({ rows: 6, printed: 3, computed: 3, missing: 0, unresolved: 0, disagree: [] }, { word: 'Row', lines: [
+    { kind: 'row', row: 2, rowEnd: 6, countSource: 'computed', count: 54, rowList: [2, 4, 6], counts: [38, null, 46, null, 54], countsFrom: 2 },
+    { kind: 'row', row: 7, rowEnd: 9, countSource: 'computed', count: 20, rowList: [7, 8, 9], counts: [20, 20, 20], countsFrom: 7 }
+  ] });
+  eq(c3b.rows.map(function (r) { return r.label + ':' + r.read + ':' + r.verdict; }),
+    ['Row 2:38:computed', 'Row 4:46:computed', 'Row 6:54:computed', 'Row 7–9:20:computed'],
+    'a run of rows with different counts gives each row its own count; a run with one count stays one line');
 
   group('fromXStitch: the wave J contract §3');
   var xs = { hasCounts: true, verdict: 'off', summary: '4 of 6 colours match; DMC 310 reads 1,812 of 1,839.',

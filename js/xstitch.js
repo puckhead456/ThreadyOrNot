@@ -1699,7 +1699,7 @@
 
   var FABRIC_KINDS = { aida: 1, evenweave: 1, linen: 1 };
   var PALETTE_KINDS = { cross: 1, back: 1, knot: 1, bead: 1, half: 1, blend: 1 };
-  var SOURCE_KINDS = { oxs: 1, pdf: 1, photo: 1, manual: 1, picture: 1 };
+  var SOURCE_KINDS = { oxs: 1, pdf: 1, photo: 1, manual: 1, picture: 1, sample: 1 };
   var CHECK_VERDICTS = { exact: 1, close: 1, off: 1, unchecked: 1 };
 
   function countOrNull(v) {
@@ -1743,13 +1743,26 @@
     }
     return out;
   }
-  var BRANDS = ['DMC', 'Anchor', 'Madeira', 'Cosmo', 'Olympus', 'Sullivans'];
+  var BRANDS = ['DMC', 'Anchor', 'Madeira', 'Cosmo', 'Olympus', 'Sullivans',
+    /* wave L: brands a key can be printed in. None has a colour table here;
+       their rows are read as printed and the colour comes from the
+       pattern's own key (or is said to be not known). */
+    'AuriFloss', 'Finca', 'Presencia', 'Kreinik'];
+  /* Thread lines whose "codes" are names (Classic Colorworks "Ribbon Red")
+     or that are written in two words. canonBrand knows them; the one-word
+     key-row brand test (brandRe) does not, so a name never reads as a brand. */
+  var MULTI_BRANDS = ['Classic Colorworks', 'Weeks Dye Works', 'Gentle Art', 'Mill Hill', 'Rainbow Gallery'];
+  var NAME_BRANDS = { 'Classic Colorworks': 1, 'Weeks Dye Works': 1, 'Gentle Art': 1 };
 
   function canonBrand(word) {
-    var w = String(word == null ? '' : word).trim().toLowerCase();
+    var w = String(word == null ? '' : word).replace(/[®™]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
     for (var i = 0; i < BRANDS.length; i++) {
       if (BRANDS[i].toLowerCase() === w) return BRANDS[i];
     }
+    for (i = 0; i < MULTI_BRANDS.length; i++) {
+      if (MULTI_BRANDS[i].toLowerCase() === w) return MULTI_BRANDS[i];
+    }
+    if (w === 'auri floss' || w === 'aurifil') return 'AuriFloss';
     return '';
   }
 
@@ -1763,7 +1776,10 @@
     var brand = canonBrand(raw.brand);
     var code = str(raw.code, '').trim();
     var hex = normHex(raw.hex, null);
-    if (!hex) hex = hexFor(brand || 'DMC', code) || '808080';
+    /* wave L: a brand the app does not know is never coloured from the DMC list */
+    var bpRaw = str(raw.brandPrinted, '') || str(raw.brand, '');
+    var unknownBrand = !brand && !!bpRaw.trim() && !/^dmc$/i.test(bpRaw.trim());
+    if (!hex) hex = (unknownBrand ? null : hexFor(brand || 'DMC', code)) || '808080';
     var kind = PALETTE_KINDS[raw.kind] ? raw.kind : 'cross';
     var name = str(raw.name, '').trim();
     if (!name) {
@@ -1805,8 +1821,40 @@
     }
     var gl = normalizeGlyph(raw.glyph);
     if (gl) out.glyph = gl;
+    /* Wave L (docs/wave-l/api/xs-core.md §1): kept only when present. */
+    if (raw.hexFrom !== undefined) {
+      out.hexFrom = HEX_FROM[raw.hexFrom] ? raw.hexFrom : (raw.hexFrom === null ? 'none' : 'none');
+      if (out.hexFrom === 'none' && !normHex(raw.hex, null)) out.hex = '808080';
+    }
+    if (Array.isArray(raw.alt) && raw.alt.length) {
+      var alts = [];
+      for (var a = 0; a < raw.alt.length && alts.length < 6; a++) {
+        var ra = raw.alt[a];
+        if (!isObj(ra)) continue;
+        var ab = canonBrand(ra.brand) || str(ra.brand, '').replace(/[^A-Za-z0-9 &'.\-]/g, '').trim().slice(0, 24);
+        var ac = str(ra.code, '').trim().slice(0, 12), an = str(ra.name, '').trim().slice(0, 48);
+        if (!ab || (!ac && !an)) continue;
+        var ao = { brand: ab, code: ac };
+        if (an) ao.name = an;
+        if (ra.mixed === true) ao.mixed = true;
+        alts.push(ao);
+      }
+      if (alts.length) { out.alt = alts; out.altFrom = 'pattern'; }
+    }
+    if (raw.fromMaterials === true) out.fromMaterials = true;
+    /* wave L round 4: the quantity the pattern prints, in its own unit */
+    if (QTY_UNITS[raw.qtyUnit] && typeof raw.qty === 'number' && raw.qty > 0) { out.qty = clampInt(raw.qty, 1, 9999, 1); out.qtyUnit = raw.qtyUnit; }
+    /* the brand as printed when it is not one the app knows by name */
+    var bp = str(raw.brandPrinted, '') || str(raw.brand, '');
+    if (!brand && bp.trim() && !/^dmc$/i.test(bp.trim())) {
+      out.brandPrinted = bp.replace(/[^A-Za-z0-9 &'.\-]/g, '').trim().slice(0, 24);
+      if (!out.brandPrinted) delete out.brandPrinted;
+    }
     return out;
   }
+
+  var HEX_FROM = { 'dmc-table': 1, 'pattern-dmc': 1, 'pattern-key': 1, none: 1 };
+  var QTY_UNITS = { spool: 1, skein: 1, card: 1, m: 1 };
 
   var GLYPH_SOURCES = { 'pdf-path': 1, 'pdf-font': 1, picture: 1, user: 1 };
 
@@ -3298,7 +3346,255 @@
     /* One brand word on its own is just the word: a header names a brand
        and at least one more column. */
     if (!brands.length || brands.length + captions < 2) return null;
-    return { brand: brands[0], cols: brands.length };
+    return { brand: brands[0], cols: brands.length, brands: brands };
+  }
+
+  /* ---- wave L: keys in every brand, read as printed ------------------- *
+   * Reading a key needs no conversion table: the key gives the brand, the
+   * code (kept exactly as printed, leading zeros and all), the name and the
+   * symbol. The colour comes from the DMC table for DMC rows, from the DMC
+   * equivalent the pattern itself prints for other rows, or is not known.
+   * -------------------------------------------------------------------- */
+
+  var WIDE_CAPTIONS = {
+    symbol: 'sym', symbols: 'sym', sym: 'sym', key: 'sym', thread: 'sym', threads: 'sym',
+    color: 'desc', colour: 'desc', colors: 'desc', colours: 'desc', name: 'desc', names: 'desc', description: 'desc', shade: 'desc',
+    skein: 'skeins', skeins: 'skeins', spool: 'skeins', spools: 'skeins', card: 'skeins', cards: 'skeins', qty: 'skeins', amount: 'skeins'
+  };
+
+  /** Multi-word brand names joined into one token ('Classic_Colorworks'). */
+  function joinMultiBrands(s) {
+    var out = String(s == null ? '' : s).replace(/[®™]/g, '');
+    for (var i = 0; i < MULTI_BRANDS.length; i++) {
+      var re = new RegExp('\\b' + MULTI_BRANDS[i].replace(/ /g, '\\s+') + '\\b', 'ig');
+      out = out.replace(re, MULTI_BRANDS[i].replace(/ /g, '_'));
+    }
+    return out;
+  }
+
+  /**
+   * wideKeyHeader(line) -> { cols:[{ t:'sym'|'desc'|'skeins'|'brand', brand?, named? }] } | null
+   * A thread table header with a description or skein column as well as one
+   * or more brands ('Symbols Color DMC Skeins Classic Colorworks Skeins',
+   * 'Color Symbols Classic Colorworks Skeins DMC Skeins', 'Symbols Color
+   * AuriFloss DMC'). Every word must be a caption or a brand.
+   */
+  function wideKeyHeader(line) {
+    var s = joinMultiBrands(line).trim();
+    if (!s || s.length > 90) return null;
+    var toks = s.split(/\s+/), cols = [], brands = 0, other = 0;
+    for (var i = 0; i < toks.length; i++) {
+      var t = toks[i].replace(/[.:]+$/, '');
+      var b = canonBrand(t.replace(/_/g, ' '));
+      if (b) { cols.push({ t: 'brand', brand: b, named: !!NAME_BRANDS[b] }); brands++; continue; }
+      var c = WIDE_CAPTIONS[t.toLowerCase()];
+      if (c) { cols.push({ t: c, word: t.toLowerCase() }); if (c !== 'sym') other++; continue; }
+      return null;
+    }
+    if (!brands || !other || cols.length < 3) return null;
+    return { cols: cols };
+  }
+
+  /** wave L: the unit a key prints its quantities in (spool, skein, card, metre) */
+  function qtyUnitOf(w) {
+    w = String(w || '').toLowerCase();
+    if (/^spools?$/.test(w)) return 'spool';
+    if (/^skeins?$/.test(w)) return 'skein';
+    if (/^cards?$/.test(w)) return 'card';
+    if (/^(?:m|metres?|meters?)$/.test(w)) return 'm';
+    return '';
+  }
+
+  function isNumTok(t) { return /^\d{1,5}$/.test(t); }
+
+  /**
+   * wideKeyRow(line, header) -> entry | null. Numbers fill the numeric
+   * columns (a code brand, a skein count) in order; words fill the word
+   * columns between them. Two word columns side by side ('Dark Orange' +
+   * 'Tangerine') cannot be told apart: the words are kept together on the
+   * name brand's equivalent and flagged `mixed`, never split by guesswork.
+   */
+  function wideKeyRow(line, header) {
+    var raw = String(line == null ? '' : line).trim();
+    if (!raw || raw.length > 120 || /^={2,}/.test(raw)) return null;
+    var toks = raw.split(/\s+/);
+    var groups = [], cur = null, i, note = '';
+    for (i = 0; i < toks.length; i++) {
+      var t = toks[i];
+      if (/^[*†‡]$/.test(t)) { note = t; continue; }
+      if (isNumTok(t) || /^(B5200|Blanc|Ecru)$/i.test(t)) { groups.push({ num: t }); cur = null; continue; }
+      if (!/[A-Za-z]/.test(t)) return null;
+      if (!cur) { cur = { words: [] }; groups.push(cur); }
+      cur.words.push(t);
+    }
+    var cols = header.cols, g = 0, vals = new Array(cols.length);
+    function isNumCol(col) { return col.t === 'skeins' || (col.t === 'brand' && !col.named); }
+    for (var c = 0; c < cols.length; c++) {
+      var col = cols[c];
+      vals[c] = null;
+      if (col.t === 'sym') continue;
+      if (isNumCol(col)) {
+        if (g < groups.length && groups[g].num !== undefined) { vals[c] = groups[g].num; g++; }
+        else if (col.t !== 'skeins') return null;
+      } else if (g < groups.length && groups[g].words) {
+        /* the next non-symbol column is a word column too: this run spans both */
+        var nx = -1;
+        for (var k = c + 1; k < cols.length; k++) { if (cols[k].t !== 'sym') { nx = k; break; } }
+        var mixed = nx >= 0 && !isNumCol(cols[nx]);
+        vals[c] = { words: groups[g].words.join(' '), mixed: mixed };
+        if (mixed) { vals[nx] = { skip: true }; c = nx; }
+        g++;
+      }
+    }
+    if (g !== groups.length) return null;
+    /* primary: the first code brand with a value; name brands go to alt */
+    var primary = -1, alt = [], desc = '', mixedWords = '', skeins = null, skeinUnit = '';
+    for (c = 0; c < cols.length && c < vals.length; c++) {
+      var v = vals[c];
+      if (cols[c].t === 'brand' && !cols[c].named && typeof v === 'string' && primary < 0) primary = c;
+    }
+    if (primary < 0) return null;
+    var pBrand = cols[primary].brand, pCode = vals[primary];
+    if (pBrand === 'DMC' && !keyHexFor('DMC', pCode) && !/^(?:[1-9]|[12]\d|3[0-5])$/.test(pCode) && !/^E\d+$/i.test(pCode)) return null;
+    for (c = 0; c < cols.length && c < vals.length; c++) {
+      var vv = vals[c];
+      if (c === primary || vv === null || vv === undefined || (vv && vv.skip)) continue;
+      if (cols[c].t === 'brand') {
+        if (typeof vv === 'string') alt.push({ brand: cols[c].brand, code: vv });
+        else if (vv.words) {
+          var a = { brand: cols[c].brand, code: '', name: vv.words };
+          if (vv.mixed) a.mixed = true;
+          alt.push(a);
+        }
+      } else if (cols[c].t === 'desc' && vv.words) {
+        if (vv.mixed) {
+          mixedWords = vv.words;
+          /* the run went to the description; the brand after it gets it too */
+          for (var k2 = c + 1; k2 < cols.length; k2++) {
+            if (cols[k2].t === 'brand' && cols[k2].named) { alt.push({ brand: cols[k2].brand, code: '', name: vv.words, mixed: true }); break; }
+            if (cols[k2].t !== 'sym') break;
+          }
+        } else desc = vv.words;
+      } else if (cols[c].t === 'skeins' && skeins === null && c > primary && /^\d+$/.test(vv)) {
+        skeins = parseInt(vv, 10); skeinUnit = qtyUnitOf(cols[c].word);
+      }
+    }
+    var e = {
+      symbol: '', brand: pBrand, code: /^(blanc|ecru)$/i.test(pCode) ? pCode.charAt(0).toUpperCase() + pCode.slice(1).toLowerCase() : pCode,
+      name: desc, strands: null, stitchCount: null, skeins: skeins, kind: 'cross', blendCode: null,
+      hex: keyHexFor(pBrand, pCode), line: raw, alt: alt
+    };
+    if (note) e.note = note;
+    if (skeins !== null && skeinUnit) { e.qty = skeins; e.qtyUnit = skeinUnit; }
+    if (mixedWords) e.nameMixed = mixedWords;
+    return e;
+  }
+
+  var CODE_COL_HEAD_RE = /^\s*(?:colou?r|shade|thread|floss)\s*(?:no\.?|number|#|code)\s*:?\s*$/i;
+  var NAME_LINE_RE = /^[A-Za-z][A-Za-z'’\- ]{1,30}$/;
+
+  /**
+   * codeColumnAt(rawLines, li, docBrand) -> { brand, rows:[{code, skeins, line}], end, names } | null
+   * 'Color No.' followed by a column of thread numbers (Anchor-only keys:
+   * '0074', '0041' ...), or '<Brand> Spools|Skeins' followed by 'code count'
+   * rows. A run of colour names straight above the header comes back as
+   * `names` (zipped by the caller only when the counts agree).
+   */
+  function codeColumnAt(rawLines, li, docBrand) {
+    var head = String(rawLines[li] == null ? '' : rawLines[li]).replace(/[®™]/g, '').trim();
+    var brand = '', withCount = false, unit = '';
+    if (CODE_COL_HEAD_RE.test(head) || (docBrand && /^colou?r$/i.test(head))) brand = docBrand || '';
+    else {
+      var m = /^([A-Za-z]+)\s+(spools?|skeins?|cards?|floss|no\.?|numbers?)\s*:?$/i.exec(head);
+      if (!m || !canonBrand(m[1])) return null;
+      brand = canonBrand(m[1]);
+      withCount = /spool|skein|card/i.test(m[2]);
+      unit = qtyUnitOf(m[2]);
+    }
+    var rows = [], j;
+    for (j = li + 1; j < rawLines.length; j++) {
+      var t = String(rawLines[j] == null ? '' : rawLines[j]).trim();
+      var r = /^(\d{1,5}|B5200|Blanc|Ecru|White)(?:\s+(\d{1,2}))?$/i.exec(t);
+      if (!r) break;
+      if (r[2] !== undefined && !withCount) break;
+      rows.push({ code: r[1], skeins: r[2] !== undefined ? parseInt(r[2], 10) : null, line: t });
+    }
+    if (rows.length < 2) return null;
+    if (!brand) {
+      /* no brand named anywhere: only a column of known DMC numbers reads */
+      for (var k = 0; k < rows.length; k++) if (!keyHexFor('DMC', rows[k].code)) return null;
+      brand = 'DMC';
+    }
+    var names = [];
+    for (var b = li - 1; b >= 0 && li - b <= 60; b--) {
+      var nl = String(rawLines[b] == null ? '' : rawLines[b]).trim();
+      if (!NAME_LINE_RE.test(nl) || WIDE_CAPTIONS[nl.toLowerCase()] || /\b(symbols?|colou?r)\b/i.test(nl)) break;
+      names.unshift(nl);
+    }
+    return { brand: brand, rows: rows, end: j - 1, names: names.length >= 2 ? names : null, unit: unit };
+  }
+
+  /**
+   * tripleTailRow(line, n, brand, altBrands) -> entry | null: the line ENDS
+   * in [symbol] code × n [name]. The first code must be one the primary
+   * brand's table knows (DMC), so a run of chart digits is never a row.
+   */
+  function tripleTailRow(rawLine, n, brand, altBrands) {
+    var s = String(rawLine == null ? '' : rawLine).trim();
+    if (!s || n < 2 || n > 4) return null;
+    var codeRe = '(B5200|Blanc|Ecru|White|\\d{1,5})';
+    var re = new RegExp('(?:^|\\s)(\\S{1,8})?\\s*' + codeRe + new Array(n).join('\\s+(\\d{1,5})') +
+      '(?:\\s+([A-Za-z][A-Za-z\'’ \\-]{1,40}))?$', 'i');
+    var m = re.exec(s);
+    if (!m) return null;
+    var code = m[2], b = brand || 'DMC';
+    if (b === 'DMC' && !keyHexFor('DMC', code)) return null;
+    var sym = m[1] || '';
+    var dash = /^[-–—_]+$/.test(sym);
+    if (dash || sym.length > 2 || /\d/.test(sym) && sym.length > 1) sym = '';
+    if (sym && hasUnreadableGlyph(sym)) sym = '';
+    var alt = [];
+    for (var i = 1; i < n; i++) if (altBrands && altBrands[i - 1]) alt.push({ brand: altBrands[i - 1], code: m[2 + i] });
+    var name = (m[2 + n] || '').trim();
+    if (nameIsSoup(name)) name = '';
+    if (NAMED_CODE_RE.test(code)) {
+      code = code.charAt(0).toUpperCase() + code.slice(1).toLowerCase();
+      if (/^b5200$/i.test(code)) code = 'B5200';
+    }
+    return { symbol: sym, brand: b, code: code, name: name, strands: null, stitchCount: null, skeins: null,
+      kind: 'cross', blendCode: null, hex: keyHexFor(b, code), line: s, alt: alt };
+  }
+
+  /** A brand named on a section heading ('Mill Hill seed beads'), or ''. */
+  function sectionBrandIn(line) {
+    var s = joinMultiBrands(line);
+    var toks = s.split(/\s+/);
+    for (var i = 0; i < toks.length; i++) {
+      var b = canonBrand(toks[i].replace(/_/g, ' '));
+      if (b && b !== 'DMC') return b;
+    }
+    return '';
+  }
+
+  /**
+   * materialsCodes(rawLines, docBrand) -> { brand, codes, line } | null: the
+   * materials line under 'Anchor Embroidery Floss Spools: 1 of each color'
+   * that lists every thread ('0074 0041 0185 0001 0401 0398 0240 1045').
+   */
+  function materialsCodes(rawLines, docBrand) {
+    for (var i = 0; i + 1 < rawLines.length; i++) {
+      var head = String(rawLines[i] || '');
+      if (!/\b(?:floss|threads?|spools?|skeins?)\b[^:]{0,30}:/i.test(head)) continue;
+      var nb = /\b(DMC|Anchor|Madeira|AuriFloss|Cosmo)\b/i.exec(head);
+      var brand = nb ? canonBrand(nb[1]) : docBrand;
+      if (!brand || brand === 'DMC') continue;
+      var t = String(rawLines[i + 1] || '').trim();
+      var toks = t.split(/\s+/);
+      if (toks.length < 3 || !toks.every(function (x) { return /^\d{3,5}$/.test(x); })) continue;
+      var q1 = /:\s*(\d{1,2})\s+of\s+each\b/i.exec(head), u1 = /\b(spools?|skeins?|cards?)\b/i.exec(head);
+      return { brand: brand, codes: toks, line: t, qty: q1 ? parseInt(q1[1], 10) : null, unit: u1 ? qtyUnitOf(u1[1]) : '' };
+    }
+    return null;
   }
 
   /* ---- transposed keys: one row per brand ---------------------------- *
@@ -4024,6 +4320,8 @@
     var lastRowDmc = false;     // the previous line was a key row we have a swatch for
     var queuedKinds = [];       // side-by-side legends still to come (see kindsNamedIn)
     var headerBrand = '';       // the primary brand that header named
+    var headerBrands = [];      // wave L: the equivalents columns' brands, in order
+    var sectionBrand = '';      // wave L: 'Mill Hill seed beads' names the brand of its rows
     var countColumns = [];      // detached 'Stitches'/skein columns, zipped on below
     var leadSkeins = [];        // skein marks that belonged to the column left of this one
 
@@ -4033,6 +4331,9 @@
 
     /** Add a row, merging it onto an earlier row for the same floss. */
     function addEntry(entry) {
+      /* wave L: equivalents and the colour's source, only when there are any */
+      if (!Array.isArray(entry.alt) || !entry.alt.length) delete entry.alt;
+      else entry.altFrom = 'pattern';
       var mk = (entry.brand || '') + '\u0000' + entry.code.toLowerCase() + '\u0000' + entry.kind;
       var prev = byKey[mk];
       if (!prev) {
@@ -4049,6 +4350,7 @@
       }
       if (!prev.symbol && entry.symbol) prev.symbol = entry.symbol;
       if (!prev.name && entry.name) prev.name = entry.name;
+      if (!prev.alt && entry.alt) { prev.alt = entry.alt; prev.altFrom = 'pattern'; }
       if (prev.strands === null && entry.strands !== null) prev.strands = entry.strands;
     }
 
@@ -4243,12 +4545,77 @@
 
       /* A cross-brand header both opens a key block and says how many
          equivalents columns follow the primary brand's. */
+      /* Wave L: a wide thread table ('Symbols Color DMC Skeins Classic
+         Colorworks Skeins', 'Symbols Color AuriFloss DMC'): its rows are
+         read column by column until a line stops fitting. */
+      var wide = wideKeyHeader(rawLine);
+      if (wide) {
+        var wj = li + 1, wrows = 0;
+        for (; wj < rawLines.length; wj++) {
+          var wr = wideKeyRow(rawLines[wj], wide);
+          if (!wr) {
+            /* one stray line (a 'Large' label between rows) is skipped once */
+            if (wrows && wj + 1 < rawLines.length && wideKeyRow(rawLines[wj + 1], wide) && String(rawLines[wj]).trim().split(/\s+/).length <= 2) continue;
+            break;
+          }
+          wr.kind = kind; wr.skeins = wr.skeins === null ? defaultSkeins : wr.skeins;
+          addEntry(wr); wrows++;
+        }
+        if (wrows) { li = wj - 1; inBlock = false; continue; }
+      }
+
+      /* Wave L: a bare column of thread numbers under 'Color No.' (the
+         Anchor-only Yarnspirations keys) or 'AuriFloss Spools'. */
+      var codeCol = codeColumnAt(rawLines, li, docBrand);
+      if (codeCol) {
+        var names = codeCol.names;
+        for (var cq = 0; cq < codeCol.rows.length; cq++) {
+          var cr = codeCol.rows[cq];
+          addEntry({
+            symbol: '', brand: codeCol.brand, code: cr.code,
+            name: names && names.length === codeCol.rows.length ? names[cq] : '',
+            strands: null, stitchCount: null, skeins: cr.skeins !== null ? cr.skeins : defaultSkeins,
+            /* a 'Symbol  Backstitch  Color No.' caption row is not a
+               backstitch section: one column holds every thread */
+            kind: 'cross', blendCode: null,
+            hex: keyHexFor(codeCol.brand, cr.code), line: cr.line,
+            qty: cr.skeins !== null && codeCol.unit ? cr.skeins : undefined, qtyUnit: cr.skeins !== null && codeCol.unit ? codeCol.unit : undefined
+          });
+        }
+        if (names && names.length && names.length !== codeCol.rows.length) {
+          /* the app's miss, not the pattern's: one name or number was not
+             read. The numbers are kept; the names are not paired by guesswork. */
+          pushOnce(warnings, names.length + ' colour names but ' + codeCol.rows.length +
+            ' thread numbers were read from the text: ' + Math.abs(names.length - codeCol.rows.length) + ' ' +
+            plural(Math.abs(names.length - codeCol.rows.length), names.length > codeCol.rows.length ? 'number' : 'name') +
+            ' did not come through, so the names were not paired with the numbers (rather than put a name on the wrong thread)');
+        }
+        li = codeCol.end;
+        inBlock = false;
+        continue;
+      }
+
       var hdr = brandColumnHeader(stripChartSoup(rawLine));
       if (hdr) {
         brandBlock = true;
         altCols = hdr.cols - 1;
         headerBrand = hdr.brand;
+        headerBrands = hdr.brands.slice(1);
         continue;
+      }
+
+      /* Wave L: inside a cross-brand table, a row whose tail is exactly
+         symbol + one code per brand (+ a name) is read from that tail, so
+         chart glyphs glued in front ('9 99{{ 9{9{{ Z 3865 2 2403 natural
+         white') cannot take the code's place. */
+      if (brandBlock && altCols > 0) {
+        var tri = tripleTailRow(rawLine, altCols + 1, headerBrand, headerBrands);
+        if (tri) {
+          tri.kind = kind; tri.skeins = defaultSkeins;
+          if (tri.hex) lastRowDmc = true;
+          addEntry(tri);
+          continue;
+        }
       }
 
       if (KEY_BLOCK_BREAK_RE.test(rawLine)) inBlock = false;
@@ -4307,7 +4674,11 @@
       var dmcTable = brandBlock && headerBrand === 'DMC' && prevRowDmc &&
         nextStartsWithDmc(rawLines, li);
       var entry = parseKeyRow(rawLine, kind, brandRe, docBrand, defaultStrands,
-        inBlock || brandBlock, altCols, dmcTable);
+        inBlock || brandBlock, altCols, dmcTable, headerBrands);
+      /* wave L: a run of one digit ('6666') inside a DMC table is a row of
+         chart glyphs, never a thread */
+      if (entry && brandBlock && !entry.hex && /^(\d)\1+$/.test(entry.code)) entry = null;
+      if (entry && sectionBrand && entry.brand === 'DMC' && !entry.hex) { entry.brand = sectionBrand; entry.alt = []; }
       if (entry) {
         if (entry.hex) lastRowDmc = true;
         if (entry.symbolUnreadable) anyUnreadable = true;
@@ -4336,7 +4707,7 @@
       }
 
       var sk = sectionKindFor(rawLine);
-      if (sk) { kind = sk; queuedKinds = []; continue; }
+      if (sk) { kind = sk; queuedKinds = []; sectionBrand = sectionBrandIn(rawLine); continue; }
       /* Two legends side by side under one row of headings ('cross stitch
          Use 2 strands  backstitch Use 1 strand'), each closed by its own
          '* 1 skein in each colour': the headings say which table comes
@@ -4348,6 +4719,41 @@
 
     if (fl) flFlush();
 
+    /* Wave L: the materials line lists every thread ('Anchor Embroidery
+       Floss Spools: 1 of each color' + '0074 0041 ... 1045'). Codes the key
+       rows did not give (the extractor can lose a key's last rows in the
+       page margin) are added, marked as coming from the materials list. */
+    var mat = materialsCodes(rawLines, docBrand);
+    if (mat) {
+      var haveCodes = {}, nBrand = 0;
+      for (var hc = 0; hc < entries.length; hc++) {
+        if (entries[hc].brand === mat.brand) { haveCodes[entries[hc].code] = 1; nBrand++; }
+      }
+      if (nBrand || !entries.length) {
+        var added = 0;
+        for (var mc = 0; mc < mat.codes.length; mc++) {
+          if (haveCodes[mat.codes[mc]]) continue;
+          addEntry({ symbol: '', brand: mat.brand, code: mat.codes[mc], name: '', strands: null, stitchCount: null,
+            skeins: defaultSkeins, kind: 'cross', blendCode: null, hex: keyHexFor(mat.brand, mat.codes[mc]),
+            line: mat.line, fromMaterials: true });
+          added++;
+        }
+        /* "Floss Spools: 1 of each color": the quantity and unit the pattern prints */
+        if (mat.qty !== null && mat.unit) {
+          for (var mq = 0; mq < entries.length; mq++) {
+            if (entries[mq].brand === mat.brand && !entries[mq].qtyUnit) {
+              entries[mq].qty = mat.qty; entries[mq].qtyUnit = mat.unit;
+              if (entries[mq].skeins === null) entries[mq].skeins = mat.qty;
+            }
+          }
+        }
+        if (added) {
+          pushOnce(warnings, added + ' ' + plural(added, 'thread') + ' came from the materials list, not the key\'s rows: ' +
+            'check ' + plural(added, 'its', 'their') + ' symbol and stitch type on the key');
+        }
+      }
+    }
+
     /* Zip the detached columns back onto the rows they belonged to. The
        marks that were read off the front of a legend row go last, because
        by then the column they sit beside is the only one still open. */
@@ -4357,7 +4763,7 @@
     /* '* 1 skein in each colour' fills in every row that had no number. */
     if (defaultSkeins !== null) {
       for (var de = 0; de < entries.length; de++) {
-        if (entries[de].skeins === null) entries[de].skeins = defaultSkeins;
+        if (entries[de].skeins === null) { entries[de].skeins = defaultSkeins; if (!entries[de].qtyUnit) { entries[de].qty = defaultSkeins; entries[de].qtyUnit = 'skein'; } }
       }
     }
 
@@ -4366,11 +4772,25 @@
       /* The rows were decided with the pre-2017 table (keyHexFor); the
          2017 colours (DMC 1-35) get their approximate swatch here. */
       if (e.hex === null) e.hex = hexFor(e.brand, e.code);
+      /* Wave L: where the colour came from. 'dmc-table' (the app's DMC
+         list), 'pattern-dmc' (a non-DMC row whose DMC equivalent the pattern
+         itself prints), or null: not known (shown as such, never guessed). */
+      if (e.hex !== null) e.hexFrom = 'dmc-table';
+      else if (e.alt) {
+        for (var ae = 0; ae < e.alt.length && e.hex === null; ae++) {
+          if (e.alt[ae].brand === 'DMC' && e.alt[ae].code && hexFor('DMC', e.alt[ae].code)) {
+            e.hex = hexFor('DMC', e.alt[ae].code);
+            e.hexFrom = 'pattern-dmc';
+          }
+        }
+      }
+      if (e.hex === null) e.hexFrom = null;
       if (e.hex === null && (e.brand === 'DMC' || e.brand === '')) {
         if (/^4\d{3}$/.test(e.code)) pushOnce(warnings, 'variegated colours are approximate on screen');
         else pushOnce(warnings, 'no colour data for ' + (e.brand || 'DMC') + ' ' + e.code);
       } else if (e.hex === null && e.brand) {
-        pushOnce(warnings, 'no colour data for ' + e.brand + ' threads');
+        pushOnce(warnings, 'no colour data for ' + e.brand + ' threads: the app has no ' + e.brand +
+          ' colour list and the key text gives no DMC equivalent, so those rows show “colour not known”');
       }
     }
     if (anyUnreadable) pushOnce(warnings, 'symbols unreadable');
@@ -4455,6 +4875,8 @@
       }
     }
 
+    /* wave L: what the pattern itself printed, before anything is worked out */
+    var overPrinted = result.fabric.over !== null, countPrinted = result.fabric.count !== null;
     /* '5,5 pts/cm' is the metric way of writing the fabric count. */
     if (result.fabric.count === null) {
       for (i = 0; i < rawLines.length; i++) {
@@ -4570,6 +4992,21 @@
 
     /* stitchesUsed */
     result.stitchesUsed = stitchesUsedFrom(raw, rawLines);
+
+    /* Wave L (round 4): where each setting came from, so the review can say
+       "the app's usual: the pattern does not say" instead of showing a
+       default as a fact. 'pattern' = printed; 'worked-out' = inferred from
+       other printed numbers (HPI, a doubled finished size, pts/cm);
+       'app' = the app's usual (2 strands, 1 for backstitch, over one). */
+    result.from = {
+      strands: strandHint !== null ? 'pattern' : 'app',
+      bsStrands: bsHint !== null ? 'pattern' : 'app',
+      knotStrands: knotHint !== null ? 'pattern' : 'app',
+      fabricCount: countPrinted ? 'pattern' : (result.fabric.count !== null ? 'worked-out' : 'app'),
+      over: overPrinted ? 'pattern' : (result.fabric.over !== null ? 'worked-out' : 'app')
+    };
+    /* ... and what the pattern says it contains, before any chart is read */
+    result.mentions = mentionsIn(rawLines);
 
     /* title / designer: only from an explicit label, we never guess */
     for (i = 0; i < rawLines.length; i++) {
@@ -4709,7 +5146,7 @@
 
   var THREAD_WORD_RE =/^(?:cotton|coton|mouline|mouliné|stranded|floss|perle|pearl|retors|embroidery|special|art\.?)$/i;
 
-  function parseKeyRow(rawLine, kind, brandRe, docBrand, defaultStrands, inBlock, altCols, dmcTable) {
+  function parseKeyRow(rawLine, kind, brandRe, docBrand, defaultStrands, inBlock, altCols, dmcTable, altBrands) {
     var cleaned = cleanKeyLine(rawLine);
     if (!cleaned) return null;
     if (cleaned.length > 160) return null;
@@ -4815,9 +5252,11 @@
     /* The equivalents columns a cross-brand header promised: drop that many
        code-shaped tokens straight after the primary code. They are the same
        colour in another brand, never a count and never part of the name. */
-    var dropped = 0;
+    var dropped = 0, alt = [];
     while (dropped < altCols && rest.length && CODE_TOKEN_RE.test(rest[0])) {
-      rest.shift();
+      var altCode = rest.shift();
+      /* wave L: the pattern's own equivalents, kept with their brand */
+      if (Array.isArray(altBrands) && altBrands[dropped]) alt.push({ brand: altBrands[dropped], code: altCode });
       dropped++;
     }
     /* A row that stops short of the table's columns, with nothing after its
@@ -4907,7 +5346,8 @@
       hex: hex,
       line: String(rawLine).trim(),
       symbolUnreadable: unreadable,
-      altOwed: altOwed
+      altOwed: altOwed,
+      alt: alt
     };
   }
 
@@ -4964,6 +5404,9 @@
      that is really a measurement ('5.9 x 8.2"', '15 x 21 cm'). */
   var NOT_A_MEASURE = '(?![.,]\\d)(?!\\s*(?:cm|mm|in\\b|inch|["”″\']))';
   var DESIGN_SIZE_RES = [
+    /* wave L: magazines mark each number: "Max stitch count 40 (h) x 79 (w)" or "79 (w) x 40 (h)" */
+    { re: /\b(\d{1,4})\s*\(\s*h(?:igh)?\s*\)\s*(?:x|×|by)\s*(\d{1,4})\s*\(\s*w(?:ide)?\s*\)/i, w: 2, h: 1 },
+    { re: /\b(\d{1,4})\s*\(\s*w(?:ide)?\s*\)\s*(?:x|×|by)\s*(\d{1,4})\s*\(\s*h(?:igh)?\s*\)/i, w: 1, h: 2 },
     { re: /stitch(?:es)?\s*count\s*:?\s*(\d+)\s*(?:w|x|×|wide|by)\s*(\d+)/i, w: 1, h: 2 },
     { re: /(\d+)\s*(?:w|wide)\s*(?:x|×|by)\s*(\d+)\s*(?:h|high)/i, w: 1, h: 2 },
     { re: /design\s*(?:area|size)\s*:?\s*(\d+)\s*(?:x|×)\s*(\d+)/i, w: 1, h: 2 },
@@ -4985,7 +5428,7 @@
       var m = spec.re.exec(s);
       if (!m) continue;
       var w = parseInt(m[spec.w], 10), h = parseInt(m[spec.h], 10);
-      if (i >= 4 && !(w > 0 && h > 0)) continue;
+      if (i >= 6 && !(w > 0 && h > 0)) continue;
       return { w: w, h: h };
     }
     return null;
@@ -5019,6 +5462,32 @@
     { name: 'bead', re: /\bbeads?\b/i },
     { name: 'long stitch', re: /long\s*stitch/i }
   ];
+
+  /* Wave L (round 4): the stitch kinds a pattern says it contains, with the
+     line that says so ("Contains fractionals", "Backstitch in one strand",
+     "French knots in two strands", "Mill Hill seed beads"). */
+  var MENTIONS = [
+    { what: 'fractionals', re: /\bfractionals?\b|fractional\s*stitch|three[\s-]*quarter\s*stitch|3\/4\s*stitch|¾\s*stitch|quarter\s*stitch/i },
+    { what: 'half stitches', re: /\bhalf\s*(?:cross\s*)?stitch/i },
+    { what: 'backstitch', re: /\bback\s*stitch|backstitch/i },
+    { what: 'french knots', re: /french\s*knots?/i },
+    { what: 'beads', re: /\bbeads?\b|seed\s*beads/i },
+    { what: 'long stitch', re: /long\s*stitch/i }
+  ];
+  function mentionsIn(rawLines) {
+    var out = [];
+    for (var k = 0; k < MENTIONS.length; k++) {
+      for (var i = 0; i < rawLines.length; i++) {
+        var t = String(rawLines[i] || '').trim();
+        if (t.length > 120 || !MENTIONS[k].re.test(t)) continue;
+        /* chart glyphs glued onto the line are left out of the quote */
+        var clean = t.split(/\s+/).filter(function (w) { return !nameIsSoup(w) && !/^[^A-Za-z0-9]+$/.test(w); }).join(' ');
+        out.push({ what: MENTIONS[k].what, line: clean || t });
+        break;
+      }
+    }
+    return out;
+  }
 
   function stitchesUsedFrom(raw, rawLines) {
     var scope = null;
@@ -5546,7 +6015,9 @@
     fill: 22, eoFill: 23, fillStroke: 24, eoFillStroke: 25, closeFillStroke: 26,
     closeEOFillStroke: 27, stroke: 20, closeStroke: 21,
     moveTo: 13, lineTo: 14, curveTo: 15, curveTo2: 16, curveTo3: 17, closePath: 18,
-    setLineWidth: 2, setStrokeRGBColor: 58, setStrokeGray: 56, setStrokeCMYKColor: 60
+    setLineWidth: 2, setStrokeRGBColor: 58, setStrokeGray: 56, setStrokeCMYKColor: 60,
+    /* wave L */
+    setGState: 9, paintFormXObjectBegin: 74, paintFormXObjectEnd: 75
   };
 
   function pdfOps() {
@@ -5577,7 +6048,7 @@
   var SIG_FAR = 16;       // maskNear: further than this is not the legend's symbol
 
   /** Polygons (flat [x,y,...] in page space) of one constructPath. */
-  function pathPolys(codes, co, ctm, OPS) {
+  function pathPolys(codes, co, ctm, OPS, minPts) {
     var polys = [], cur = null, j = 0;
     function pt(x, y) {
       cur.push(x * ctm[0] + y * ctm[2] + ctm[4], x * ctm[1] + y * ctm[3] + ctm[5]);
@@ -5589,6 +6060,7 @@
         j += 4;
         cur = [];
         pt(rx, ry); pt(rx + rw, ry); pt(rx + rw, ry + rh); pt(rx, ry + rh);
+        if (minPts === 2) pt(rx, ry);       /* wave L: a stroked box has its fourth side */
         polys.push(cur); cur = null;
       } else if (c === OPS.moveTo) {
         cur = []; polys.push(cur); pt(co[j], co[j + 1]); j += 2;
@@ -5602,11 +6074,13 @@
         if (!cur) { cur = []; polys.push(cur); }
         pt(co[j], co[j + 1]); pt(co[j + 2], co[j + 3]); j += 4;
       } else if (c === OPS.closePath) {
+        if (minPts === 2 && cur && cur.length >= 4) cur.push(cur[0], cur[1]);
         cur = null;
       }
     }
     var out = [];
-    for (var p = 0; p < polys.length; p++) if (polys[p].length >= 6) out.push(polys[p]);
+    var minLen = (minPts || 3) * 2;   /* wave L: a stroked line has two points */
+    for (var p = 0; p < polys.length; p++) if (polys[p].length >= minLen) out.push(polys[p]);
     return out;
   }
 
@@ -5815,6 +6289,7 @@
     /* wave K: every filled shape (for the cell symbols and the key swatches)
        and every stroked straight segment (for backstitch), in page space */
     var shapes = [], segs = [], stroke = '000000', lw = 1, lwStack = [];
+    var pendSegs = [];
     var FILLS = {}, STROKES = {};
     FILLS[OPS.fill] = FILLS[OPS.eoFill] = FILLS[OPS.fillStroke] = FILLS[OPS.eoFillStroke] = 1;
     FILLS[OPS.closeFillStroke] = FILLS[OPS.closeEOFillStroke] = 1;
@@ -5845,8 +6320,29 @@
               rect: a[0].length === 1 && a[0][0] === OPS.rectangle, curve: curve });
           }
         }
+        /* wave L: a path built in several constructPath ops before one
+           stroke (magazine backstitch, ruled grids) is stroked as a whole */
+        if (wantSegs && paint === OPS.constructPath) {
+          var pq = i + 1;
+          while (pq < fns.length && fns[pq] === OPS.constructPath) pq++;
+          if (STROKES[fns[pq]]) {
+            pendSegs.push(pathPolys(a[0], a[1], ctm, OPS, 2));
+          }
+        }
+        if (wantSegs && STROKES[paint] && pendSegs.length) {
+          var scale0 = Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1;
+          for (var pp0 = 0; pp0 < pendSegs.length; pp0++) {
+            for (var pl0 = 0; pl0 < pendSegs[pp0].length; pl0++) {
+              var L0 = pendSegs[pp0][pl0];
+              for (var lk0 = 0; lk0 + 3 < L0.length; lk0 += 2) {
+                segs.push({ x1: L0[lk0], y1: L0[lk0 + 1], x2: L0[lk0 + 2], y2: L0[lk0 + 3], hex: stroke, width: lw * scale0 });
+              }
+            }
+          }
+          pendSegs = [];
+        }
         if (wantSegs && STROKES[paint]) {
-          var lp = pathPolys(a[0], a[1], ctm, OPS);
+          var lp = pathPolys(a[0], a[1], ctm, OPS, 2);
           var scale = Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1;
           for (var li = 0; li < lp.length; li++) {
             var L = lp[li];
@@ -5860,6 +6356,15 @@
         stroke = colourOf(f, a, OPS);
       } else if (f === OPS.setLineWidth) {
         lw = num(a[0], 1);
+      }
+      /* wave L: form XObjects carry their own matrix; ExtGState its line width */
+      if (f === OPS.paintFormXObjectBegin && OPS.paintFormXObjectBegin !== undefined) {
+        stack.push(ctm.slice()); lwStack.push(lw);
+        if (a && a[0] && a[0].length === 6) ctm = mulCtm([a[0][0], a[0][1], a[0][2], a[0][3], a[0][4], a[0][5]], ctm);
+      } else if (f === OPS.paintFormXObjectEnd && OPS.paintFormXObjectEnd !== undefined) {
+        if (stack.length) ctm = stack.pop(); if (lwStack.length) lw = lwStack.pop();
+      } else if (f === OPS.setGState && OPS.setGState !== undefined && a && a[0]) {
+        for (var gq = 0; gq < a[0].length; gq++) if (a[0][gq] && a[0][gq][0] === 'LW') lw = num(a[0][gq][1], lw);
       }
       if (f === OPS.save) { stack.push(ctm.slice()); lwStack.push(lw); }
       else if (f === OPS.restore) { if (stack.length) ctm = stack.pop(); if (lwStack.length) lw = lwStack.pop(); }
@@ -7033,7 +7538,7 @@
     function step(n) {
       if (n > last || stopped) return Promise.resolve();
       if (now() > budget) { pushOnce(warnings, 'gave up after ' + Math.round(budget / 1000) + ' seconds'); stopped = true; return Promise.resolve(); }
-      if (typeof opts.cancelled === 'function' && opts.cancelled()) { stopped = true; return Promise.resolve(); }
+      if ((typeof opts.cancelled === 'function' && opts.cancelled()) || (opts.signal && (opts.signal.aborted || opts.signal.cancelled))) { stopped = true; pushOnce(warnings, 'Stopped.'); return Promise.resolve(); }
       if (typeof opts.onProgress === 'function') {
         try { opts.onProgress(n - first + 1, last - first + 1); } catch (e) { /* ignore */ }
       }
@@ -7235,6 +7740,7 @@
         var pe = normalizePaletteEntry({
           i: i, symbol: en.symbol || '', brand: en.brand || 'DMC', code: en.code,
           name: en.name || '', hex: en.hex || null,
+          hexFrom: en.hexFrom, alt: en.alt, fromMaterials: en.fromMaterials, qty: en.qty, qtyUnit: en.qtyUnit,
           strands: en.strands || (key && key.strandsDefault) || 2,
           kind: en.kind || 'cross',
           /* the chart's own count for a cell colour (0 when the chart has
@@ -8454,7 +8960,8 @@
       var ki = nearestOf(bead ? { bead: 1, knot: 1 } : { knot: 1, bead: 1 }, c.hex);
       var cx = snap(num(c.x, 0)), cy = snap(num(c.y, 0));
       if (ki < 0) { out.unmatched.push({ type: bead ? 'bead' : 'knot', x: cx, y: cy, hex: c.hex }); continue; }
-      out.knots.push({ x: cx, y: cy, i: ki, t: palette[ki].kind === 'bead' || bead ? 'bead' : 'knot' });
+      /* wave L: the key row says knot or bead; the dot's size only decides when it says neither */
+      out.knots.push({ x: cx, y: cy, i: ki, t: palette[ki].kind === 'bead' ? 'bead' : palette[ki].kind === 'knot' ? 'knot' : (bead ? 'bead' : 'knot') });
     }
     var polys = Array.isArray(g.polys) ? g.polys : [];
     for (i = 0; i < polys.length; i++) {
@@ -9279,7 +9786,7 @@
     var palette = [], placeholders = [], classPal = [];
     for (i = 0; i < entries.length; i++) {
       var en2 = entries[i];
-      var pe = normalizePaletteEntry({ i: i, symbol: en2.symbol || '', brand: en2.brand || 'DMC', code: en2.code, name: en2.name || '',
+      var pe = normalizePaletteEntry({ i: i, symbol: en2.symbol || '', brand: en2.brand || 'DMC', code: en2.code, name: en2.name || '', hexFrom: en2.hexFrom, alt: en2.alt, fromMaterials: en2.fromMaterials, qty: en2.qty, qtyUnit: en2.qtyUnit,
         hex: en2.hex || null, strands: en2.strands || (key && key.strandsDefault) || 2, kind: en2.kind || 'cross',
         stitchCount: 0, skeins: en2.skeins || 0 }, i, (key && key.strandsDefault) || 2);
       if (typeof en2.stitchCount === 'number' && en2.stitchCount > 0) pe.keyCount = en2.stitchCount;
@@ -9359,6 +9866,1527 @@
   }
 
   /* ---- end of wave K section ---- */
+
+  /* ================================================================== *
+   * Wave L. Charts set in a symbol font over tinted squares (The World of
+   * Cross Stitching / Gathered magazine charts): one glyph per stitch in a
+   * symbol font, the square under it filled with a tint of the thread, the
+   * key printing the same glyph over the same tint, backstitch as stroked
+   * lines, French knots as filled dots, fractionals as small glyphs and
+   * half-square triangles. Two independent witnesses per square (glyph and
+   * tint) are matched to the key, and they must agree.
+   * docs/wave-l/api/xs-core.md §2–3.
+   * ================================================================== */
+
+  function baseFontName(name) { return String(name || '').replace(/^[A-Z]{6}\+/, ''); }
+
+  /** Rounded value -> count, and its mode. */
+  function modeOf(vals, step) {
+    var m = {};
+    for (var i = 0; i < vals.length; i++) { var k = Math.round(vals[i] / step) * step; m[k] = (m[k] || 0) + 1; }
+    return modeKey(m);
+  }
+
+  function hexNear(a, b, tol) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    var la = hexToLab(a), lb = hexToLab(b);
+    return !!la && !!lb && deltaE2000(la, lb) <= (tol || 3);
+  }
+
+  /**
+   * symbolChartFromPage(pg, key, opts) -> SymbolTile | null  (pure; the
+   * PDF plumbing is readSymbolChart's)
+   *   pg = { items:[{ s, x, y, w, size, font }],   // single-character text items (PDF space, y up)
+   *          shapes:[{ x0,y0,x1,y1, hex, rect, curve, polys }],   // filled shapes (collectRects)
+   *          segs:[{ x1,y1,x2,y2, hex, width }] }               // stroked segments
+   *   key = parseKey() result (entries with `symbol`)
+   */
+  function symbolChartFromPage(pg, key, opts) {
+    opts = isObj(opts) ? opts : {};
+    var items = Array.isArray(pg && pg.items) ? pg.items : [];
+    var shapes = Array.isArray(pg && pg.shapes) ? pg.shapes : [];
+    var segs = Array.isArray(pg && pg.segs) ? pg.segs : [];
+    var entries = isObj(key) && Array.isArray(key.entries) ? key.entries : [];
+    var i, j;
+    /* the chart's glyph size: the commonest size among single glyphs */
+    var sizes = [];
+    for (i = 0; i < items.length; i++) if (items[i].s && items[i].s.length === 1) sizes.push(items[i].size);
+    var sm = modeOf(sizes, 0.1);
+    if (!(sm.value > 0) || sm.votes < 12) return null;
+    var gS = sm.value;
+    var chartG = [], small = [], big = [];
+    for (i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it.s || it.s.length !== 1 || /\s/.test(it.s) || it.keyRow) continue;
+      if (Math.abs(it.size - gS) <= gS * 0.08) chartG.push(it);
+      else if (it.size < gS * 0.75 && it.size > gS * 0.25) small.push(it);
+      else if (it.size >= gS * 1.3) big.push(it);
+    }
+    if (chartG.length < 12) return null;
+    /* the pitch: the commonest step between neighbouring glyph centres */
+    var cxs = [], cys = [], gaps = [];
+    function cen(g) { return { x: g.x + (g.w > 0 ? g.w : g.size) / 2, y: g.y + g.size * 0.35 }; }
+    var byRow = {};
+    for (i = 0; i < chartG.length; i++) {
+      var c0 = cen(chartG[i]);
+      cxs.push(c0.x); cys.push(c0.y);
+      var rk = Math.round(c0.y * 2) / 2;
+      (byRow[rk] = byRow[rk] || []).push(c0.x);
+    }
+    for (var rk2 in byRow) {
+      if (!byRow.hasOwnProperty(rk2)) continue;
+      var xs = byRow[rk2].sort(function (a, b) { return a - b; });
+      for (j = 1; j < xs.length; j++) if (xs[j] - xs[j - 1] > gS * 0.5) gaps.push(xs[j] - xs[j - 1]);
+    }
+    var pm = modeOf(gaps, 0.02);
+    var pitch = num(opts.pitch, 0) || pm.value || gS;
+    /* the ruled grid's lines fix the origin when there are any */
+    var vx = [], hy = [];
+    for (i = 0; i < segs.length; i++) {
+      var sg = segs[i], len = Math.abs(sg.x2 - sg.x1) + Math.abs(sg.y2 - sg.y1);
+      if (len < pitch * 3) continue;
+      if (Math.abs(sg.x1 - sg.x2) < 0.01) vx.push(sg.x1);
+      else if (Math.abs(sg.y1 - sg.y2) < 0.01) hy.push(sg.y1);
+    }
+    var fx = vx.length >= 6 ? combFit(vx, pitch) : null;
+    if (fx && Math.abs(fx.pitch - pitch) < pitch * 0.05 && fx.strength > 0.6) pitch = fx.pitch;
+    var ox = fx && fx.strength > 0.6 ? fx.origin : null;
+    var fy = hy.length >= 6 ? phaseFit(hy, pitch) : null;
+    var oy = fy && fy.strength > 0.6 ? fy.origin : null;
+    /* without lines: from the glyph centres (each sits mid-square) */
+    if (ox === null) { var px0 = phaseFit(cxs, pitch); ox = px0 ? px0.origin - pitch / 2 : 0; }
+    if (oy === null) { var py0 = phaseFit(cys, pitch); oy = py0 ? py0.origin - pitch / 2 : 0; }
+    function colOf(x) { return (x - ox) / pitch; }
+    function rowUp(y) { return (y - oy) / pitch; }
+    /* glyphs -> lattice squares */
+    var cellsMap = {}, c1 = Infinity, c2 = -Infinity, r1 = Infinity, r2 = -Infinity, off = 0;
+    var ids = [], idIndex = {}, idChar = [];
+    for (i = 0; i < chartG.length; i++) {
+      var g = chartG[i], cc = cen(g);
+      var fc = colOf(cc.x), fr = rowUp(cc.y);
+      var ci = Math.floor(fc), ri = Math.floor(fr);
+      if (Math.abs(fc - ci - 0.5) > 0.4 || Math.abs(fr - ri - 0.5) > 0.45) { off++; continue; }
+      var id = baseFontName(g.font) + '\u0001' + g.s;
+      if (!idIndex.hasOwnProperty(id)) { idIndex[id] = ids.length; ids.push(id); idChar.push(g.s); }
+      cellsMap[ci + ',' + ri] = idIndex[id];
+      if (ci < c1) c1 = ci; if (ci > c2) c2 = ci; if (ri < r1) r1 = ri; if (ri > r2) r2 = ri;
+    }
+    if (!(c2 >= c1) || !(r2 >= r1)) return null;
+    var W = c2 - c1 + 1, H = r2 - r1 + 1;
+    if (W * H > 4000000) return null;
+    function cellX(x) { return colOf(x) - c1; }               // chart cells, x right
+    function cellY(y) { return (r2 + 1) - rowUp(y); }          // chart cells, y down from the top
+    /* §5: the ruled grid's extent and its ruler numbers, for joining pages.
+       A ruler number sits on a grid line; magazine rulers count out from
+       the centre arrow both ways (60 … 10 ▼ 10 … 60), plain ones from 1. */
+    /* the grid's edges: where its lines end (the median end, so a page
+       rule or a box elsewhere does not stretch it) */
+    var vTop = [], vBot = [], hL = [], hR = [];
+    for (i = 0; i < segs.length; i++) {
+      var sv = segs[i], lv = Math.abs(sv.x2 - sv.x1) + Math.abs(sv.y2 - sv.y1);
+      if (lv < pitch * 3) continue;
+      if (Math.abs(sv.x1 - sv.x2) < 0.01) { vTop.push(Math.max(sv.y1, sv.y2)); vBot.push(Math.min(sv.y1, sv.y2)); }
+      else if (Math.abs(sv.y1 - sv.y2) < 0.01) { hL.push(Math.min(sv.x1, sv.x2)); hR.push(Math.max(sv.x1, sv.x2)); }
+    }
+    function median(a) { if (!a.length) return NaN; a = a.slice().sort(function (p, q) { return p - q; }); return a[a.length >> 1]; }
+    var gx0 = median(hL), gx1 = median(hR), gy0 = median(vBot), gy1 = median(vTop);
+    var chartFonts = {};
+    for (i = 0; i < chartG.length; i++) chartFonts[chartG[i].font] = 1;
+    var rulers = { cols: [], rows: [], gridTop: null };
+    if (gx1 > gx0 && gy1 > gy0) {
+      rulers.gridTop = (r2 + 1) - Math.round(rowUp(gy1));
+      var nums = Array.isArray(pg.keyItems) ? pg.keyItems : [];
+      var topN = [], leftN = [];
+      for (i = 0; i < nums.length; i++) {
+        var nu = nums[i];
+        if (!/^\d{1,3}$/.test(nu.s) || chartFonts[nu.font]) continue;
+        var nxc = nu.x + (nu.w > 0 ? nu.w : nu.size * 0.5 * nu.s.length) / 2, nyc = nu.y + nu.size * 0.35;
+        if (nu.y > gy1 && nu.y < gy1 + pitch * 4 && nxc > gx0 - pitch && nxc < gx1 + pitch) topN.push({ v: +nu.s, at: nxc });
+        else if (nxc < gx0 && nxc > gx0 - pitch * 6 && nyc > gy0 - pitch && nyc < gy1 + pitch) leftN.push({ v: +nu.s, at: nyc });
+      }
+      var signed = function (list, desc) {
+        list.sort(function (a, b) { return desc ? b.at - a.at : a.at - b.at; });
+        /* a V: values fall to the centre, then rise again */
+        var lowest = 0;
+        for (var q = 1; q < list.length; q++) if (list[q].v < list[lowest].v) lowest = q;
+        var out = [];
+        for (q = 0; q < list.length; q++) {
+          var falling = lowest > 0 && (q < lowest || (q === lowest &&
+            (lowest === list.length - 1 || list[lowest + 1].v === list[lowest].v)));
+          out.push({ v: falling ? -list[q].v : list[q].v, at: list[q].at });
+        }
+        return out;
+      };
+      signed(topN, false).forEach(function (n) { rulers.cols.push({ v: n.v, line: Math.round(colOf(n.at)) - c1 }); });
+      signed(leftN, true).forEach(function (n) { rulers.rows.push({ v: n.v, line: (r2 + 1) - Math.round(rowUp(n.at)) }); });
+    }
+    /* the tint under each square: the topmost filled rectangle at its centre */
+    var fill = new Array(W * H);
+    for (i = 0; i < shapes.length; i++) {
+      var sh = shapes[i];
+      if (!sh.rect) continue;
+      var a0 = Math.ceil(colOf(sh.x0) - 0.5), a1 = Math.floor(colOf(sh.x1) - 0.5);
+      var b0 = Math.ceil(rowUp(sh.y0) - 0.5), b1 = Math.floor(rowUp(sh.y1) - 0.5);
+      if (a1 - a0 + 1 > W * 0.6 && b1 - b0 + 1 > H * 0.6) continue;     // a background
+      for (var ry = Math.max(b0, r1); ry <= Math.min(b1, r2); ry++) {
+        for (var rx = Math.max(a0, c1); rx <= Math.min(a1, c2); rx++) fill[(r2 - ry) * W + (rx - c1)] = sh.hex;
+      }
+    }
+    /* the key: each row's glyph and swatch tint (keyMarks, over every page) */
+    var swatch = [], keyChar = [];
+    var km = isObj(opts.keyMarks) ? opts.keyMarks : null;
+    for (i = 0; i < entries.length; i++) {
+      swatch.push(km && km.swatch[i] ? km.swatch[i] : null);
+      keyChar.push(km && km.chars[i] ? km.chars[i] : str(entries[i].symbol, ''));
+    }
+    /* per class: its squares, and the tint they carry */
+    var counts = [], tints = [];
+    for (i = 0; i < ids.length; i++) { counts.push(0); tints.push({}); }
+    for (var k in cellsMap) {
+      if (!cellsMap.hasOwnProperty(k)) continue;
+      var p = k.split(','), x = +p[0] - c1, y = r2 - +p[1], cl = cellsMap[k];
+      counts[cl]++;
+      var th = fill[y * W + x] || 'none';
+      tints[cl][th] = (tints[cl][th] || 0) + 1;
+    }
+    var isCross = function (e) { return CHECK_KINDS[e.kind || 'cross']; };
+    var classTint = [];
+    var classTo = [], how = [], unresolved = [], verify = { cells: 0, agree: 0, disagree: 0, noTint: 0 };
+    for (i = 0; i < ids.length; i++) {
+      var tm = modeKey(tints[i]), tint = tm.value === null ? null : String(Object.keys(tints[i]).reduce(function (a, b) { return tints[i][a] >= tints[i][b] ? a : b; }));
+      var byChar = [], byTint = [];
+      for (var e = 0; e < entries.length; e++) {
+        if (!isCross(entries[e])) continue;
+        if (keyChar[e] && keyChar[e] === idChar[i]) byChar.push(e);
+        if (tint && tint !== 'none' && swatch[e] && hexNear(swatch[e], tint, 2)) byTint.push(e);
+      }
+      var t = -1, hw = null, cands = [];
+      if (byChar.length === 1 && (byTint.length === 0 || byTint.indexOf(byChar[0]) >= 0)) { t = byChar[0]; hw = byTint.length ? 'symbol+colour' : 'symbol'; }
+      else if (!byChar.length && byTint.length === 1) { t = byTint[0]; hw = 'colour'; }
+      else cands = byChar.concat(byTint.filter(function (v) { return byChar.indexOf(v) < 0; }));
+      classTo.push(t); how.push(hw); classTint.push(tint);
+      if (t < 0) unresolved.push({ cls: i, cands: cands, why: byChar.length && byTint.length ? 'disagree' : (byChar.length > 1 || byTint.length > 1 ? 'tie' : 'unknown') });
+      else if (swatch[t]) {
+        for (var th2 in tints[i]) {
+          if (!tints[i].hasOwnProperty(th2)) continue;
+          verify.cells += tints[i][th2];
+          if (th2 === 'none') verify.noTint += tints[i][th2];
+          else if (hexNear(swatch[t], th2, 2)) verify.agree += tints[i][th2];
+          else verify.disagree += tints[i][th2];
+        }
+      }
+    }
+    /* fractionals set as small glyphs: one quarter of a square */
+    var partGlyphs = [];
+    for (i = 0; i < small.length; i++) {
+      var sg2 = small[i], sc = { x: sg2.x + (sg2.w > 0 ? sg2.w : sg2.size) / 2, y: sg2.y + sg2.size * 0.35 };
+      var px = cellX(sc.x), py = cellY(sc.y);
+      if (px < -0.5 || py < -0.5 || px > W + 0.5 || py > H + 0.5) continue;
+      partGlyphs.push({ x: px, y: py, s: sg2.s, font: baseFontName(sg2.font) });
+    }
+    /* backstitch, knots and half-square triangles, in chart cells */
+    var gSegs = [], circles = [], polys = [];
+    function inside(x, y) { return x >= -1 && y >= -1 && x <= W + 1 && y <= H + 1; }
+    for (i = 0; i < segs.length; i++) {
+      var s3 = segs[i], X1 = cellX(s3.x1), Y1 = cellY(s3.y1), X2 = cellX(s3.x2), Y2 = cellY(s3.y2);
+      if (!inside(X1, Y1) || !inside(X2, Y2)) continue;
+      gSegs.push({ x1: X1, y1: Y1, x2: X2, y2: Y2, hex: s3.hex, width: s3.width / pitch, len: Math.sqrt((X2 - X1) * (X2 - X1) + (Y2 - Y1) * (Y2 - Y1)) });
+    }
+    var shapeStats = {}, allSegs = {};
+    for (i = 0; i < segs.length; i++) {
+      var sk0 = segs[i].hex + ' w' + Math.round(segs[i].width * 100) / 100;
+      allSegs[sk0] = (allSegs[sk0] || 0) + 1;
+    }
+    for (i = 0; i < shapes.length; i++) {
+      var s4 = shapes[i];
+      var w4 = (s4.x1 - s4.x0) / pitch, h4 = (s4.y1 - s4.y0) / pitch;
+      var mx = cellX((s4.x0 + s4.x1) / 2), my = cellY((s4.y0 + s4.y1) / 2);
+      if (!inside(mx, my)) continue;
+      var sk1 = s4.hex + (s4.rect ? ' rect' : s4.curve ? ' curve' : ' poly') + (s4.polys ? ' p' + s4.polys.length : '') + ' ' + (w4 > 1.05 || h4 > 1.05 ? 'big' : 'small');
+      shapeStats[sk1] = (shapeStats[sk1] || 0) + 1;
+      if (s4.curve && w4 < 0.9 && h4 < 0.9 && Math.abs(w4 - h4) < 0.15) circles.push({ x: mx, y: my, r: w4 / 2, hex: s4.hex });
+      else if (!s4.rect && s4.polys && s4.polys.length === 1 && w4 <= 1.05 && h4 <= 1.05 && w4 > 0.3 && h4 > 0.3) {
+        var pp = s4.polys[0], pts = [];
+        for (var v = 0; v + 1 < pp.length; v += 2) pts.push(cellX(pp[v]), cellY(pp[v + 1]));
+        /* a closing point that repeats the first is dropped */
+        if (pts.length >= 8 && Math.abs(pts[0] - pts[pts.length - 2]) < 1e-3 && Math.abs(pts[1] - pts[pts.length - 1]) < 1e-3) pts.length -= 2;
+        polys.push({ pts: pts, hex: s4.hex });
+      }
+    }
+    return {
+      w: W, h: H, pitch: pitch, origin: { x: ox, y: oy, c1: c1, r2: r2 },
+      ids: ids, chars: idChar, counts: counts, classTo: classTo, how: how, unresolved: unresolved, classTint: classTint,
+      cellsMap: cellsMap, c1: c1, r2: r2, fill: fill, swatch: swatch, keyChar: keyChar,
+      verify: verify, off: off, partGlyphs: partGlyphs, rulers: rulers,
+      graphics: { segments: gSegs, circles: circles, polys: polys },
+      stats: { shapes: shapeStats, segs: allSegs }
+    };
+  }
+
+  /**
+   * ornamentsWithGrid(g, palette, tintPalette) -> ornamentsFromGraphics()
+   * with the grid told apart by GEOMETRY, not by colour: a ruled grid line is
+   * long (it runs the chart) or, on a grid drawn square by square, one of a
+   * run that covers most lattice lines. A short backstitch in the grid's own
+   * colour and width therefore survives (the wave K "most strokes are one
+   * colour" rule could drop a page drawn mostly in one backstitch colour).
+   */
+  function ornamentsWithGrid(g, palette, tintPalette, opts) {
+    var segs = g.segments || [], keep = [], i, dropped = 0;
+    var span = Math.max(6, Math.min(num(opts && opts.w, 0), num(opts && opts.h, 0)) * 0.5);
+    function style(s) { return s.hex + '/' + Math.round(num(s.width, 0) * 100); }
+    function onLattice(s) {
+      var vert = Math.abs(s.x1 - s.x2) < 0.02, horz = Math.abs(s.y1 - s.y2) < 0.02;
+      if (vert) return Math.abs(s.x1 - Math.round(s.x1)) < 0.06;
+      if (horz) return Math.abs(s.y1 - Math.round(s.y1)) < 0.06;
+      return false;
+    }
+    /* a grid style: one colour + width drawn as at least six lattice lines
+       spanning half the chart */
+    var longBy = {};
+    for (i = 0; i < segs.length; i++) if (onLattice(segs[i]) && segs[i].len >= span) longBy[style(segs[i])] = (longBy[style(segs[i])] || 0) + 1;
+    for (i = 0; i < segs.length; i++) {
+      var s = segs[i];
+      if (onLattice(s) && (longBy[style(s)] || 0) >= 6) { dropped++; continue; }
+      keep.push({ x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, hex: s.hex, width: 0 });
+    }
+    /* a bead is often a filled dot over a darker ring at the same spot:
+       one item per spot, the one whose colour the key names most closely */
+    var circ = g.circles || [], bySpot = {}, spots = [];
+    for (i = 0; i < circ.length; i++) {
+      var sk = Math.round(circ[i].x * 2) + ',' + Math.round(circ[i].y * 2);
+      if (!bySpot[sk]) { bySpot[sk] = []; spots.push(sk); }
+      bySpot[sk].push(circ[i]);
+    }
+    var circles = [];
+    for (i = 0; i < spots.length; i++) {
+      var grp = bySpot[spots[i]], best = grp[0], bd = Infinity;
+      if (grp.length > 1) {
+        for (var q = 0; q < grp.length; q++) {
+          var lab = hexToLab(grp[q].hex);
+          for (var pi = 0; lab && pi < palette.length; pi++) {
+            if (palette[pi].kind !== 'knot' && palette[pi].kind !== 'bead') continue;
+            var l2 = hexToLab(palette[pi].hex), dd = l2 ? deltaE2000(lab, l2) : Infinity;
+            if (dd < bd) { bd = dd; best = grp[q]; }
+          }
+        }
+      }
+      circles.push(best);
+    }
+    var o = ornamentsFromGraphics({ segments: keep, circles: circles }, palette, opts);
+    var p = ornamentsFromGraphics({ polys: g.polys }, tintPalette, { maxDE: 3 });
+    o.part = p.part;
+    /* an unmatched line lying on a grid line is a grid line in another ink
+       (the white rules inside a coloured area), not a lost backstitch */
+    var um = [];
+    for (i = 0; i < o.unmatched.length; i++) {
+      var u = o.unmatched[i];
+      if (u.type === 'back' && onLattice(u)) { o.stats.grid++; continue; }
+      um.push(u);
+    }
+    o.unmatched = um.concat(p.unmatched);
+    o.stats.grid += dropped;
+    return o;
+  }
+
+  /**
+   * Wave L: the same stop rules as XSRead (docs/wave-l/api/xs-read.md §0).
+   * pageGuard(opts, total) -> { step(pageNo, index) (throws a stop),
+   *   result(err, base) -> the plain { ok:false, reason, message } or null }
+   * signal: an AbortSignal / { aborted } / { cancelled }; budgetMs (default
+   * 60 s, checked between pages); onProgress({ phase:'pages', page, of, pct, text }).
+   */
+  function pageGuard(opts, total, what) {
+    var t0 = Date.now(), budget = clampInt(opts.budgetMs, 1000, 600000, 60000), at = 0;
+    return {
+      step: function (pn, k) {
+        at = k + 1;
+        if (opts.signal && (opts.signal.aborted || opts.signal.cancelled)) throw { xsStop: 'cancelled' };
+        if (Date.now() - t0 > budget) throw { xsStop: 'too-slow' };
+        if (typeof opts.onProgress === 'function') {
+          try { opts.onProgress({ phase: 'pages', page: pn, of: total, pct: Math.round(k / Math.max(1, total) * 100), text: 'Reading page ' + (k + 1) + ' of ' + total + '…' }); }
+          catch (e) { /* a host that throws must not stop the read */ }
+        }
+      },
+      result: function (err, base) {
+        if (!err || !err.xsStop) return null;
+        var out = base;
+        out.ok = false; out.reason = err.xsStop;
+        out.message = err.xsStop === 'cancelled' ? 'Stopped.'
+          : what + ' took longer than ' + Math.round(budget / 1000) + ' seconds and was stopped (it got to page ' + at + ' of ' + total + '). Read one page at a time, or try again.';
+        out.warnings = [out.message];
+        return out;
+      }
+    };
+  }
+  function emptyRead(source, key) {
+    return { ok: false, w: 0, h: 0, cells: new Int16Array(0), palette: null, check: null, unresolved: [], classes: 0,
+      glyphs: [], counts: [], filled: 0, colors: 0, matched: 0, warnings: [], source: source,
+      verify: null, back: [], knots: [], part: [], tiles: [], key: key || null, join: { joined: false } };
+  }
+
+  /**
+   * readSymbolChart(doc, opts) -> Promise<SymbolChartResult>
+   * opts: { key (parseKey result; if absent, read from the PDF's own key
+   *         lines), pages:[n] (default all), onProgress(page, of), signal }
+   * Result = the extractGrid / gridFromGlyphs shape (ok, w, h, cells, palette,
+   * check, unresolved, how, classes, glyphs, counts, filled, warnings) plus
+   *   source: 'symbol-pdf', verify: { cells, agree, disagree, noTint } (the
+   *   glyph and the tint as two witnesses), back / knots / part (ready for
+   *   chart.back / knots / part), ornaments: { stats, unmatched },
+   *   tiles: [{ page, w, h, x, y }], key (the key used), keyText.
+   */
+  function readSymbolChart(doc, opts) {
+    opts = isObj(opts) ? opts : {};
+    var OPS = pdfOps();
+    var n = doc && doc.numPages ? doc.numPages : 0;
+    var pages = Array.isArray(opts.pages) && opts.pages.length ? opts.pages.slice() : [];
+    if (!pages.length) for (var p = 1; p <= n; p++) pages.push(p);
+    var raw = [];
+    var chain = Promise.resolve();
+    var guard = pageGuard(opts, pages.length, 'Reading this PDF\x27s chart');
+    pages.forEach(function (pn, k) {
+      chain = chain.then(function () {
+        guard.step(pn, k);
+        return doc.getPage(pn).then(function (page) {
+          return page.getOperatorList().then(function (ol) {
+            return page.getTextContent().then(function (tc) {
+              var col = collectRects(ol, OPS, true);
+              var items = [], keyItems = [], lines = {};
+              (tc.items || []).forEach(function (it) {
+                if (!it || !it.transform) return;
+                var s = str(it.str, ''), t = s.trim();
+                if (!t) return;
+                var size = Math.abs(num(it.transform[0], 0)) || Math.abs(num(it.transform[3], 0));
+                var font = it.fontName || '';
+                try { var fo = page.commonObjs.get(font); if (fo && fo.name) font = fo.name; } catch (e) { /* not loaded */ }
+                var rec = { s: t, x: num(it.transform[4], 0), y: num(it.transform[5], 0), w: num(it.width, 0), size: size, font: font };
+                if (t.length === 1) items.push(rec);
+                keyItems.push(rec);
+              });
+              if (page.cleanup) { try { page.cleanup(); } catch (e) { /* ignore */ } }
+              raw.push({ page: pn, items: items, keyItems: keyItems, shapes: col.shapes, segs: col.segs });
+            });
+          });
+        });
+      });
+    });
+    return chain.then(function () { return symbolChartFromPages(raw, opts); }, function (err) {
+      var stop = guard.result(err, emptyRead('symbol-pdf', opts.key));
+      if (stop) return stop;
+      throw err;
+    });
+  }
+
+  /**
+   * keyTextFromItems(keyItems, { minSize }) -> text. The key's own lines,
+   * built from positioned text with the chart's small glyphs left out, so a
+   * row is never glued to a run of chart symbols (the reading-order text
+   * interleaves them on WOCS pages).
+   */
+  function keyTextFromItems(keyItems, opts) {
+    opts = isObj(opts) ? opts : {};
+    var minS = num(opts.minSize, 0);
+    var rows = [];
+    var list = (keyItems || []).filter(function (r) { return r.size >= minS; });
+    list.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i], row = null;
+      for (var k = rows.length - 1; k >= 0 && k >= rows.length - 3; k--) {
+        if (Math.abs(rows[k].y - r.y) <= Math.max(1.5, r.size * 0.3)) { row = rows[k]; break; }
+      }
+      if (!row) { row = { y: r.y, parts: [] }; rows.push(row); }
+      row.parts.push(r);
+    }
+    var outLines = [], tableX = null, sideLines = [];
+    rows.forEach(function (row) {
+      row.parts.sort(function (a, b) { return a.x - b.x; });
+      var whole = row.parts.map(function (r) { return r.s; }).join(' ');
+      /* a table's header row: kept whole, and it says where the table's
+         left edge is; below it, text left of that edge (a side column of
+         the page on the same line) is a line of its own */
+      if (wideKeyHeader(whole) || brandColumnHeader(whole)) { tableX = row.parts[0].x; outLines.push(whole); return; }
+      var parts = row.parts;
+      if (tableX !== null) {
+        var side = parts.filter(function (r) { return r.x < tableX - 2; });
+        if (side.length) {
+          sideLines.push(side.map(function (r) { return r.s; }).join(' '));
+          parts = parts.filter(function (r) { return r.x >= tableX - 2; });
+          if (!parts.length) return;
+        }
+      }
+      /* a wide gap is another column of the page (a sidebar box beside the
+         key): it becomes a line of its own, after the key's */
+      var cur = [], segsOut = [];
+      for (var q = 0; q < parts.length; q++) {
+        var pt = parts[q], prev = cur[cur.length - 1];
+        /* ...unless what follows is the row's numbers (a wide table: 'Light
+           Sand' ... '2000' ... '1' is one row) */
+        if (prev && pt.x - (prev.x + (prev.w > 0 ? prev.w : prev.size * 0.6 * prev.s.length)) > Math.max(25, prev.size * 4) &&
+            !/^\d/.test(pt.s)) {
+          segsOut.push(cur); cur = [];
+        }
+        cur.push(pt);
+      }
+      if (cur.length) segsOut.push(cur);
+      for (q = 0; q < segsOut.length; q++) outLines.push(segsOut[q].map(function (r) { return r.s; }).join(' '));
+    });
+    return outLines.concat(sideLines).join('\n');
+  }
+
+  /**
+   * findKeyMarks(pages, key) -> { swatch:[hex|null], chars:[glyph|''], page:[n|0] }
+   * Each key row is found by its code on the page (with its printed
+   * equivalents beside it when it has any, so a ruler number '30' is never a
+   * row); the single glyph left of it on the same line is the row's symbol
+   * (and is marked `keyRow` so it never counts as a chart square), and the
+   * small filled square under that glyph is the row's tint.
+   */
+  function findKeyMarks(raw, key) {
+    var entries = key && Array.isArray(key.entries) ? key.entries : [];
+    var out = { swatch: [], chars: [], page: [] };
+    for (var e = 0; e < entries.length; e++) {
+      out.swatch.push(null); out.chars.push(''); out.page.push(0);
+      var code = str(entries[e].code, '').toLowerCase();
+      if (!code) continue;
+      var alt0 = entries[e].alt && entries[e].alt[0] && entries[e].alt[0].code ? String(entries[e].alt[0].code).toLowerCase() : '';
+      for (var p = 0; p < raw.length && !out.page[e]; p++) {
+        var ki = raw[p].keyItems, items = raw[p].items, shapes = raw[p].shapes;
+        for (var j = 0; j < ki.length; j++) {
+          var it = ki[j];
+          if (it.s.toLowerCase() !== code || it.usedRow) continue;
+          var tol = Math.max(1, it.size * 0.5);
+          if (alt0) {
+            var hasAlt = false;
+            for (var k = 0; k < ki.length && !hasAlt; k++) {
+              if (ki[k] !== it && Math.abs(ki[k].y - it.y) < tol && ki[k].x > it.x && ki[k].x - it.x < it.size * 12 && ki[k].s.toLowerCase() === alt0) hasAlt = true;
+            }
+            if (!hasAlt) continue;
+          }
+          /* the row's symbol: the nearest single glyph to the left */
+          var best = null, bd = Infinity;
+          for (k = 0; k < items.length; k++) {
+            var g = items[k];
+            if (Math.abs(g.y - it.y) > tol + g.size * 0.3 || g.x >= it.x) continue;
+            var dx = it.x - g.x;
+            if (dx < it.size * 10 && dx < bd) { bd = dx; best = g; }
+          }
+          out.page[e] = raw[p].page;
+          it.usedRow = true;
+          var kindE = entries[e].kind || 'cross';
+          if (kindE === 'back') {
+            /* a backstitch row: the line drawn left of the code is its ink */
+            var segs = raw[p].segs || [];
+            for (k = 0; k < segs.length; k++) {
+              var sg = segs[k], my = (sg.y1 + sg.y2) / 2, mx = (sg.x1 + sg.x2) / 2;
+              if (Math.abs(my - (it.y + it.size * 0.35)) < it.size && mx < it.x && it.x - mx < it.size * 10 &&
+                  Math.abs(sg.x2 - sg.x1) > it.size) { out.swatch[e] = sg.hex; break; }
+            }
+            break;
+          }
+          if (!best) break;
+          best.keyRow = true;
+          out.chars[e] = best.s;
+          var bx = best.x + (best.w > 0 ? best.w : best.size) / 2, by = best.y + best.size * 0.35;
+          if (kindE === 'knot' || kindE === 'bead') {
+            /* a knot / bead row: the dot drawn there (its fill is the ink the chart uses) */
+            for (k = shapes.length - 1; k >= 0; k--) {
+              var sc = shapes[k];
+              if (sc.curve && Math.abs((sc.x0 + sc.x1) / 2 - bx) < best.size * 1.2 && Math.abs((sc.y0 + sc.y1) / 2 - by) < best.size * 1.2 &&
+                  (sc.x1 - sc.x0) < best.size * 2.5) { out.swatch[e] = sc.hex; break; }
+            }
+            if (out.swatch[e]) break;
+          }
+          for (k = shapes.length - 1; k >= 0; k--) {
+            var s = shapes[k];
+            if (s.rect && s.x0 <= bx && s.x1 >= bx && s.y0 <= by && s.y1 >= by &&
+                (s.x1 - s.x0) < best.size * 4 && (s.y1 - s.y0) < best.size * 4) { out.swatch[e] = s.hex; break; }
+          }
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * positionedKeyText(pages) -> text: every page's lines rebuilt from positioned
+   * text items, the chart's own glyphs left out (wave L). pages = [{ page,
+   * items:[single glyphs], keyItems:[every item] }] as readSymbolChart extracts.
+   */
+  function positionedKeyText(raw) {
+      var parts = [];
+      for (var i = 0; i < raw.length; i++) {
+        /* leave out the chart's own glyphs: single characters at the chart's
+           glyph size, except on a line that also carries words or numbers
+           (a key row: 'Z blanc 2 2402 white' keeps its 'Z') */
+        var sizes = raw[i].items.map(function (r) { return r.size; });
+        var sm = modeOf(sizes, 0.1), gS = sm.votes >= 12 ? sm.value : 0;
+        /* a chart's glyphs far outnumber the words set at their size; a
+           column of spool counts ('1') beside a key does not */
+        if (gS) {
+          var multiAt = 0;
+          raw[i].keyItems.forEach(function (r) { if (r.s.length > 1 && Math.abs(r.size - gS) <= gS * 0.08) multiAt++; });
+          if (sm.votes < 60 && sm.votes < multiAt * 2) gS = 0;
+        }
+        var gFonts = {};
+        raw[i].items.forEach(function (r) { if (gS && Math.abs(r.size - gS) <= gS * 0.08) gFonts[r.font] = (gFonts[r.font] || 0) + 1; });
+        var isGlyphRun = function (r) { return (gFonts[r.font] || 0) >= 12 && Math.abs(r.size - gS) <= gS * 0.08; };
+        var ki = raw[i].keyItems, multi = ki.filter(function (r) { return r.s.length > 1 && !isGlyphRun(r); });
+        var keep = ki.filter(function (r) {
+          if (r.s.length > 1) return !isGlyphRun(r);
+          if (!gS || Math.abs(r.size - gS) > gS * 0.08) return true;
+          for (var q = 0; q < multi.length; q++) {
+            var m = multi[q];
+            if (Math.abs(m.y - r.y) < Math.max(1.5, m.size * 0.5) && m.x > r.x && m.x - r.x < m.size * 6 && /[A-Za-z0-9]{2,}/.test(m.s)) return true;
+          }
+          return false;
+        });
+        parts.push('=== PAGE ' + raw[i].page + ' ===\n' + keyTextFromItems(keep, {}));
+      }
+      return parts.join('\n');
+  }
+
+  /**
+   * readKeyFromPdf(doc, { signal, budgetMs, onProgress }) -> Promise<{ key, keyText }>
+   * The key read from the PDF's positioned lines (a row's name, number and
+   * count stay on one line even when the reading-order text splits them or
+   * loses one). Stop rules as readSymbolChart. Compare with parseKey of the
+   * extracted text and keep the fuller one (betterKey).
+   */
+  function readKeyFromPdf(doc, opts) {
+    opts = isObj(opts) ? opts : {};
+    var n = doc && doc.numPages ? doc.numPages : 0, raw = [], chain = Promise.resolve();
+    var guard = pageGuard(opts, n, 'Reading this PDF\'s key');
+    for (var p = 1; p <= n; p++) (function (pn) {
+      chain = chain.then(function () {
+        guard.step(pn, pn - 1);
+        return doc.getPage(pn).then(function (page) {
+          return page.getTextContent().then(function (tc) {
+            var items = [], keyItems = [];
+            (tc.items || []).forEach(function (it) {
+              if (!it || !it.transform) return;
+              var t = str(it.str, '').trim();
+              if (!t) return;
+              var size = Math.abs(num(it.transform[0], 0)) || Math.abs(num(it.transform[3], 0));
+              var font = it.fontName || '';
+              try { var fo = page.commonObjs.get(font); if (fo && fo.name) font = fo.name; } catch (e) { /* not loaded */ }
+              var rec = { s: t, x: num(it.transform[4], 0), y: num(it.transform[5], 0), w: num(it.width, 0), size: size, font: font };
+              if (t.length === 1) items.push(rec);
+              keyItems.push(rec);
+            });
+            raw.push({ page: pn, items: items, keyItems: keyItems });
+          });
+        });
+      });
+    })(p);
+    return chain.then(function () {
+      var keyText = positionedKeyText(raw);
+      return { ok: true, key: parseKey(keyText), keyText: keyText };
+    }, function (err) {
+      var stop = guard.result(err, { ok: false, key: null, keyText: '' });
+      if (stop) return stop;
+      throw err;
+    });
+  }
+
+  /** betterKey(a, b) -> the parseKey result with more rows the app can use (ties: a). */
+  function betterKey(a, b) {
+    function sc(k) {
+      if (!k || !Array.isArray(k.entries)) return -1;
+      var s = 0;
+      k.entries.forEach(function (e) { s += 1; if (e.name) s += 0.25; if (e.fromMaterials) s -= 0.5; if (!e.hex && e.brand === 'DMC') s -= 2; });
+      return s;
+    }
+    return sc(b) > sc(a) ? b : a;
+  }
+
+  function symbolChartFromPages(raw, opts) {
+    var warnings = [], i;
+    var key = isObj(opts.key) && Array.isArray(opts.key.entries) && opts.key.entries.length ? opts.key : null;
+    var keyText = '';
+    if (!key || opts.rereadKey) {
+      /* the key from the PDF's own lines, chart glyphs left out */
+      keyText = positionedKeyText(raw);
+      var k2 = parseKey(keyText);
+      /* the cleaner key wins: rows the app can colour, less rows that are
+         DMC-looking numbers it does not know (column soup) */
+      var score = function (k) {
+        var s = 0;
+        for (var q = 0; q < k.entries.length; q++) {
+          var en = k.entries[q];
+          if (en.hex) s += 1;
+          else if (en.brand === 'DMC') s -= 2;
+          if (en.alt) s += 0.5;
+        }
+        return s;
+      };
+      if (!key || score(k2) >= score(key)) key = k2;
+    }
+    var keyMarks = findKeyMarks(raw, key);
+    var tiles = [];
+    for (i = 0; i < raw.length; i++) {
+      var t = symbolChartFromPage(raw[i], key, { pitch: opts.pitch, keyMarks: keyMarks });
+      if (t && t.ids.length) { t.page = raw[i].page; tiles.push(t); }
+    }
+    var empty = { ok: false, w: 0, h: 0, cells: new Int16Array(0), palette: null, check: null, unresolved: [], classes: 0,
+      glyphs: [], counts: [], filled: 0, colors: 0, matched: 0, warnings: warnings, source: 'symbol-pdf',
+      verify: null, back: [], knots: [], part: [], tiles: [], key: key, keyText: keyText };
+    if (!tiles.length) { warnings.push('no chart set in a symbol font was found in this PDF'); return empty; }
+    /* §5: several pages are joined by their ruler numbers; if they cannot
+       be placed for sure, the fullest page is read alone and that is said */
+    var placed = null;
+    if (opts.page) {
+      var one = tiles.filter(function (x) { return x.page === opts.page; })[0];
+      if (one) placed = { tiles: [{ tile: one, gx: 0, gy: 0 }], joined: false };
+    }
+    if (!placed && tiles.length > 1) {
+      placed = layoutTiles(tiles);
+      if (!placed.joined) {
+        warnings.push('the chart is on ' + tiles.length + ' pages and ' + placed.why + ', so this read is page ' + placed.tiles[0].tile.page + ' only');
+      }
+    }
+    if (!placed) placed = { tiles: [{ tile: tiles[0], gx: 0, gy: 0 }], joined: false };
+    var res = tileToResult(placed, key, warnings, tiles);
+    res.keyMarks = keyMarks;
+    res.keyText = keyText;
+    return res;
+  }
+  function sumF(a, b) { return a + b; }
+
+  /**
+   * layoutTiles(tiles) -> { tiles:[{ tile, gx, gy }], joined, why }
+   * Each page's place from its ruler numbers: a number printed on a grid
+   * line says which line of the whole chart it is. A page with column
+   * numbers but none down its side borrows the rows of a page whose ruled
+   * grid starts on the same line. Pages of another pitch are not joined.
+   */
+  function layoutTiles(tiles) {
+    var byCount = tiles.slice().sort(function (a, b) { return b.counts.reduce(sumF, 0) - a.counts.reduce(sumF, 0); });
+    var main = byCount[0];
+    function offOf(list) {
+      var m = {};
+      for (var i = 0; i < list.length; i++) { var k = list[i].v - list[i].line; m[k] = (m[k] || 0) + 1; }
+      var best = modeKey(m);
+      return best.votes >= 2 ? best.value : null;
+    }
+    var info = tiles.map(function (t) {
+      return { tile: t, gx: offOf(t.rulers ? t.rulers.cols : []), gy: offOf(t.rulers ? t.rulers.rows : []) };
+    });
+    for (var i = 0; i < info.length; i++) {
+      if (info[i].gy !== null || info[i].tile.rulers.gridTop === null) continue;
+      for (var j = 0; j < info.length; j++) {
+        if (j === i || info[j].gy === null || info[j].tile.rulers.gridTop === null) continue;
+        info[i].gy = info[j].gy + info[j].tile.rulers.gridTop - info[i].tile.rulers.gridTop;
+        info[i].borrowedRows = true;
+        break;
+      }
+    }
+    var use = info.filter(function (x) { return Math.abs(x.tile.pitch - main.pitch) <= main.pitch * 0.03; });
+    var missing = use.filter(function (x) { return x.gx === null || x.gy === null; });
+    if (use.length < 2 || missing.length) {
+      return { tiles: [{ tile: main, gx: 0, gy: 0 }], joined: false,
+        why: missing.length ? 'page ' + missing.map(function (x) { return x.tile.page; }).join(', ') + ' could not be placed from ruler numbers' : 'its pages are drawn at different scales' };
+    }
+    return { tiles: use, joined: true, why: '' };
+  }
+
+  function tileToResult(placed, key, warnings, tiles) {
+    var entries = key.entries, i, k, q;
+    var sd = key.strandsDefault || 2;
+    var list = placed.tiles;
+    /* the key's swatches are the same on every tile (findKeyMarks) */
+    var swatch = list[0].tile.swatch, keyChar = list[0].tile.keyChar;
+    var palette = [];
+    for (i = 0; i < entries.length; i++) {
+      var en = entries[i];
+      var pe = normalizePaletteEntry({ i: i, symbol: en.symbol || keyChar[i] || '', brand: en.brand || 'DMC', code: en.code,
+        name: en.name || '', hex: en.hex || null, hexFrom: en.hexFrom, alt: en.alt, fromMaterials: en.fromMaterials, qty: en.qty, qtyUnit: en.qtyUnit,
+        strands: en.strands || sd, kind: en.kind || 'cross', stitchCount: 0, skeins: en.skeins || 0 }, i, sd);
+      if (typeof en.stitchCount === 'number' && en.stitchCount > 0) pe.keyCount = en.stitchCount;
+      /* no DMC colour: the key's own swatch is the pattern's colour */
+      if ((!en.hex || en.hexFrom === null) && swatch[i]) { pe.hex = swatch[i]; pe.hexFrom = 'pattern-key'; }
+      palette.push(pe);
+    }
+    /* one class list over every tile: a symbol is matched once, or is one placeholder */
+    var gIds = [], gIndex = {}, gTo = [], gHow = [], gCount = [], gTint = [], gCands = [], gWhy = [];
+    var t, tl;
+    for (t = 0; t < list.length; t++) {
+      tl = list[t].tile;
+      tl._g = [];
+      for (i = 0; i < tl.ids.length; i++) {
+        var id = tl.ids[i], gi = gIndex[id];
+        var u = null;
+        for (q = 0; q < tl.unresolved.length; q++) if (tl.unresolved[q].cls === i) u = tl.unresolved[q];
+        if (gi === undefined) {
+          gi = gIndex[id] = gIds.length;
+          gIds.push(id); gTo.push(tl.classTo[i]); gHow.push(tl.how[i]); gCount.push(0); gTint.push(tl.classTint[i]);
+          gCands.push(u ? u.cands.slice() : []); gWhy.push(u ? u.why : null);
+        } else if (gTo[gi] !== tl.classTo[i]) {
+          /* two pages disagree about one symbol: not sure */
+          var cs = gCands[gi];
+          [gTo[gi], tl.classTo[i]].forEach(function (c) { if (c >= 0 && cs.indexOf(c) < 0) cs.push(c); });
+          gTo[gi] = -1; gHow[gi] = null; gWhy[gi] = 'disagree';
+        }
+        tl._g.push(gi);
+      }
+    }
+    var placeholders = [], classPal = [];
+    for (i = 0; i < gIds.length; i++) {
+      if (gTo[i] >= 0) { classPal.push(gTo[i]); continue; }
+      var cands = gCands[i], pIdx = palette.length, ch = gIds[i].split('\u0001')[1];
+      palette.push({ i: pIdx, symbol: ch, brand: '', code: '', hex: '808080', strands: sd, bsStrands: 1, kind: 'cross', blendWith: null,
+        name: cands.length ? cands.map(function (c) { return flossLabel(entries[c]); }).join(' or ') + ' (not told apart)' : 'Symbol "' + ch + '" (not in the key?)',
+        stitchCount: 0, skeins: 0, have: false, unresolved: cands.slice(0, 8) });
+      placeholders.push({ palette: pIdx, ink: gIds[i], cells: 0, candidates: cands.slice(0, 8), expected: [], why: gWhy[i] || 'unknown' });
+      classPal.push(pIdx);
+    }
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (t = 0; t < list.length; t++) {
+      minX = Math.min(minX, list[t].gx); minY = Math.min(minY, list[t].gy);
+      maxX = Math.max(maxX, list[t].gx + list[t].tile.w); maxY = Math.max(maxY, list[t].gy + list[t].tile.h);
+    }
+    var W = maxX - minX, H = maxY - minY, cells = new Int16Array(W * H), filled = 0, overlap = 0, conflicts = 0;
+    for (i = 0; i < cells.length; i++) cells[i] = -1;
+    var verify = { cells: 0, agree: 0, disagree: 0, noTint: 0 };
+    var back = [], knots = [], part = [], unmatched = [], stats = { segments: 0, grid: 0, offLattice: 0, steps: 0 }, seen = {};
+    var tintPal = palette.map(function (pe, pi) {
+      var c = deepCopy(pe);
+      if (swatch[pi]) c.hex = swatch[pi]; else if (CHECK_KINDS[pe.kind]) c.hex = '000001';
+      return c;
+    });
+    /* backstitch, knots and beads are matched against the ink the key itself
+       draws for them when it draws one (exact), else the thread's colour */
+    var inkPal = palette.map(function (pe, pi) {
+      var c = deepCopy(pe);
+      if (!CHECK_KINDS[pe.kind] && swatch[pi]) c.hex = swatch[pi];
+      return c;
+    });
+    var partUnmatched = 0;
+    function add(arr, item, keyStr) { if (seen[keyStr]) return; seen[keyStr] = 1; arr.push(item); }
+    for (t = 0; t < list.length; t++) {
+      var tile = list[t].tile, ox = list[t].gx - minX, oy = list[t].gy - minY;
+      for (k in tile.cellsMap) {
+        if (!tile.cellsMap.hasOwnProperty(k)) continue;
+        var p = k.split(','), x = +p[0] - tile.c1 + ox, y = tile.r2 - +p[1] + oy;
+        var gcl = tile._g[tile.cellsMap[k]], v = classPal[gcl], at = y * W + x;
+        if (cells[at] >= 0) { overlap++; if (cells[at] !== v) conflicts++; continue; }
+        cells[at] = v; filled++;
+        palette[v].stitchCount++; gCount[gcl]++;
+      }
+      verify.cells += tile.verify.cells; verify.agree += tile.verify.agree; verify.disagree += tile.verify.disagree; verify.noTint += tile.verify.noTint;
+      var orn = ornamentsWithGrid(tile.graphics, inkPal, tintPal, { w: tile.w, h: tile.h });
+      orn.back.forEach(function (b) {
+        var nb = { x1: b.x1 + ox, y1: b.y1 + oy, x2: b.x2 + ox, y2: b.y2 + oy, i: b.i };
+        var a1 = nb.x1 + ',' + nb.y1, a2 = nb.x2 + ',' + nb.y2;
+        add(back, nb, 'b' + nb.i + ':' + (a1 < a2 ? a1 + '-' + a2 : a2 + '-' + a1));
+      });
+      orn.knots.forEach(function (n) { var nk = { x: n.x + ox, y: n.y + oy, i: n.i, t: n.t }; add(knots, nk, 'k' + nk.x + ',' + nk.y + ':' + nk.i); });
+      orn.part.forEach(function (n) { var np = { x: n.x + ox, y: n.y + oy, a: n.a, b: n.b, d: n.d }; add(part, np, 'p' + np.x + ',' + np.y + ':' + np.d); });
+      /* fractionals set as small glyphs: the glyph names the colour like a full square does */
+      var charTo = {};
+      for (i = 0; i < tile.ids.length; i++) if (classPal[tile._g[i]] < entries.length) charTo[tile.ids[i]] = classPal[tile._g[i]];
+      for (i = 0; i < tile.partGlyphs.length; i++) {
+        var pg = tile.partGlyphs[i], pa = charTo[pg.font + '\u0001' + pg.s];
+        if (pa === undefined) {
+          for (var e = 0; e < entries.length && pa === undefined; e++) if (CHECK_KINDS[entries[e].kind || 'cross'] && (entries[e].symbol || keyChar[e]) === pg.s) pa = e;
+        }
+        if (pa === undefined) { partUnmatched++; continue; }
+        var cx = Math.floor(pg.x), cy = Math.floor(pg.y);
+        var d = 1 + (pg.x - cx < 0.5 ? 0 : 1) + (pg.y - cy < 0.5 ? 0 : 2);
+        add(part, { x: cx + ox, y: cy + oy, a: pa, b: -1, d: d }, 'p' + (cx + ox) + ',' + (cy + oy) + ':' + d);
+      }
+      unmatched = unmatched.concat(orn.unmatched);
+      for (var sk in stats) if (stats.hasOwnProperty(sk)) stats[sk] += orn.stats[sk] || 0;
+    }
+    for (i = 0; i < placeholders.length; i++) placeholders[i].cells = gCount[gIds.indexOf(placeholders[i].ink)];
+    var counted = normalize({ palette: palette, chart: { w: W, h: H, cells: cells } }, null);
+    var check = checkCounts(counted, entries);
+    var matched = 0;
+    for (i = 0; i < gTo.length; i++) if (gTo[i] >= 0) matched++;
+    if (verify.cells) {
+      var pct = Math.round(verify.agree / verify.cells * 1000) / 10;
+      if (verify.disagree) warnings.push(fmtInt(verify.disagree) + ' ' + plural(verify.disagree, 'square') + ' carry a symbol whose tint is not the key\'s tint for it (' + pct + '% agree)');
+    }
+    if (placed.joined) {
+      warnings.push('pages ' + list.map(function (x) { return x.tile.page; }).join(', ') + ' were joined by their ruler numbers' +
+        (overlap ? ' (' + fmtInt(overlap) + ' squares printed twice where they overlap' + (conflicts ? ', ' + fmtInt(conflicts) + ' of them differently: the first page\'s symbol was kept' : ', all alike') + ')' : ''));
+    }
+    var umParts = unmatched.filter(function (u) { return u.type === 'part'; }).length, umOther = unmatched.length - umParts;
+    if (umOther) warnings.push(umOther + ' drawn ' + plural(umOther, 'line or dot', 'lines or dots') + ' match no backstitch, knot or bead colour in the key and were left out');
+    if (umParts) warnings.push(umParts + ' part-square ' + plural(umParts, 'shape') + ' (fractional stitches) match no key colour, or are the blank half of a square, and were left out');
+    if (partUnmatched) warnings.push(partUnmatched + ' small ' + plural(partUnmatched, 'symbol') + ' (fractional stitches) match no key colour and were left out');
+    if (placeholders.length) warnings.push(placeholders.length + ' ' + plural(placeholders.length, 'symbol') + ' could not be matched to one key colour for sure');
+    var de = key.design || {}, sizeOk = null;
+    if (de.w && de.h) {
+      sizeOk = (de.w === W && de.h === H) || (de.w === H && de.h === W);
+      if (!sizeOk) warnings.push('the symbols cover ' + W + ' × ' + H + ' squares; the pattern states ' + de.w + ' × ' + de.h);
+    }
+    var first = list[0].tile;
+    return {
+      ok: filled > 0 && matched > 0, w: W, h: H, cells: cells, palette: palette, check: check,
+      unresolved: placeholders, classes: gIds.length, glyphs: gIds.slice(), counts: gCount.slice(),
+      how: gHow.slice(), classTint: gTint.slice(), filled: filled, colors: gIds.length, matched: matched, pitch: first.pitch,
+      verify: verify, back: back, knots: knots, part: part, graphics: list.length === 1 ? first.graphics : null, drawStats: first.stats,
+      ornaments: { stats: stats, unmatched: unmatched },
+      join: { joined: !!placed.joined, overlap: overlap, conflicts: conflicts, sizeOk: sizeOk,
+        tiles: list.map(function (x) { return { page: x.tile.page, x: x.gx - minX, y: x.gy - minY, w: x.tile.w, h: x.tile.h, borrowedRows: !!x.borrowedRows }; }) },
+      tiles: (tiles || [first]).map(function (x) { return { page: x.page, w: x.w, h: x.h, rulers: x.rulers }; }),
+      page: first.page, warnings: warnings, source: 'symbol-pdf', key: key
+    };
+  }
+
+  /* ================================================================== *
+   * Wave L §3b. Charts whose symbols are DRAWN (vector paths, no font):
+   * the Yarnspirations / Anchor charts. Black symbols in a ruled grid; the
+   * key draws each thread's symbol in a little box beside its number, and
+   * a line in a "Backstitch" column for a thread also used for backstitch.
+   * Each square's drawing is compared by shape with the key's drawings; a
+   * square that is not clearly one of them stays an explicit placeholder.
+   * ================================================================== */
+
+  /** distance from (px, py) to the segment a-b */
+  function segDist(px, py, x1, y1, x2, y2) {
+    var dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy;
+    var t = l2 > 0 ? ((px - x1) * dx + (py - y1) * dy) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    var qx = x1 + t * dx - px, qy = y1 + t * dy - py;
+    return Math.sqrt(qx * qx + qy * qy);
+  }
+
+  /**
+   * inkMask(fills, lines) -> { mask, w, h } | null: a 16 × 16 coverage mask
+   * of filled polygons and stroked lines (page space, y up), over the
+   * square around their ink (so a key symbol drawn bigger than a chart
+   * square's gives the same mask). w / h: the ink box size.
+   */
+  function inkMask(fills, lines) {
+    var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, i, k;
+    for (i = 0; i < fills.length; i++) for (k = 0; k < fills[i].length; k++) {
+      var pl = fills[i][k];
+      for (var v = 0; v < pl.length; v += 2) {
+        if (pl[v] < x0) x0 = pl[v]; if (pl[v] > x1) x1 = pl[v];
+        if (pl[v + 1] < y0) y0 = pl[v + 1]; if (pl[v + 1] > y1) y1 = pl[v + 1];
+      }
+    }
+    for (i = 0; i < lines.length; i++) {
+      var s = lines[i], hw = Math.max(0.05, (s.width || 0.5) / 2);
+      x0 = Math.min(x0, s.x1 - hw, s.x2 - hw); x1 = Math.max(x1, s.x1 + hw, s.x2 + hw);
+      y0 = Math.min(y0, s.y1 - hw, s.y2 - hw); y1 = Math.max(y1, s.y1 + hw, s.y2 + hw);
+    }
+    var bw = x1 - x0, bh = y1 - y0, side = Math.max(bw, bh);
+    if (!(side > 0)) return null;
+    var cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rows = [], any = false;
+    for (var r = 0; r < SIG_N; r++) {
+      var y = cy + side / 2 - (r + 0.5) * side / SIG_N, byte = 0;
+      for (var c = 0; c < SIG_N; c++) {
+        var x = cx - side / 2 + (c + 0.5) * side / SIG_N, hit = false;
+        for (i = 0; i < fills.length && !hit; i++) if (insideShape(fills[i], x, y)) hit = true;
+        for (i = 0; i < lines.length && !hit; i++) {
+          var ln = lines[i];
+          if (segDist(x, y, ln.x1, ln.y1, ln.x2, ln.y2) <= Math.max((ln.width || 0.5) / 2, side / SIG_N * 0.6)) hit = true;
+        }
+        if (hit) { byte |= 1 << c; any = true; }
+      }
+      rows.push(byte);
+    }
+    if (!any) return null;
+    var hex = '';
+    for (r = 0; r < rows.length; r++) { var hs = rows[r].toString(16); while (hs.length < SIG_N / 4) hs = '0' + hs; hex += hs; }
+    return { mask: hex, w: bw, h: bh };
+  }
+
+  /**
+   * readDrawnSymbolChart(doc, { key, signal, onProgress }) -> Promise<result>
+   * The readSymbolChart result shape (`source: 'drawn-pdf'`, `how[k]` =
+   * 'shape' | null). The key must be in hand (parseKey of the PDF's text):
+   * its codes are found on the page to locate the key's symbol boxes.
+   */
+  function readDrawnSymbolChart(doc, opts) {
+    opts = isObj(opts) ? opts : {};
+    var OPS = pdfOps(), n = doc && doc.numPages ? doc.numPages : 0, raw = [], chain = Promise.resolve();
+    var guard = pageGuard(opts, n, 'Reading this PDF\'s chart');
+    for (var p = 1; p <= n; p++) (function (pn) {
+      chain = chain.then(function () {
+        guard.step(pn, pn - 1);
+        return doc.getPage(pn).then(function (page) {
+          return page.getOperatorList().then(function (ol) {
+            return page.getTextContent().then(function (tc) {
+              var col = collectRects(ol, OPS, true), items = [];
+              (tc.items || []).forEach(function (it) {
+                if (!it || !it.transform) return;
+                var t = str(it.str, '').trim();
+                if (t) items.push({ s: t, x: num(it.transform[4], 0), y: num(it.transform[5], 0), w: num(it.width, 0), size: Math.abs(num(it.transform[0], 0)) || Math.abs(num(it.transform[3], 0)) });
+              });
+              if (page.cleanup) { try { page.cleanup(); } catch (e) { /* ignore */ } }
+              raw.push({ page: pn, items: items, shapes: col.shapes, segs: col.segs });
+            });
+          });
+        });
+      });
+    })(p);
+    return chain.then(function () { return drawnChartFromPages(raw, opts.key, opts); }, function (err) {
+      var stop = guard.result(err, emptyRead('drawn-pdf', opts.key));
+      if (stop) return stop;
+      throw err;
+    });
+  }
+
+  /** The ruled grid on a page: { pitch, x0, x1, y0, y1, cols, rows, style } | null */
+  function ruledGrid(segs) {
+    var styles = {}, i;
+    for (i = 0; i < segs.length; i++) {
+      var s = segs[i], vert = Math.abs(s.x1 - s.x2) < 0.01, horz = Math.abs(s.y1 - s.y2) < 0.01;
+      if (!vert && !horz) continue;
+      var k = s.hex + '/' + Math.round(num(s.width, 0) * 100);
+      (styles[k] = styles[k] || { v: [], h: [], segs: [] });
+      if (vert) styles[k].v.push(s); else styles[k].h.push(s);
+    }
+    var best = null;
+    for (var k2 in styles) {
+      if (!styles.hasOwnProperty(k2)) continue;
+      var st = styles[k2], sumL = function (a) { var t = 0; for (var q = 0; q < a.length; q++) t += Math.abs(a[q].x2 - a[q].x1) + Math.abs(a[q].y2 - a[q].y1); return t; };
+      /* the grid is the style with the most LENGTH of lines both ways (a symbol drawn in the same ink is short) */
+      if (Math.min(st.v.length, st.h.length) < 6) continue;
+      var sc = Math.min(sumL(st.v), sumL(st.h));
+      if (!best || sc > best.sc) best = { k: k2, sc: sc, st: st };
+    }
+    if (!best) return null;
+    /* grid lines: x positions drawn many times (a line built square by
+       square) or by one long line; a symbol's own strokes do not repeat */
+    var freq = {}, lenAt = {};
+    best.st.v.forEach(function (s) {
+      var xk = Math.round(s.x1 * 20) / 20;
+      freq[xk] = (freq[xk] || 0) + 1;
+      lenAt[xk] = (lenAt[xk] || 0) + Math.abs(s.y2 - s.y1);
+    });
+    var maxLen = 0;
+    for (var fk in lenAt) if (lenAt.hasOwnProperty(fk) && lenAt[fk] > maxLen) maxLen = lenAt[fk];
+    var ux = Object.keys(freq).map(Number).filter(function (v) { return lenAt[v] >= maxLen * 0.3; }).sort(function (a, b) { return a - b; });
+    var gaps = [];
+    for (i = 1; i < ux.length; i++) gaps.push(ux[i] - ux[i - 1]);
+    var pm = modeOf(gaps, 0.05);
+    if (!(pm.value > 1) || pm.votes < 5) return null;
+    var pitch = pm.value;
+    var fx = combFit(ux, pitch);
+    if (fx && Math.abs(fx.pitch - pitch) < pitch * 0.05) pitch = fx.pitch;
+    var lineSet = function (segsL, coord) {
+      var fr = {}, ln = {}, mx = 0;
+      segsL.forEach(function (s) {
+        var k = Math.round(s[coord] * 20) / 20, l = Math.abs(s.x2 - s.x1) + Math.abs(s.y2 - s.y1);
+        fr[k] = 1; ln[k] = (ln[k] || 0) + l;
+      });
+      for (var q in ln) if (ln.hasOwnProperty(q) && ln[q] > mx) mx = ln[q];
+      return Object.keys(fr).map(Number).filter(function (v) { return ln[v] >= mx * 0.6; }).sort(function (a, b) { return a - b; });
+    };
+    var vl = lineSet(best.st.v, 'x1'), hl = lineSet(best.st.h, 'y1');
+    if (vl.length < 2 || hl.length < 2) return null;
+    var x0 = vl[0], x1 = vl[vl.length - 1], y0 = hl[0], y1 = hl[hl.length - 1];
+    var cols = Math.round((x1 - x0) / pitch), rows = Math.round((y1 - y0) / pitch);
+    if (cols < 4 || rows < 4) return null;
+    return { pitch: pitch, x0: x0, x1: x1, y0: y0, y1: y1, cols: cols, rows: rows, style: best.k };
+  }
+
+  /** a dark drawing colour (symbols), not a white or pale fill behind them */
+  function isInk(hex) { var rgb = hexToRgb(hex); return !rgb || (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) < 170; }
+
+  function drawnChartFromPages(raw, key, opts) {
+    opts = isObj(opts) ? opts : {};
+    var warnings = [];
+    var entries0 = isObj(key) && Array.isArray(key.entries) ? key.entries : [];
+    var empty = { ok: false, w: 0, h: 0, cells: new Int16Array(0), palette: null, check: null, unresolved: [], classes: 0,
+      glyphs: [], counts: [], filled: 0, colors: 0, matched: 0, warnings: warnings, source: 'drawn-pdf',
+      verify: null, back: [], knots: [], part: [], tiles: [], key: key || null, join: { joined: false } };
+    if (!entries0.length) { warnings.push('the key has to be read first: no key rows to compare the drawn symbols with'); return empty; }
+    /* 1. the key's drawn symbols: a box left of each thread number */
+    var keyMask = [], keyBack = [], keyColour = [], i, j, k;
+    for (i = 0; i < entries0.length; i++) { keyMask.push(null); keyBack.push(null); keyColour.push(null); }
+    var keyPage = 0;
+    for (var pi = 0; pi < raw.length; pi++) {
+      /* the key's numbers stand in a column: the x with the most of them, one row each */
+      var pg = raw[pi], byX = {};
+      for (i = 0; i < entries0.length; i++) {
+        for (j = 0; j < pg.items.length; j++) {
+          if (pg.items[j].s !== entries0[i].code) continue;
+          var xk = Math.round(pg.items[j].x / 3);
+          (byX[xk] = byX[xk] || {})[i] = pg.items[j];
+        }
+      }
+      var colBest = null;
+      for (var xk2 in byX) {
+        if (!byX.hasOwnProperty(xk2)) continue;
+        var ys0 = {}, cnt = 0;
+        for (var ek in byX[xk2]) if (byX[xk2].hasOwnProperty(ek)) { ys0[Math.round(byX[xk2][ek].y)] = 1; cnt++; }
+        if (Object.keys(ys0).length === cnt && (!colBest || cnt > colBest.n)) colBest = { n: cnt, m: byX[xk2] };
+      }
+      var codesHere = [];
+      if (colBest) for (var ek2 in colBest.m) if (colBest.m.hasOwnProperty(ek2)) codesHere.push({ e: +ek2, it: colBest.m[ek2] });
+      if (codesHere.length < Math.max(2, entries0.length * 0.5)) continue;
+      keyPage = pg.page;
+      var ys = codesHere.map(function (c) { return c.it.y; }).sort(function (a, b) { return a - b; });
+      var rowH = Infinity;
+      for (i = 1; i < ys.length; i++) if (ys[i] - ys[i - 1] > 1) rowH = Math.min(rowH, ys[i] - ys[i - 1]);
+      if (!isFinite(rowH)) rowH = 15;
+      codesHere.forEach(function (c) {
+        var cy = c.it.y + c.it.size * 0.35, left = c.it.x - rowH * 12, right = c.it.x - 2;
+        var near = function (x, y, tol) { return x > left && x < right && Math.abs(y - cy) < rowH * (tol || 0.48); };
+        var allSegs = pg.segs.filter(function (s) { return near((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2, 0.75); });
+        /* the symbol box: its top and bottom edges, horizontal lines about a
+           row wide lying half a row above and below the row's middle; the
+           box nearest the number (a colour swatch column may stand further left) */
+        var edges = allSegs.filter(function (s) {
+          var len = Math.abs(s.x2 - s.x1), dy = Math.abs((s.y1 + s.y2) / 2 - cy);
+          return isInk(s.hex) && Math.abs(s.y1 - s.y2) < 0.01 && len > rowH * 0.55 && len < rowH * 1.6 && dy > rowH * 0.25 && dy < rowH * 0.75;
+        });
+        var best2 = null;
+        edges.forEach(function (s) {
+          var x1e = Math.max(s.x1, s.x2);
+          if (!best2 || x1e > best2.x1) best2 = { x0: Math.min(s.x1, s.x2), x1: x1e };
+        });
+        if (opts.debug) warnings.push('debug row ' + entries0[c.e].code + ' y=' + Math.round(cy) + ' segs=' + allSegs.length + ' edges=' + edges.length);
+        if (!best2) return;
+        var bx0 = best2.x0, bx1 = best2.x1, by0 = Infinity, by1 = -Infinity;
+        edges.forEach(function (s) {
+          if (Math.abs(Math.min(s.x1, s.x2) - bx0) < 1 && Math.abs(Math.max(s.x1, s.x2) - bx1) < 1) { by0 = Math.min(by0, s.y1); by1 = Math.max(by1, s.y1); }
+        });
+        if (!(by1 > by0)) { by0 = cy - (bx1 - bx0) / 2; by1 = cy + (bx1 - bx0) / 2; }
+        var m = (bx1 - bx0) * 0.12;
+        var inBox = function (x, y) { return x > bx0 + m && x < bx1 - m && y > by0 + m && y < by1 - m; };
+        var symSegs = allSegs.filter(function (s) { return isInk(s.hex) && inBox((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2); });
+        var symFills = pg.shapes.filter(function (s) {
+          return isInk(s.hex) && inBox((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2) && (s.x1 - s.x0) < (bx1 - bx0) * 0.95;
+        }).map(function (s) { return shapePolys(s); });
+        var mk = inkMask(symFills, symSegs);
+        if (opts.debug) warnings.push('debug sym ' + entries0[c.e].code + ' box=' + [bx0, by0, bx1, by1].map(Math.round) + ' fills=' + symFills.length + ' segs=' + symSegs.length);
+        if (mk) keyMask[c.e] = mk.mask;
+        /* the key's own colour: a filled swatch left of the symbol box on the same row */
+        for (var q = pg.shapes.length - 1; q >= 0; q--) {
+          var sw = pg.shapes[q], sx = (sw.x0 + sw.x1) / 2, sy = (sw.y0 + sw.y1) / 2;
+          if (sw.rect && sx < bx0 && bx0 - sx < rowH * 4 && Math.abs(sy - cy) < rowH * 0.4 &&
+              sw.x1 - sw.x0 > rowH * 0.4 && sw.x1 - sw.x0 < rowH * 2.5 && sw.y1 - sw.y0 > rowH * 0.4 && sw.y1 - sw.y0 < rowH * 1.2) {
+            keyColour[c.e] = sw.hex; break;
+          }
+        }
+        /* a line right of the box, left of the number, at the row's middle:
+           this thread is also backstitch (solid, dashed or dotted, in its ink) */
+        /* the Backstitch column: whatever is drawn between the box and the
+           number at the row's middle (a solid, dashed or dotted line, or a
+           bar). Its ink is the dominant colour; its style the number of pieces. */
+        var mids = allSegs.filter(function (s) {
+          var mx = (s.x1 + s.x2) / 2;
+          return Math.abs((s.y1 + s.y2) / 2 - cy) < rowH * 0.3 && mx > bx1 + 0.5 && Math.max(s.x1, s.x2) < c.it.x;
+        });
+        var midFills = pg.shapes.filter(function (s) {
+          var mx = (s.x0 + s.x1) / 2, my = (s.y0 + s.y1) / 2;
+          return Math.abs(my - cy) < rowH * 0.3 && mx > bx1 + 0.5 && s.x1 < c.it.x && (s.y1 - s.y0) < rowH * 0.6;
+        });
+        var total = 0, inks = {};
+        mids.forEach(function (s) { var l = Math.abs(s.x2 - s.x1) + Math.abs(s.y2 - s.y1); total += l; inks[s.hex] = (inks[s.hex] || 0) + l; });
+        midFills.forEach(function (s) { var l = s.x1 - s.x0; total += l; inks[s.hex] = (inks[s.hex] || 0) + l; });
+        if (total > rowH * 0.8) {
+          var ink = Object.keys(inks).reduce(function (a, b) { return inks[a] >= inks[b] ? a : b; });
+          keyBack[c.e] = { hex: ink, width: mids.length ? mids[0].width : 0, pieces: mids.length + midFills.length,
+            style: midFills.length > 2 ? 'dotted' : mids.length + midFills.length > 2 ? 'dashed' : 'solid', inks: Object.keys(inks).length };
+        }
+      });
+      break;
+    }
+    var nKey = keyMask.filter(Boolean).length;
+    if (!nKey) {
+      warnings.push(keyPage ? 'the key\'s drawn symbols were not found next to its thread numbers'
+        : 'the key\'s thread numbers are not text in this PDF (drawn as outlines or a picture), so its symbols cannot be tied to them');
+      return empty;
+    }
+    /* the key with a backstitch row for each thread the key draws a line for */
+    var entries = entries0.map(function (e) { return deepCopy(e); });
+    var backOf = {};
+    for (i = 0; i < entries0.length; i++) {
+      if (!keyBack[i]) continue;
+      var be = deepCopy(entries0[i]); be.kind = 'back'; be.line = 'backstitch (drawn in the key)';
+      backOf[entries.length] = { hex: keyBack[i].hex, width: keyBack[i].width, src: i };
+      entries.push(be);
+    }
+    var key2 = deepCopy(key); key2.entries = entries;
+    /* 2. the chart: the page with the biggest ruled grid */
+    var best = null;
+    for (pi = 0; pi < raw.length; pi++) {
+      var g = ruledGrid(raw[pi].segs);
+      if (g && (!best || g.cols * g.rows > best.g.cols * best.g.rows)) best = { g: g, pg: raw[pi] };
+    }
+    if (!best && opts.debug) {
+      raw.forEach(function (rp) {
+        var stl = {}, thin = 0;
+        rp.segs.forEach(function (s) { var kk = s.hex + '/' + Math.round(num(s.width, 0) * 100) + (Math.abs(s.x1 - s.x2) < 0.01 ? 'v' : Math.abs(s.y1 - s.y2) < 0.01 ? 'h' : 'd'); stl[kk] = (stl[kk] || 0) + 1; });
+        rp.shapes.forEach(function (s) { if (s.rect && (s.x1 - s.x0 < 1 || s.y1 - s.y0 < 1)) thin++; });
+        warnings.push('debug page ' + rp.page + ' segstyles=' + JSON.stringify(stl) + ' thinRects=' + thin);
+      });
+    }
+    if (!best) { warnings.push('no ruled chart grid was found'); return empty; }
+    var G = best.g, P = G.pitch, cells = {}, cellOf = function (x, y) {
+      var c = Math.floor((x - G.x0) / P), r = Math.floor((G.y1 - y) / P);
+      return c >= 0 && r >= 0 && c < G.cols && r < G.rows ? { c: c, r: r } : null;
+    };
+    function bucket(c, r) { var kk = c + ',' + r; return cells[kk] || (cells[kk] = { c: c, r: r, fills: [], lines: [] }); }
+    var longSegs = [];
+    /* a grid line: axis-aligned and lying on a lattice line (a symbol's own
+       square or bar is drawn inside its square, not on the lines) */
+    var gridW = (parseInt(String(G.style).split("/")[1], 10) || 0) / 100;
+    var onGridLine = function (s) {
+      if (Math.abs(s.x1 - s.x2) < 0.01) { var fxl = (s.x1 - G.x0) / P; return Math.abs(fxl - Math.round(fxl)) < 0.05; }
+      if (Math.abs(s.y1 - s.y2) < 0.01) { var fyl = (G.y1 - s.y1) / P; return Math.abs(fyl - Math.round(fyl)) < 0.05; }
+      return false;
+    };
+    best.pg.segs.forEach(function (s) {
+      if (onGridLine(s) && num(s.width, 0) <= gridW * 1.6) return;
+      var a = cellOf(s.x1, s.y1), b = cellOf(s.x2, s.y2), mid = cellOf((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2);
+      if (!mid) return;
+      /* a line drawn thicker than the grid (twice its width or more) is
+         backstitch even where its pieces stay inside one square; a thin
+         dark stroke inside one square is part of that square's symbol */
+      var thick = gridW > 0 && num(s.width, 0) >= gridW * 2;
+      if (!thick && a && b && a.c === b.c && a.r === b.r) { if (isInk(s.hex)) bucket(mid.c, mid.r).lines.push(s); }
+      else longSegs.push(s);
+    });
+    best.pg.shapes.forEach(function (s) {
+      if ((s.x1 - s.x0) > P * 1.05 || (s.y1 - s.y0) > P * 1.05) return;
+      /* a thin filled rule on a lattice line is a bold grid line */
+      if (s.rect && (s.x1 - s.x0 < P * 0.12 && onGridLine({ x1: (s.x0 + s.x1) / 2, x2: (s.x0 + s.x1) / 2, y1: s.y0, y2: s.y1 }) ||
+          s.y1 - s.y0 < P * 0.12 && onGridLine({ y1: (s.y0 + s.y1) / 2, y2: (s.y0 + s.y1) / 2, x1: s.x0, x2: s.x1 }))) return;
+      var mid = cellOf((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2);
+      if (mid && isInk(s.hex)) bucket(mid.c, mid.r).fills.push(shapePolys(s));
+    });
+    /* 3. one mask per square, grouped; each group matched to the key by shape */
+    var groups = {}, gList = [];
+    for (var kc in cells) {
+      if (!cells.hasOwnProperty(kc)) continue;
+      var cl = cells[kc], mk2 = inkMask(cl.fills, cl.lines);
+      if (!mk2) continue;
+      if (!groups[mk2.mask]) { groups[mk2.mask] = { mask: mk2.mask, cells: [] }; gList.push(groups[mk2.mask]); }
+      groups[mk2.mask].cells.push(cl);
+    }
+    var crossIdx = [];
+    for (i = 0; i < entries0.length; i++) if (keyMask[i] && CHECK_KINDS[entries0[i].kind || 'cross']) crossIdx.push(i);
+    var ids = [], classTo = [], how = [], unresolved = [], counts = [], cellsMap = {};
+    gList.forEach(function (gr, gi) {
+      var ds = crossIdx.map(function (e) { return { e: e, d: maskNear(gr.mask, keyMask[e]) }; }).sort(function (a, b) { return a.d - b.d; });
+      var b0 = ds[0], b1 = ds[1];
+      /* a near tie by outline (a filled dot and a filled square are close
+         once blurred) is settled by the exact pixels when they clearly differ */
+      if (b0 && b1 && b1.d - b0.d < 6) {
+        var h0 = maskDist(gr.mask, keyMask[b0.e]), h1 = maskDist(gr.mask, keyMask[b1.e]);
+        if (h1 - h0 >= 8) { b0 = { e: b0.e, d: b0.d }; b1 = { e: b1.e, d: b0.d + 6 }; }
+        else if (h0 - h1 >= 8) { var tmp = b0; b0 = { e: b1.e, d: b1.d }; b1 = { e: tmp.e, d: b1.d + 6 }; }
+      }
+      var sure = b0 && b0.d <= SIG_FAR * 1.5 && (!b1 || b1.d - b0.d >= 6);
+      if (opts.debug) warnings.push("debug group n=" + gr.cells.length + " mask=" + gr.mask + " ds=" + JSON.stringify(ds.slice(0, 3)));
+      ids.push('drawn\u0001' + gi); counts.push(gr.cells.length);
+      if (sure) { classTo.push(b0.e); how.push('shape'); }
+      else {
+        classTo.push(-1); how.push(null);
+        unresolved.push({ cls: gi, cands: ds.slice(0, 2).filter(function (x) { return x.d <= SIG_FAR * 2.5; }).map(function (x) { return x.e; }), why: b0 && b1 && b1.d - b0.d < 6 ? 'tie' : 'unknown' });
+      }
+      gr.cells.forEach(function (cl2) { cellsMap[cl2.c + ',' + (G.rows - 1 - cl2.r)] = gi; });
+    });
+    /* groups that land on one key colour are one class (masks differ a hair) */
+    /* 4. backstitch: long lines, matched to the rows the key draws a line for */
+    var backRows = Object.keys(backOf), gSegs = [];
+    var inks = {};
+    backRows.forEach(function (bi) { inks[backOf[bi].hex] = (inks[backOf[bi].hex] || 0) + 1; });
+    var amb = Object.keys(inks).filter(function (h) { return inks[h] > 1; });
+    if (amb.length) {
+      var sharing = backRows.filter(function (bi) { return amb.indexOf(backOf[bi].hex) >= 0; }).map(function (bi) { return flossLabel(entries[bi]); });
+      warnings.push('the key draws the backstitch of ' + sharing.join(', ') + ' in one ink (told apart only by dashes): those lines were not given to any of them');
+    }
+    if (backRows.length) {
+      longSegs.forEach(function (s) {
+        if (amb.indexOf(s.hex) >= 0) return;
+        gSegs.push({ x1: (s.x1 - G.x0) / P, y1: (G.y1 - s.y1) / P, x2: (s.x2 - G.x0) / P, y2: (G.y1 - s.y2) / P, hex: s.hex, width: (s.width || 0) / P,
+          len: Math.sqrt(Math.pow((s.x2 - s.x1) / P, 2) + Math.pow((s.y2 - s.y1) / P, 2)) });
+      });
+    }
+    /* the ink each backstitch row is matched by; a cross row's colour is the key's own swatch */
+    var swatch = entries.map(function (e, ei) { return backOf[ei] ? (amb.indexOf(backOf[ei].hex) >= 0 ? null : backOf[ei].hex) : (ei < keyColour.length ? keyColour[ei] : null); });
+    /* the read box: the stitched squares and the backstitch, not the empty
+       ruled margin around the design */
+    var mc = Infinity, Mc = -Infinity, mr = Infinity, Mr = -Infinity;
+    for (var ck in cellsMap) {
+      if (!cellsMap.hasOwnProperty(ck)) continue;
+      var pp = ck.split(','), cc0 = +pp[0], rr0 = G.rows - 1 - +pp[1];
+      mc = Math.min(mc, cc0); Mc = Math.max(Mc, cc0); mr = Math.min(mr, rr0); Mr = Math.max(Mr, rr0);
+    }
+    if (!(Mc >= mc)) { warnings.push('no drawn symbols were found in the chart grid'); return empty; }
+    /* backstitch inside the design only (the centre arrows on the grid's edges are not stitches) */
+    gSegs = gSegs.filter(function (s) {
+      return Math.min(s.x1, s.x2) >= mc - 0.51 && Math.max(s.x1, s.x2) <= Mc + 1.51 && Math.min(s.y1, s.y2) >= mr - 0.51 && Math.max(s.y1, s.y2) <= Mr + 1.51;
+    });
+    gSegs.forEach(function (s) { s.x1 -= mc; s.x2 -= mc; s.y1 -= mr; s.y2 -= mr; });
+    var tile = {
+      w: Mc - mc + 1, h: Mr - mr + 1, pitch: P, ids: ids, chars: ids.map(function () { return '?'; }), counts: counts, classTo: classTo, how: how,
+      unresolved: unresolved, classTint: ids.map(function () { return null; }), cellsMap: cellsMap, c1: mc, r2: G.rows - 1 - mr,
+      swatch: swatch, keyChar: entries.map(function () { return ''; }), verify: { cells: 0, agree: 0, disagree: 0, noTint: 0 },
+      partGlyphs: [], rulers: { cols: [], rows: [], gridTop: null }, graphics: { segments: gSegs, circles: [], polys: [] },
+      stats: { keySymbols: nKey, groups: gList.length }, page: best.pg.page
+    };
+    var res = tileToResult({ tiles: [{ tile: tile, gx: 0, gy: 0 }], joined: false }, key2, warnings, [tile]);
+    /* the read box is the ruled grid; the design sits inside it */
+    res.source = 'drawn-pdf';
+    /* the pattern's own symbols: each key row's drawing, as the 16 x 16 glyph
+       the app draws in place of its own (bits row-major from the top, MSB first) */
+    for (i = 0; i < entries0.length && i < res.palette.length; i++) {
+      if (!keyMask[i]) continue;
+      var rowsM = maskRows(keyMask[i]), bytes = new Uint8Array(32);
+      for (var rr = 0; rr < 16; rr++) for (var cc = 0; cc < 16; cc++) {
+        if ((rowsM[rr] >> cc) & 1) { var qq = rr * 16 + cc; bytes[qq >> 3] |= 1 << (7 - (qq & 7)); }
+      }
+      var gl = normalizeGlyph({ w: 16, h: 16, bits: bytesToB64(bytes), clean: true, source: 'pdf-path' });
+      if (gl) res.palette[i].glyph = gl;
+    }
+    /* a backstitch row shows its thread's colour from the key's swatch, not the line's ink */
+    Object.keys(backOf).forEach(function (bi) {
+      var src = backOf[bi].src, pe2 = res.palette[+bi];
+      if (pe2 && keyColour[src] && pe2.hexFrom !== 'dmc-table') { pe2.hex = keyColour[src]; pe2.hexFrom = 'pattern-key'; }
+    });
+    res.palette.forEach(function (pe) {
+      if (!pe.unresolved) return;
+      pe.symbol = '?';
+      if (!pe.unresolved.length) pe.name = 'A drawn mark the key does not show';
+    });
+    res.keyPage = keyPage;
+    res.keyMasks = keyMask;
+    if (nKey < crossIdx.length || nKey < entries0.length) {
+      var miss = entries0.filter(function (e, ei) { return !keyMask[ei]; }).map(flossLabel);
+      if (miss.length) warnings.push('no drawn symbol was found in the key for ' + miss.join(', ') + ': those threads are not read on the chart');
+    }
+    return res;
+  }
+
+  /* ================================================================== *
+   * Wave L §6. Parity of detail with crochet: per-colour progress with ≈
+   * skeins and an opt-in ≈ time, a project summary that says what was read
+   * from where and how sure, milestones, a sample chart, a template seed.
+   * docs/wave-l/api/xs-core.md §6. All pure.
+   * ================================================================== */
+
+  /** '≈ 3 h 20 min' / '≈ 45 min' / '≈ under a minute' from seconds. */
+  function timeText(sec) {
+    sec = num(sec, 0);
+    if (!(sec > 0)) return '';
+    var min = Math.round(sec / 60);
+    if (sec < 60) return '≈ under a minute';
+    if (min < 60) return '≈ ' + min + ' min';
+    var h = Math.floor(min / 60), m = min % 60;
+    if (h >= 48) return '≈ ' + Math.round(h / 24) + ' days of stitching';
+    m = Math.round(m / 5) * 5;
+    if (m === 60) { h++; m = 0; }
+    return '≈ ' + h + ' h' + (m ? ' ' + m + ' min' : '');
+  }
+
+  /**
+   * colourProgress(data, opts) -> [{ i, label, name, brand, code, kind,
+   *   colourKnown, hexFrom, done, total, left, pct, pctText, complete,
+   *   skeins:{ low, mid, high, text } | null, skeinsLeft:{…} | null,
+   *   time:{ sec, text } | null, placeholder }]
+   * opts: { perHour (stitches an hour, from Store.pace: opt-in; no time
+   *   without it), remaining: true (sort colours with stitches left first) }
+   * Skeins are always "≈" (a range from the fabric, strands and count);
+   * a colour the chart has none of but the key counts uses the key's count.
+   */
+  function colourProgress(data, opts) {
+    opts = isObj(opts) ? opts : {};
+    var d = isObj(data) ? data : {};
+    var palette = Array.isArray(d.palette) ? d.palette : [];
+    var st = progressStats(d);
+    var fab = isObj(d.fabric) ? d.fabric : {};
+    var kd = isObj(d.progress) && isObj(d.progress.keyDone) ? d.progress.keyDone : {};
+    var perHour = num(opts.perHour, 0);
+    var out = [];
+    for (var i = 0; i < palette.length; i++) {
+      var e = palette[i], b = st.byColor[i] || { done: 0, total: 0, back: blankTally(), knots: blankTally(), part: blankTally() };
+      var cross = CHECK_KINDS[e.kind || 'cross'];
+      var total = b.total + b.back.total + b.knots.total + b.part.total;
+      var done = b.done + b.back.done + b.knots.done + b.part.done;
+      var fromKey = false;
+      if (cross && !b.total && e.keyCount > 0 && !e.unresolved) {
+        total = e.keyCount; done = Math.min(total, clampInt(kd[i], 0, 1e9, 0)); fromKey = true;
+      }
+      var left = Math.max(0, total - done);
+      var sk = null, skl = null;
+      var skeinBase = cross ? (fromKey ? total : b.total + b.part.total * 0.5) : 0;
+      if (cross && skeinBase > 0) {
+        var args = { stitchCount: skeinBase, count: fab.count || 14, over: fab.over || 1, strands: e.strands || d.strandsDefault || 2 };
+        var r = skeinRange(args);
+        sk = { low: r.low, mid: r.mid, high: r.high, buy: r.mid, text: '≈ ' + (r.low === r.high ? r.high + ' ' + plural(r.high, 'skein') : r.low + '–' + r.high + ' skeins') };
+        if (left > 0) {
+          var rl = skeinRange({ stitchCount: Math.max(1, Math.round(skeinBase * left / total)), count: args.count, over: args.over, strands: args.strands });
+          skl = { low: rl.low, mid: rl.mid, high: rl.high, buy: rl.mid, text: '≈ ' + (rl.low === rl.high ? rl.high + ' ' + plural(rl.high, 'skein') : rl.low + '–' + rl.high + ' skeins') + ' still to stitch' };
+        }
+      }
+      var label = flossLabel(e) + (e.name && e.code ? ' · ' + e.name : '');
+      out.push({
+        i: i, label: label, name: str(e.name, ''), brand: str(e.brand, ''), code: str(e.code, ''), kind: e.kind || 'cross',
+        hexFrom: e.hexFrom || (e.brand === 'DMC' || !e.brand ? 'dmc-table' : 'none'),
+        colourKnown: e.hexFrom !== 'none', placeholder: !!e.unresolved, fromKey: fromKey,
+        done: done, total: total, left: left,
+        pct: total > 0 ? Math.floor(done / total * 100) : 0, pctText: pctText(done, total),
+        complete: total > 0 && done >= total,
+        skeins: sk, skeinsLeft: skl,
+        time: perHour > 0 && left > 0 ? { sec: Math.round(left / perHour * 3600), text: timeText(left / perHour * 3600) + ' at your pace' } : null
+      });
+    }
+    if (opts.remaining) out.sort(function (a, b2) { return (a.complete - b2.complete) || (b2.left - a.left); });
+    return out;
+  }
+
+  var HEX_FROM_WORDS = {
+    'dmc-table': 'colour from the DMC list (≈ on screen)',
+    'pattern-dmc': 'colour of the DMC thread the pattern names as its equivalent (≈)',
+    'pattern-key': 'colour from the pattern\'s own key',
+    none: 'colour not known'
+  };
+
+  /**
+   * projectSummary(data) -> { lines:[{ label, value, sure:'yes'|'approx'|'no'|null }], text }
+   * What was read, from where, and how sure: the import's source, the size,
+   * the colours by brand and where each colour came from, the key check,
+   * placeholders still to answer, backstitch / knots / fractionals, fabric.
+   */
+  function projectSummary(data) {
+    var d = isObj(data) ? data : {};
+    var lines = [];
+    function add(label, value, sure) { lines.push({ label: label, value: value, sure: sure === undefined ? null : sure }); }
+    var src = isObj(d.source) ? d.source : {};
+    var SRC = { oxs: 'an OXS chart file', pdf: 'a PDF', photo: 'a photo', picture: 'a picture of a chart', manual: 'made in the app', sample: 'the sample chart' };
+    add('Read from', (SRC[src.kind] || 'made in the app') + (src.fileName ? ' (' + src.fileName + ')' : ''));
+    var ch = chartCells(d.chart);
+    if (ch) add('Chart', fmtInt(ch.w) + ' × ' + fmtInt(ch.h) + ' squares', 'yes');
+    var palette = Array.isArray(d.palette) ? d.palette : [];
+    var brands = {}, from = {}, holders = 0, i;
+    for (i = 0; i < palette.length; i++) {
+      var e = palette[i];
+      if (e.unresolved) { holders++; continue; }
+      var bn = e.brand || e.brandPrinted || 'DMC';
+      brands[bn] = (brands[bn] || 0) + 1;
+      var hf = e.hexFrom || (bn === 'DMC' ? 'dmc-table' : 'none');
+      from[hf] = (from[hf] || 0) + 1;
+    }
+    add('Threads', Object.keys(brands).map(function (b) { return brands[b] + ' ' + b; }).join(', ') || 'none yet', palette.length ? 'yes' : null);
+    Object.keys(from).forEach(function (k) {
+      add('Colours', from[k] + ' ' + plural(from[k], 'thread') + ': ' + HEX_FROM_WORDS[k], k === 'none' ? 'no' : k === 'pattern-key' ? 'yes' : 'approx');
+    });
+    var alts = palette.filter(function (e) { return e.alt && e.alt.length; }).length;
+    if (alts) add('Equivalents', alts + ' ' + plural(alts, 'row') + ' with other brands printed by the pattern', 'yes');
+    var chk = src.check;
+    if (chk && chk.verdict) {
+      var VER = { exact: 'every colour matches the key\'s counts', close: 'close to the key\'s counts', off: 'does not match the key\'s counts: check it', unchecked: 'the key prints no counts to check against' };
+      add('Check against the key', VER[chk.verdict] || chk.verdict, chk.verdict === 'exact' ? 'yes' : chk.verdict === 'close' ? 'approx' : chk.verdict === 'off' ? 'no' : null);
+    }
+    if (holders) add('Not sure yet', holders + ' ' + plural(holders, 'symbol') + ' could not be told apart: choose a colour for ' + plural(holders, 'it', 'each'), 'no');
+    if (ch) {
+      var nb = (d.chart.back || []).length, nk = (d.chart.knots || []).length, np = (d.chart.part || []).length;
+      if (nb || nk || np) add('Also on the chart', [nb ? fmtInt(nb) + ' backstitch ' + plural(nb, 'step') : '', nk ? fmtInt(nk) + ' ' + plural(nk, 'knot or bead', 'knots or beads') : '', np ? fmtInt(np) + ' ' + plural(np, 'fractional') : ''].filter(Boolean).join(', '), 'yes');
+    }
+    var fab = isObj(d.fabric) ? d.fabric : {};
+    if (fab.count) add('Fabric', fab.count + '-count ' + (fab.kind || 'fabric') + (fab.over === 2 ? ', over two' : ''), null);
+    var warns = Array.isArray(src.warnings) ? src.warnings : [];
+    if (warns.length) add('Notes from the import', warns.length + ' (' + warns.slice(0, 2).join('; ') + (warns.length > 2 ? '; …' : '') + ')', null);
+    return { lines: lines, text: lines.map(function (l) { return l.label + ': ' + l.value; }).join('\n') };
+  }
+
+  /**
+   * milestoneState(data) -> { pct, quarter (0..4), colours:[i done], pages:[page index done], finished }
+   * newMilestones(before, after, data) -> [{ id, kind:'colour'|'firstColour'|'page'|'quarter'|'finish', text }]
+   * Compare two states (before and after a mark); each milestone once.
+   */
+  function milestoneState(data) {
+    var d = isObj(data) ? data : {};
+    var t = totals(d), cp = colourProgress(d), pp = [];
+    try { pp = pageProgress(d); } catch (e) { pp = []; }
+    var colours = [], pages = [];
+    for (var i = 0; i < cp.length; i++) if (cp[i].complete && !cp[i].placeholder) colours.push(cp[i].i);
+    for (i = 0; i < pp.length; i++) if (pp[i].complete) pages.push(i);
+    var pct = t.total > 0 ? t.done / t.total : 0;
+    return { pct: pct, quarter: Math.min(4, Math.floor(pct * 4 + 1e-9)), colours: colours, pages: pages, finished: t.total > 0 && t.done >= t.total };
+  }
+
+  function newMilestones(before, after, data) {
+    before = isObj(before) ? before : { quarter: 0, colours: [], pages: [], finished: false };
+    after = isObj(after) ? after : before;
+    var d = isObj(data) ? data : {}, pal = Array.isArray(d.palette) ? d.palette : [], pgs = Array.isArray(d.pages) ? d.pages : [];
+    var out = [];
+    if (after.finished && !before.finished) { out.push({ id: 'finish', kind: 'finish', text: 'Every stitch is done.' }); return out; }
+    var newCols = (after.colours || []).filter(function (c) { return (before.colours || []).indexOf(c) < 0; });
+    newCols.forEach(function (c) {
+      var first = !(before.colours || []).length && c === newCols[0];
+      out.push({ id: 'colour:' + c, kind: first ? 'firstColour' : 'colour',
+        text: (first ? 'First colour finished: ' : 'Colour finished: ') + flossLabel(pal[c]) + '.' });
+    });
+    (after.pages || []).forEach(function (p) {
+      if ((before.pages || []).indexOf(p) >= 0) return;
+      var pg = pgs[p], n = pg && pg.n !== undefined ? pg.n : p + 1;
+      out.push({ id: 'page:' + p, kind: 'page', text: 'Page ' + n + ' is done.' });
+    });
+    for (var q = (before.quarter || 0) + 1; q <= (after.quarter || 0) && q < 4; q++) {
+      out.push({ id: 'quarter:' + q, kind: 'quarter', text: ['', 'A quarter', 'Half', 'Three quarters'][q] + ' of the stitches are done.' });
+    }
+    return out;
+  }
+
+  /**
+   * sample() -> craftData: a 40 × 40 synthetic chart for "Try a sample"
+   * (a strawberry on a cream ground: six colours, backstitch on the seeds'
+   * outline and the stalk, two French knots), with a key that prints its
+   * counts, so the check reads exact. Nothing copyrighted; generated here.
+   */
+  function sample() {
+    var W = 40, H = 40, cells = new Int16Array(W * H), x, y;
+    for (var k = 0; k < cells.length; k++) cells[k] = -1;
+    function put(px, py, v) { if (px >= 0 && py >= 0 && px < W && py < H) cells[py * W + px] = v; }
+    /* cream ground ring, a red berry, darker red shade, yellow seeds, green leaves, brown stalk */
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+      var dx = x - 19.5, dy = y - 19.5, rr = dx * dx + dy * dy;
+      if (rr <= 18.5 * 18.5 && rr > 16.5 * 16.5) put(x, y, 0);                 // cream ring
+    }
+    for (y = 12; y <= 32; y++) {
+      var half = Math.round(10 * Math.sin(Math.PI * Math.min(1, (y - 10) / 24)) );
+      for (x = 20 - half; x < 20 + half; x++) put(x, y, x > 20 + half / 3 ? 2 : 1);   // berry, shaded right side
+    }
+    var seeds = [[15, 16], [21, 15], [26, 17], [13, 21], [18, 20], [23, 21], [16, 25], [21, 26], [25, 24], [19, 30]];
+    seeds.forEach(function (s) { put(s[0], s[1], 3); });
+    for (x = 12; x < 28; x++) { var ly = 11 - Math.round(Math.abs(x - 19.5) / 3); put(x, ly, 4); put(x, ly + 1, 4); }
+    for (y = 6; y < 10; y++) put(19, y, 5);
+    var counts = [0, 0, 0, 0, 0, 0];
+    for (k = 0; k < cells.length; k++) if (cells[k] >= 0) counts[cells[k]]++;
+    var back = [], knots = [];
+    /* backstitch: a stalk outline and a curl */
+    [[18, 6, 18, 10], [20, 6, 20, 10], [18, 6, 20, 6]].forEach(function (s) {
+      var steps = Math.max(Math.abs(s[2] - s[0]), Math.abs(s[3] - s[1]));
+      for (var q = 0; q < steps; q++) {
+        back.push({ x1: s[0] + (s[2] - s[0]) * q / steps, y1: s[1] + (s[3] - s[1]) * q / steps,
+          x2: s[0] + (s[2] - s[0]) * (q + 1) / steps, y2: s[1] + (s[3] - s[1]) * (q + 1) / steps, i: 6 });
+      }
+    });
+    [[20, 5], [21, 4], [22, 4], [23, 5]].forEach(function (p, q, arr) {
+      if (q) back.push({ x1: arr[q - 1][0], y1: arr[q - 1][1], x2: p[0], y2: p[1], i: 6 });
+    });
+    knots.push({ x: 15, y: 14, i: 7, t: 'knot' }, { x: 25, y: 14, i: 7, t: 'knot' });
+    var pal = [
+      { code: '746', name: 'Off White', symbol: '·' }, { code: '321', name: 'Red', symbol: '×' },
+      { code: '815', name: 'Garnet Medium', symbol: '▲' }, { code: '727', name: 'Topaz Very Light', symbol: '○' },
+      { code: '703', name: 'Chartreuse', symbol: '◆' }, { code: '433', name: 'Brown Medium', symbol: '■' },
+      { code: '3371', name: 'Black Brown', symbol: '', kind: 'back' }, { code: '3371', name: 'Black Brown', symbol: '●', kind: 'knot' }
+    ].map(function (p, pi) {
+      var o = { i: pi, brand: 'DMC', code: p.code, name: p.name, symbol: p.symbol, kind: p.kind || 'cross', hexFrom: 'dmc-table' };
+      if (pi < 6) { o.stitchCount = counts[pi]; o.keyCount = counts[pi]; }
+      return o;
+    });
+    return normalize({
+      v: 1, palette: pal, chart: { w: W, h: H, cells: cells, back: back, knots: knots },
+      fabric: { count: 14, countY: 14, over: 1, kind: 'aida', color: 'White' }, strandsDefault: 2,
+      progress: { mode: 'cells' },
+      source: { kind: 'sample', fileName: '', importedAt: 0, warnings: [], check: { verdict: 'exact', summary: 'Every colour matches the key\'s counts (sample).' } }
+    }, null);
+  }
 
   /* ================================================================== *
    * 11. Exports and registration
@@ -9450,6 +11478,7 @@
 
     /* wave K (xs-core): docs/wave-k/api/xs-core.md */
     WAVE_K: 1,
+    WAVE_L: 1,
     resolveClass: resolveClass,
     glyphFromPolys: glyphFromPolys,
     totals: totals,
@@ -9494,6 +11523,21 @@
     glyphCells: glyphCells,
     gridFromGlyphs: gridFromGlyphs,
     keySymbolCodes: keySymbolCodes,
+    readSymbolChart: readSymbolChart,
+    readKeyFromPdf: readKeyFromPdf,
+    betterKey: betterKey,
+    positionedKeyText: positionedKeyText,
+    readDrawnSymbolChart: readDrawnSymbolChart,
+    drawnChartFromPages: drawnChartFromPages,
+    symbolChartFromPage: symbolChartFromPage,
+    symbolChartFromPages: symbolChartFromPages,
+    keyTextFromItems: keyTextFromItems,
+    colourProgress: colourProgress,
+    timeText: timeText,
+    projectSummary: projectSummary,
+    milestoneState: milestoneState,
+    newMilestones: newMilestones,
+    sample: sample,
 
     /* internals, exposed for test/xstitch.test.html only */
     _key: {
