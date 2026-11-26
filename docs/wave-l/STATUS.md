@@ -181,3 +181,8 @@ Died mid-work: stitcher tester (a9959dc27baa91dd2), sew-engine round 2 (was on B
 
 ## DEPLOYED 2026-11-26
 Commit bb7b1a1 on wave-1, merge adfece0 on main, both pushed. Live https://puckhead456.github.io/ThreadyOrNot/ serves sw.js CACHE_VERSION h8e7eba5902 (checked by polling the live sw.js). Backup refs from the wave: refs/backup/wave-l-stop-1125, refs/backup/wave-l-1126-resume.
+
+## RE-WALK of the four knitting fixes (owner: "re-walk the four knitting fixes on screen"), 2026-11-26
+- knit-ux round 8: W12, W8, W17, W16 all RIGHT on screen through the real New project sheet at 375 x 812 and 320 x 568 (table and proof pictures in docs/wave-l/knit-ux.md; the coordinator looked at four of the pictures). knit-ux changes: the heel-flap question cannot be missed (asked at the part's start and where the flap rows begin, equal buttons, says which option is shown until picked); a row that places more markers than were read says so (knit-ui 234).
+- Found on the way and fixed: import check split rows out of order (coordinator, js/checksheet.js, checksheet.test 66); the leg's "Work Rnds 1-44 of chart once." hanging as a note under the flap's first row (knit-engine, js/knits.js: a line that is itself worked rows is never the next row's note; knits.journey 164, knits.sheet 14); a stale Undo toast staying up (shell-ux, js/app.js; crafts 420; runs on redraw).
+- Full run: 41 pages, 13,508 passed, 5 failed (the same xstitch-read.test reds as before).

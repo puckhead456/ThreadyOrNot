@@ -8,7 +8,7 @@ Read in this order: this file ("After wave L" first) → `SPEC.md` (crochet + sh
 
 **State:** committed on `wave-1` and merged into `main` on 2026-11-26 (the deploy note is at the end
 of `docs/wave-l/STATUS.md`). Final full run before the commit (`TIMEOUT=900 bash
-tools/headless-suite.sh --all`): 41 pages, 13,494 assertions passed, 5 failed, all five on
+tools/headless-suite.sh --all`; the same after the 11-26 re-walk fixes, with 13,508): 41 pages, 13,494 assertions passed, 5 failed, all five on
 `xstitch-read.test` (343 / 5): four are known limits that also fail on wave K's code (which fails 7
 there: confetti blocks-grid-symbols at 98.88% for 99% twice, and Pokémon br page 4 read with nothing
 given plus its ledger row) and one is a wall-clock check ("detect under 400 ms") that misses under
@@ -27,8 +27,8 @@ pattern's truth written beside it). The wave ran about ten minutes on 11-19, the
 their owners and were fixed on screen by the end; of the knitter's 17 wrong things, 13 were seen
 fixed on screen in knit-ux's last walk, and the last four (W8, W12, W16, W17) were fixed afterwards by
 knit-engine round 5 and one coordinator paste in `js/checksheet.js`, proven by tests (`test/knits.sheet.html`
-drives the real New project sheet; `checksheet.test`) but not walked again by a person (see the left
-list); of the stitcher's 13 wrong-number rows, 12 are fixed and one (the robin's size) is flagged as not
+drives the real New project sheet; `checksheet.test`) and then walked on screen by knit-ux (round 8, all
+four right); of the stitcher's 13 wrong-number rows, 12 are fixed and one (the robin's size) is flagged as not
 sure. What each tester said is in the SUMMARY and their files.
 
 ### What changed for a maker
@@ -316,9 +316,12 @@ Crochet:
    unnamed or run together.
 
 Knitting:
-1. **Fixed after knit-ux's last walk, proven by tests, not yet walked on screen by a person** (walk
-   them first next time: `docs/wave-l/knit-ux.md` round 7 has the method, `docs/wave-l/api/knit-engine.md`
-   §16e the fixes): the Bernat import check's Part 1 read "Row 2–6 · 54" (the purl rows are 38 / 46 / 54,
+1. **Fixed after knit-ux's round-7 walk, then walked on screen on 2026-11-26 at the owner's request
+   (`docs/wave-l/knit-ux.md` round 8: all four right, with proof pictures; nothing left to do here; kept
+   as the record. That walk also made the heel-flap question impossible to miss, gave the lace border a
+   plain "more markers than the app could read" line, put the import check's split rows in row order,
+   stopped a chart-rounds line ("Work Rnds 1-44 ...") hanging as a note under the next part's first
+   row, and made a stale Undo toast close)** (`docs/wave-l/api/knit-engine.md` §16e has the fixes): the Bernat import check's Part 1 read "Row 2–6 · 54" (the purl rows are 38 / 46 / 54,
    W8): the data gives each row its own count and `CheckSheet.fromCountReport` now prints one line per
    row of such a run (`checksheet.test`); the Bernat Neckband's 72 is now marked printed (W17); the
    Flying Trapeze "Which heel flap?" choice now reaches the project through the real New project sheet

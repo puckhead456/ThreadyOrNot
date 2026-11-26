@@ -5,7 +5,7 @@ show as much detail as crochet. Eleven helpers built it between 19 and 26 Novemb
 first-time testers (a crocheter, a knitter, a sewist and a stitcher) used it like your friends would,
 then the helpers fixed what they found.
 
-Test totals: 41 test pages, 13,494 checks passed, 5 failed. All five are on one page (reading a
+Test totals: 41 test pages, 13,508 checks passed, 5 failed. All five are on one page (reading a
 chart from a picture): four are known limits that last wave's version fails too, and one is a speed
 check that misses when the computer is busy. Every other page is fully green.
 
@@ -86,10 +86,11 @@ check that misses when the computer is busy. Every other page is fully green.
 - **Knitter**: yes for sweaters written row by row; keep the paper pattern open for socks, charts and
   reversed shaping. She found 17 wrong things; 13 were seen fixed on screen in a second walk (the
   skipped sock leg, the forgotten Fair Isle chart, the front that started at the shoulder, the wrong
-  starting count, and more). The last four were fixed after that walk and are proven by tests, but
-  nobody has walked them on screen again: one wrong line in the import check, one count labelled "no
-  count printed", the "which heel flap?" question on a real sock import, and one marker bar that is now
-  left blank instead of showing a wrong number.
+  starting count, and more). The last four were fixed after that walk and then walked on screen too, at
+  your request, and all four are right: the import check gives each purl row its own count, the
+  neckband's count is shown as printed, "Which one will you knit?" is asked on a real sock import (and
+  can be changed or undone), and the lace border says plainly that it could not read all the markers
+  instead of showing a wrong number.
 - **Sewist**: a garment yes, with the booklet beside her; a quilt not yet for cutting. Both her
   blockers (wrong quilt cut counts, buying both fabric widths) are fixed, along with small-phone and
   sideways layouts, fields that lost typing, and a doubled cutting list.

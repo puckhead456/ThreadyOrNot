@@ -5337,6 +5337,15 @@
             var src = srcOf(tt, R.section);
             if (src >= 0 && lines[src].sizeSkip && !needle) { (R.otherSizeNotes = R.otherSizeNotes || []).push(tt); return; }
             if (/^[a-z]/.test(tt) && tt.length < 40 && !/\d/.test(tt)) return;
+            // (wave L) a line that is itself worked rows - "Work Rnds 1-44 of
+            // chart once.", "Work 5 rnds even", a stretch - is a step the
+            // counter numbers on its own, never a note of the row after it
+            // (Flying Trapeze's heel flap row 1 carried the leg's chart line)
+            if (src >= 0) {
+              var sl = lines[src];
+              if ((sl.chart && typeof sl.chart === 'object' && sl.chart.rowEnd >= 1) || sl.stretch || (sl.until && (sl.until.kind === 'rows' || sl.until.kind === 'chartEnd'))) return;
+            }
+            if (/^(?:[A-Za-z' ]{2,40}:\s*)?work\s+(?:rnds?|rows?|rounds?)\s+\d+\s*[-–‐]\s*\d+\b/i.test(tt)) return;
             if (needle) {
               if (src >= 0 && src < nk) { R.leadNote = R.leadNote ? R.leadNote + ' ' + tt : tt; return; }
               if (src > nk) {

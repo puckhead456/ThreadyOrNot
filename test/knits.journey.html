@@ -798,6 +798,21 @@ journey('Tester W16/W17/W8: lace border marker bar withheld; Bernat Neckband rou
     eq(alt && [2, 4, 6].map(function (n) { return Store.targetFor(p1, n); }), [38, 46, 54], 'W8: "2nd and alt rows: Purl." is 38, 46, 54 row by row (line.counts)');
   });
 });
+journey('Round 8: no first row carries the step before it as a note (Flying Trapeze flap, both options; every ledger part)', function () {
+  return importFixture('knit-interweave-8-socks.pdf', { size: 3, group: 'flying', appPath: true }).then(function (r) {
+    if (!r) { skip('knit-interweave-8-socks.pdf is not in tmp-pdf'); return; }
+    var leg = r.project.parts.filter(function (p) { return p.alternatives; })[0];
+    if (!leg) { ok(false, 'the flap part'); return; }
+    var notesAt = function (p, n) { return (Store.lineForRow(p, n) || {}).notes || []; };
+    eq(notesAt(leg, 65).filter(function (n) { return /Rnds?\s+\d+-\d+|chart/i.test(n); }), [], 'linen flap row 65: no "Work Rnds 1-44 of chart once." note');
+    Store.chooseAlternative(r.project.id, leg.id, 1);
+    leg = Store.part(Store.project(r.project.id), leg.id);
+    eq(notesAt(leg, 65).filter(function (n) { return /Rnds?\s+\d+-\d+|chart/i.test(n); }), [], 'traditional flap row 65: none either');
+    var bad = [];
+    r.project.parts.forEach(function (p) { Store.linesFor(p).forEach(function (l) { if (l && l.row >= 1) (l.notes || []).forEach(function (n) { if (/\b(?:rows?|rnds?|rounds?)\s+\d+\s*[-–]\s*\d+/i.test(n)) bad.push(p.name + ' ' + l.row + ': ' + n); }); }); });
+    eq(bad, [], 'no row of the sock carries a "Rows / Rnds N-M" step as its note');
+  });
+});
 journey('Tester W15: Bernat M body rib: "Change to smaller circular needle" is the rib round\'s lead note', function () {
   return importFixture('knit-bernat-topdown-pullover.pdf', { size: 1 }).then(function (r) {
     if (!r) { skip('knit-bernat-topdown-pullover.pdf is not in tmp-pdf'); return; }

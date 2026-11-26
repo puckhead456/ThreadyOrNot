@@ -1682,6 +1682,40 @@ await sleep(400);    if (typeof Store.listSnapshots === 'function') {      var s
     if (d.getElementById('home-empty').hidden) log(true, 'welcome tile words: checked when the home is empty');
     else log(!!tileSub && /quilts/.test(tileSub.textContent), 'the sewing tile says it holds quilts too', tileSub && tileSub.textContent);
 
+    /* round 8: an Undo toast never outlives its step */
+    var ut = Store.createProject({ name: 'WKT undo toast', templateId: 'blank' });
+    Store.setActiveProject(ut.id);
+    App.render();
+    var undoToastsNow = function () {
+      return Array.prototype.filter.call(d.querySelectorAll('#toasts .toast'), function (t) {
+        var a = t.querySelector('.toast-action');
+        return a && a.textContent === 'Undo';
+      });
+    };
+    Array.prototype.forEach.call(d.querySelectorAll('#toasts .toast'), function (t) { t.remove(); });
+    Store.setStatus(ut.id, 'paused');
+    App.render();
+    App.ctx.undoToast('WKT now paused');
+    assertEqual(undoToastsNow().length, 1, 'an Undo toast is shown for the change');
+    var barUndo = d.getElementById('btn-undo');
+    barUndo.click();
+    await sleep(60);
+    App.render();
+    assertEqual(undoToastsNow().length, 0, 'undone from the bottom bar: the toast goes (its Undo would undo something else)');
+    Store.setStatus(ut.id, 'paused');
+    App.render();
+    App.ctx.undoToast('WKT first change');
+    Store.setStatus(ut.id, 'active');
+    App.render();
+    App.ctx.undoToast('WKT second change');
+    var left = undoToastsNow();
+    log(left.length === 1 && /WKT second change/.test(left[0].textContent), 'a newer change replaces the older Undo toast',
+      left.map(function (t) { return t.textContent; }).join(' / '));
+    left.forEach(function (t) { t.remove(); });
+    Store.setActiveProject(null);
+    Store.deleteProject(ut.id);
+    App.render();
+
     /* round 6: leaving a half-done import asks once */
     App.openProjectEditor(null, { craft: 'crochet' });
     await sleep(120);

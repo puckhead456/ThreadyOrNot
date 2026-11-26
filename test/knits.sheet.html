@@ -84,6 +84,9 @@ async function run(w) {
     eq(alt[0] && alt[0].alternatives.options.map(function (o) { return o.label; }), ['Linen stitch heel', 'Traditional heel stitch'], '... linen or traditional');
     var leg = alt[0];
     ok(leg && /all other sizes: Work Rnds 5-24/.test((S.lineForRow(leg, 50) || {}).text || ''), 'leg round 50 is "all other sizes: Work Rnds 5-24 once" (W1)');
+    var n65 = leg ? (S.lineForRow(leg, 65) || {}).notes || [] : null;
+    ok(leg && /Sl 1/.test((S.lineForRow(leg, 65) || {}).text || '') && !n65.some(function (n) { return /Rnds 1-44/.test(n); }), 'flap row 65 has no leg chart note ("Work Rnds 1-44 of chart once.")', JSON.stringify(n65));
+    if (leg) { S.chooseAlternative(p.id, leg.id, 1); var lg2 = S.part(S.project(p.id), leg.id); var n2 = (S.lineForRow(lg2, 65) || {}).notes || []; ok(/\*Sl 1, k1/.test((S.lineForRow(lg2, 65) || {}).text || '') && !n2.some(function (n) { return /Rnds \d+-\d+/.test(n); }), '... nor after choosing the traditional flap', JSON.stringify(n2)); }
     var gus = partOf(S, p, /^Gusset$/);
     eq(gus && gus.rowWord, 'rnd', 'the Gusset is worked in rounds (rowWord rnd)');
   }
