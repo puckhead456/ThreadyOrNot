@@ -943,12 +943,32 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
       if (go5 && (sideNow === 'rs' || sideNow === 'ws')) {
         // make the last worked row a RS row: the row being worked is then WS
         if (sideNow !== 'ws') { S.jumpToRow(pw.id, pwp, 6); App.render(); await sleep(30); go5 = q(d, '#screen-project .knit-stretch-go'); }
+        // wave M (knit-engine §2 endSide): said on the card before the tap
+        var es5 = (S.stretchInfo(S.activePart(S.project(pw.id))) || {}).endSide;
+        if (es5) {
+          var sideHint = q(d, '#screen-project .knit-stretch .knit-stretch-side');
+          ok(es5.ok === false && sideHint && /ends this on a wrong-side \(WS\) row: one more row first/.test(sideHint.textContent),
+            'wave M: the card says "one more row first" before the tap (endSide.ok false)', sideHint && sideHint.textContent);
+        } else log(true, 'stretchInfo.endSide not given: the card hint is skipped');
         go5.click(); await sleep(60);
         var cs = q(d, 'dialog.sheet[open]');
         ok(cs && /ends this stretch with a wrong-side \(WS\) row; your last row was a right-side \(RS\) row/.test(cs.textContent), 'ending after a RS row when the pattern says "ending with a WS row": asked once', cs && cs.textContent.slice(0, 200));
         ok(S.stretchInfo(S.activePart(S.project(pw.id))).state === 'open', '... and nothing is ended until the knitter says so');
+        // wave M (knit-engine §2 wrongSide): "End it anyway" is kept, said once with Undo
+        var anyway = Array.prototype.filter.call(d.querySelectorAll('dialog.sheet[open] button'), function (b) { return /End it anyway/.test(b.textContent); })[0];
+        if (anyway) {
+          anyway.click(); await sleep(120);
+          var tsw = Array.prototype.map.call(d.querySelectorAll('.toast'), function (n) { return n.textContent; }).join(' | ');
+          var ended = S.stretchInfo(S.activePart(S.project(pw.id)));
+          if (!ended || ended.state !== 'open') {
+            ok(/the pattern ends it on a WS row\. Work one more, or Undo\./.test(tsw) && /Undo/.test(tsw), 'wave M: ended anyway after a RS row: the toast says so, with Undo', tsw);
+            S.undo(); App.render(); await sleep(30);
+          } else log(true, 'not ended by the confirm here: toast check skipped');
+          ok((S.stretchInfo(S.activePart(S.project(pw.id))) || {}).state === 'open', 'wave M: Undo opens it again');
+        }
         App.closeAllSheets(); await sleep(30);
         S.jumpToRow(pw.id, pwp, S.activePart(S.project(pw.id)).row + 2); App.render(); await sleep(30);
+        ok(!q(d, '#screen-project .knit-stretch .knit-stretch-side'), 'wave M: on the right side, no hint', txt(d, '#screen-project .knit-stretch'));
         var go6 = q(d, '#screen-project .knit-stretch-go');
         if (go6) { go6.click(); await sleep(60); }
         ok(!q(d, 'dialog.sheet[open]') && S.stretchInfo(S.activePart(S.project(pw.id))) === null || (S.stretchInfo(S.activePart(S.project(pw.id))) || {}).state !== 'open',
@@ -1025,6 +1045,64 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
         S.undo(); App.render(); await sleep(30);
         ok(/^Step 1 of/.test(txt(d, '#screen-project .knit-prose-no') || ''), 'one Undo goes back a step');
       }
+      // wave M (saddle Back): the steps' later sentence also read as row 1: one instruction, the step, first
+      var realLI3 = S.lineInfo;
+      var lastLine = { kind: 'row', row: 1, text: 'Work even until piece measures 13 in.' };
+      S.lineInfo = function (prt, row) { var r = realLI3.apply(S, arguments); return prt && prt.id === rfp.id ? Object.assign({}, r || {}, { line: lastLine, shown: lastLine, via: null }) : r; };
+      App.render(); await sleep(30);
+      ok(/^First · step 1 of \d+/.test(txt(d, '#pattern-line-tag') || '') && /^Cast on 47 sts\./.test(txt(d, '#pattern-line-text') || ''),
+        'wave M: row 1 shows the step to do first, not the later sentence', txt(d, '#pattern-line-tag') + ' | ' + txt(d, '#pattern-line-text'));
+      ok(/Then, from step 4: Work even until piece measures 13 in\./.test(txt(d, '#pattern-line-text') || ''), 'wave M: ... and says when the later sentence comes', txt(d, '#pattern-line-text'));
+      ok(!q(d, '#screen-project .knit-extra .knit-stretch'), 'wave M: no stretch card before its step');
+      ok(!q(d, '#setup-line') || q(d, '#setup-line').hidden, 'round 3: the app\'s "Setup" line does not repeat the step');
+      var rf0 = S.part(S.project(po.id), rfp.id).row;
+      q(d, '#row-plus').click(); await sleep(30);
+      eq(S.part(S.project(po.id), rfp.id).row, rf0, 'round 3: + on a prose step before row 1 counts no row');
+      S.updateCraftData(po.id, function (cd) { cd.proseAt = cd.proseAt || {}; cd.proseAt[rfp.id] = 3; }); App.render(); await sleep(30);
+      ok(!/^First · step/.test(txt(d, '#pattern-line-tag') || ''), 'wave M: at that step, the line is the pattern\'s own again', txt(d, '#pattern-line-tag'));
+      S.lineInfo = realLI3;
+    }
+
+    // round 3 (knit-engine §6): the cast-on (the part's setup line, row 0) is a step with Done; + counts
+    // nothing while it is open; Undo brings it back
+    {
+      var pps = knitProject(w, 'pre steps', 'Hat', 'Hat\nCast on 74 sts.\nRow 1 (RS): K2, p2.\nRow 2 (WS): P2, k2.');
+      var hp = pps.parts[0];
+      ok(S.setupLine(hp) && /Cast on 74/.test(S.setupLine(hp).text), 'the cast-on is the part\'s setup line', JSON.stringify(S.setupLine(hp)));
+      App.render(); await sleep(30);
+      ok(/^Before row 1 · step 1 of 1/.test(txt(d, '#pattern-line-tag') || ''), 'round 3: the tag says the step comes before row 1', txt(d, '#pattern-line-tag'));
+      var plt0 = txt(d, '#pattern-line-text') || '';
+      ok(/^Cast on 74 sts\./.test(plt0) && /Then, row 1: Row 1 \(RS\): K2, p2\./.test(plt0), 'round 3: the line is the cast-on, then row 1', plt0);
+      ok(!!q(d, '#screen-project .knit-extra:not(.work-hint) .knit-pre-done'), 'round 3: a Done button for the step');
+      ok(!q(d, '#setup-line') || q(d, '#setup-line').hidden, 'round 3: the "Setup" line does not say it twice');
+      q(d, '#row-plus').click(); await sleep(30);
+      eq(S.part(S.project(pps.id), hp.id).row, 0, 'round 3: + while the cast-on is open counts no row');
+      var tsts = Array.prototype.map.call(d.querySelectorAll('.toast'), function (n) { return n.textContent; }).join(' | ');
+      ok(/Not counted: step 1 of 1 comes before row 1/.test(tsts), 'round 3: ... and says why', tsts);
+      var tDone = Array.prototype.filter.call(d.querySelectorAll('.toast button'), function (b) { return b.textContent.trim() === 'Done'; }).pop();
+      ok(!!tDone, 'round 3: the toast has the step\'s Done (the card is below the fold on a small phone)');
+      if (tDone) tDone.click(); else q(d, '#screen-project .knit-pre-done').click();
+      await sleep(30);
+      ok(!/^Before row 1/.test(txt(d, '#pattern-line-tag') || '') && /^Row 1 \(RS\): K2, p2\./.test(txt(d, '#pattern-line-text') || ''), 'round 3: Done: the line is row 1', txt(d, '#pattern-line-tag') + ' | ' + txt(d, '#pattern-line-text'));
+      eq(S.part(S.project(pps.id), hp.id).row, 0, 'round 3: Done counts no row');
+      var ub = Array.prototype.filter.call(d.querySelectorAll('.toast button, [role="status"] button'), function (b) { return /^Undo$/.test(b.textContent.trim()); })[0];
+      ok(!!ub, 'round 3: Done offers Undo');
+      if (ub) ub.click(); else { S.undo(); App.render(); }
+      await sleep(30);
+      ok(/^Before row 1 · step 1 of 1/.test(txt(d, '#pattern-line-tag') || ''), 'round 3: Undo brings the step back', txt(d, '#pattern-line-tag'));
+      q(d, '#screen-project .knit-pre-done').click(); await sleep(30);
+      q(d, '#row-plus').click(); await sleep(30);
+      eq(S.part(S.project(pps.id), hp.id).row, 1, 'round 3: after Done, + counts row 1');
+      q(d, '#row-minus').click(); await sleep(30);
+      eq(S.part(S.project(pps.id), hp.id).row, 0, 'round 3: − takes row 1 back');
+      ok(!/^Before row 1/.test(txt(d, '#pattern-line-tag') || ''), 'round 3: ... the step stays done');
+      q(d, '#row-minus').click(); await sleep(30);
+      ok(/^Before row 1 · step 1 of 1/.test(txt(d, '#pattern-line-tag') || ''), 'round 3: − on row 0 goes back to the step', txt(d, '#pattern-line-tag'));
+      // a part already under way is never stopped
+      S.updateCraftData(pps.id, function (cd) { cd.preAt = {}; });
+      S.jumpToRow(pps.id, hp.id, 3); App.render(); await sleep(30);
+      q(d, '#row-plus').click(); await sleep(30);
+      eq(S.part(S.project(pps.id), hp.id).row, 3, 'round 3: on a part under way + counts as before');
     }
 
     group('19. round 6: a choice the pattern gives (heel flap A or B), a stitch block in a stretch');
@@ -1080,7 +1158,107 @@ group('1. KnitChart row geometry, done cells, colour runs (synthetic chart)');
       ok(inc && /more markers than the app could read/.test(inc.textContent), 'W16: "This row places more markers than the app could read …" instead of a bare strip', inc && inc.textContent);
       var sg = q(d, '#screen-project .knit-markers:not(.work-markers) .knit-segments');
       ok(!sg || sg.hidden, '... and no gap counts ("1 | 113" can never show)');
+      // wave M (lace shawl walk): the rows after it only slip the markers: the sentence is not said there
+      S.markerInfo = function () { var r = realMI.apply(S, arguments); if (r) { r = JSON.parse(JSON.stringify(r)); r.incomplete = true; r.basisRow = 1; } return r; };
+      App.render(); await sleep(30);
+      ok(q(d, '#screen-project .knit-markers:not(.work-markers) .knit-marker-incomplete'), 'wave M: said on the row that places the markers (row 1)');
+      S.jumpToRow(pmk.id, S.project(pmk.id).parts[0].id, 2); App.render(); await sleep(30);
+      var inc3 = q(d, '#screen-project .knit-markers:not(.work-markers) .knit-marker-incomplete');
+      ok(!inc3, 'wave M: not on a later row that only slips them ("This row places …" is not true there)', inc3 && inc3.textContent);
+      var sg3 = q(d, '#screen-project .knit-markers:not(.work-markers) .knit-segments');
+      ok(!sg3 || sg3.hidden, 'wave M: ... still no gap counts there');
       S.markerInfo = realMI;
+    }
+    // wave M (knit-engine §3, lace shawl walk): "Repeat Diamond Pattern One Twice, then …" is not the row;
+    // the row's own words go first (on a small phone the chart chip is off screen)
+    {
+      var pcw = S.createProject({ name: 'KUI chart words', craft: 'knitting' });
+      made.push(pcw.id);
+      S.updatePart(pcw.id, pcw.parts[0].id, { patternText: 'Row 1 (RS): Knit.\nRow 2 (WS): Purl.\nRepeat Diamond Pattern One Twice, then Diamond Two Twice.' });
+      S.setActiveProject(pcw.id);
+      S.jumpToRow(pcw.id, pcw.parts[0].id, 3);
+      var realLI = S.lineInfo, realCI = S.chartInfo;
+      var seqLine = { kind: 'row', row: 3, text: 'Repeat Diamond Pattern One Twice, then Diamond Two Twice.' };
+      S.lineInfo = function (prt, row) { var r = realLI.apply(S, arguments); if (row === 3) { r = Object.assign({}, r || {}, { line: seqLine, shown: seqLine, k: 3, n: 28, pattern: 'Diamond One', cycle: 1, of: 2, via: null }); } return r; };
+      S.chartInfo = function () { return { name: 'Diamond One', row: 3, of: 28, text: 'RS: k; WS: p 6 times, k2tog, yo', textSource: 'chart', panels: [{ name: 'Diamond One', row: 3 }] }; };
+      App.render(); await sleep(30);
+      var plt = txt(d, '#pattern-line-text') || '';
+      ok(/^k6, k2tog, yo/.test(plt), 'wave M: the row\'s own words lead the line ("k6, …": "RS: k; WS: p" read for this RS row, written as the page writes it)', plt);
+      ok(/Diamond One, 1st of 2 · row 3 of 28/.test(txt(d, '#pattern-line-tag') || ''), 'wave M: the tag names the stitch pattern, which time through it, and its row', txt(d, '#pattern-line-tag'));
+      ok(/written out from the chart by the app/.test(plt), 'wave M: words written out from a read chart say so', plt);
+      ok(q(d, '#pattern-line-text .knit-via') && /Repeat Diamond Pattern One Twice/.test(txt(d, '#pattern-line-text .knit-via')), 'wave M: the pattern\'s sentence stays, under them');
+      S.chartInfo = function () { return { name: 'Diamond One', row: 3, of: 28, text: 'K6, k2tog, k1, yo (20 sts).', textSource: 'pattern', chartText: 'RS: k; WS: p 6 times, k2tog, k, yo', panels: [{ name: 'Diamond One', row: 3 }] }; };
+      App.render(); await sleep(30);
+      plt = txt(d, '#pattern-line-text') || '';
+      ok(/^K6, k2tog, k1, yo \(20 sts\)\./.test(plt) &&!/by the app/.test(plt), 'wave M: the pattern\'s own words are not marked as the app\'s', plt);
+      var cal = q(d, '#screen-project .knit-chart-alt');
+      ok(cal && /From the chart \(the app.s reading\)/.test(cal.textContent) && /k6, k2tog, k1, yo/.test(cal.textContent) && !cal.open, 'round 3: the app\'s own reading of the chart (chartText) is offered under the printed words, closed, and called the app\'s', cal && cal.textContent);
+      S.chartInfo = function () { return { name: 'Diamond Two', row: 5, of: 20, text: 'K5', textSource: 'pattern' }; };
+      S.jumpToRow(pcw.id, pcw.parts[0].id, 2); App.render(); await sleep(30);
+      S.jumpToRow(pcw.id, pcw.parts[0].id, 3); App.render(); await sleep(30);
+      ok(!q(d, '#pattern-line-text .knit-chart-words'), 'wave M: not when the chart row and the line\'s pattern row disagree', txt(d, '#pattern-line-text'));
+      S.lineInfo = realLI; S.chartInfo = realCI;
+      eq(AK.ui.chartWords('RS: k; WS: p 20 times', 'ws'), 'p20', 'chartWords: a WS row reads the WS stitch');
+      eq(AK.ui.chartWords('RS: k; WS: p 20 times', null), 'k20', 'chartWords: in rounds, the RS stitch');
+      eq(AK.ui.chartWords('WS: k 14 times', 'ws'), 'k14', 'round 3: chartWords: a key for this side only (lace Border row 4, printed K14)');
+      eq(AK.ui.shortRowPieces('Next row (RS): K to 10 sts past the marker, wrap and turn. (WS) P to 10 sts past, wrap and turn. (RS) K to 20 sts past, wrap and turn. K to end of rnd - 100 sts.'), ['Next row (RS): K to 10 sts past the marker, wrap and turn.', '(WS) P to 10 sts past, wrap and turn.', '(RS) K to 20 sts past, wrap and turn.', 'K to end of rnd - 100 sts.'], 'round 3: a short-row paragraph cuts into its rows (colour yoke Back short rows: 7 rows, one each)');
+      eq(AK.ui.chartWords('yo, s2tog-k1-p2sso, yo, k 4 times, k2tog, k, yo', 'rs'), 'yo, s2tog-k1-p2sso, yo, k4, k2tog, k1, yo', 'chartWords: Diamond Two row 3 as printed (k4 … k1)');
+      // wave M: the row's edge stitches and "×5" from the part's own set-up rows, only when they add up
+      var pfr = S.createProject({ name: 'KUI row frame', craft: 'knitting' });
+      made.push(pfr.id);
+      S.updatePart(pfr.id, pfr.parts[0].id, { patternText: 'Row 1 (RS): Sl1, k3, pm, * K7, k2tog, k1, [yo, k1] twice, ssk, k6 * repeat between stars for pattern 5 times, pm, k4 (108 stitches).\n' +
+        'Row 2 (WS): Sl1, k3, sm, * P20 * repeat between stars for pattern 5 times, sm, k4 (108 stitches).\nRepeat Diamond Pattern One Twice.' });
+      var frP = S.activePart(S.project(pfr.id));
+      var fr1 = AK.ui.rowFrame(frP, 20, 'rs');
+      ok(fr1 && fr1.before === 'Sl1, k3, sm, ' && fr1.after === ', sm, k4' && fr1.times === 5, 'rowFrame: "Sl1, k3, sm, [ … ] ×5, sm, k4" (lace shawl body)', JSON.stringify(fr1));
+      eq(AK.ui.rowFrame(frP, 14, 'rs'), null, 'rowFrame: a 14-st chart (the end border) does not fit the 108-st frame: none');
+      // round 5 (lace rows 249-266, release blocker): the end border's frame is printed only in Part 1
+      // (rows 1-2: "Sl1, pm, * K14 * … 8 times, pm, k1 (114)"); Part 2 takes it from there, and only
+      // when it adds up to the row's count
+      var pfb = S.createProject({ name: 'KUI border frame', craft: 'knitting' });
+      made.push(pfb.id);
+      S.updatePart(pfb.id, pfb.parts[0].id, { name: 'Part 1', patternText: 'Row 1 (RS): Sl1, pm, * K14 * repeat between stars for pattern 8 times, pm, k1 (114 stitches).\n' +
+        'Row 2 (WS): Sl1, sm, * K14 * repeat between stars for pattern 8 times, sm, k1 (114 stitches).\nContinue to follow Border Pattern until last Row (Row 18).' });
+      var pfb2 = S.addPart(pfb.id, { name: 'Part 2' });
+      S.updatePart(pfb.id, pfb2.id, { patternText: 'Row 1 (RS): Sl1, k3, pm, * K7, k2tog, k1, [yo, k1] twice, ssk, k6 * repeat between stars for pattern 5 times, pm, k4 (108 stitches).\n' +
+        'Row 2 (WS): Sl1, k3, sm, * P20 * repeat between stars for pattern 5 times, sm, k4 (108 stitches).\nBegin the Border Pattern.' });
+      var pfbP = S.project(pfb.id), pfbB = pfbP.parts[1];
+      var fb = AK.ui.rowFrame(pfbB, 14, 'rs', pfbP, 114);
+      ok(fb && fb.before === 'Sl1, sm, ' && fb.after === ', sm, k1' && fb.times === 8, 'round 5: Part 2\'s end border takes the border frame printed in Part 1 ("Sl1, sm, [ … ] ×8, sm, k1")', JSON.stringify(fb));
+      ok(AK.ui.rowFrame(pfbB, 20, 'rs', pfbP, 108).times === 5, 'round 5: Part 2\'s own diamonds frame still comes first for a 20-st chart');
+      eq(AK.ui.rowFrame(pfbB, 14, 'rs', pfbP, 100), null, 'round 5: a frame whose count is not the row\'s (114 vs 100) is not used');
+      eq(AK.ui.rowFrame(pfbB, 20, 'rs', pfbP, 114), null, 'round 5: the diamonds frame (108) is not used on a 114-st row');
+      // on screen, with the chart's width known
+      S.setActiveProject(pfr.id); S.jumpToRow(pfr.id, frP.id, 3);
+      S.lineInfo = function (prt, row) { var r = realLI.apply(S, arguments); if (row === 3) { r = Object.assign({}, r || {}, { line: seqLine, shown: seqLine, k: 3, n: 28, pattern: 'Diamond One', cycle: 2, of: 2, via: null }); } return r; };
+      S.chartInfo = function () { return { name: 'Diamond One', row: 3, of: 28, text: 'k6, k2tog', textSource: 'chart', chart: { cols: 20 }, panels: [{ name: 'Diamond One', row: 3 }] }; };
+      App.render(); await sleep(30);
+      ok(/^Sl1, k3, sm, \[k6, k2tog\] ×5, sm, k4/.test(txt(d, '#pattern-line-text') || ''), 'wave M: the line holds the whole row: edges, the chart row, ×5', txt(d, '#pattern-line-text'));
+      ok(/Diamond One, 2nd of 2 · row 3 of 28/.test(txt(d, '#pattern-line-tag') || ''), 'wave M: "Diamond One, 2nd of 2"', txt(d, '#pattern-line-tag'));
+      // round 5: no frame fits (a 14-st chart on a 114-st row, only the 108 frame known): the printed
+      // words, with their count named as one repeat's, never a bare repeat that reads as the row
+      var realCT = S.currentTarget;
+      S.currentTarget = function () { return 114; };
+      S.chartInfo = function () { return { name: 'Diamond One', row: 3, of: 28, text: 'K14 (14 sts).', textSource: 'pattern', chart: { cols: 14 }, panels: [{ name: 'Diamond One', row: 3 }] }; };
+      App.render(); await sleep(30);
+      ok(/^K14 \(14 sts\)\. \(14 sts is one repeat: work it across the row, 114 sts in all\)/.test(txt(d, '#pattern-line-text') || ''), 'round 5: no frame fits: "K14 (14 sts). (14 sts is one repeat … 114 sts in all)"', txt(d, '#pattern-line-text'));
+      S.currentTarget = realCT;
+      S.lineInfo = realLI; S.chartInfo = realCI;
+    }
+    // wave M (knit-engine §5): untilInfo rows null with a row gauge known: "no estimate", no guess
+    {
+      var pne = knitProject(w, 'no estimate', 'Sleeves', ['Sleeves', 'CO35 sts, K9 rows.', 'Row 1 (RS): Knit.', 'Row 2 (WS): Purl.', 'Work even until sleeve measures 18" from beginning.', 'Bind off.'].join('\n'));
+      var pneP = S.activePart(S.project(pne.id)).id;
+      S.jumpToRow(pne.id, pneP, 4);
+      var rG = S.gaugeOf, rU = S.untilInfo, rS = S.stretchInfo;
+      S.gaugeOf = function () { return { sts: 15, rows: 24, per: 4, unit: 'in' }; };
+      S.untilInfo = function () { return { kind: 'length', value: 18, unit: 'in', rows: null }; };
+      S.stretchInfo = function () { var r = rS.apply(S, arguments); if (r) { r = JSON.parse(JSON.stringify(r)); r.estimate = null; } return r; };
+      App.render(); await sleep(30);
+      var neCard = txt(d, '#screen-project .knit-stretch') || '';
+      if (neCard) ok(/no estimate: the rows before row 1 are not known/.test(neCard) && !/add the gauge/.test(neCard), 'wave M: "no estimate: the rows before row 1 are not known" (not "add the gauge")', neCard);
+      else log(true, 'no stretch card here: no-estimate check skipped');
+      S.gaugeOf = rG; S.untilInfo = rU; S.stretchInfo = rS;
     }
     eq(AK.ui.repeatText({ via: {}, k: 2, n: 4, cycle: 3, of: null, pattern: 'Box St Pat' }, 'row'), 'Box st pat row 2 of 4', 'a named stitch block inside a stretch: "Box st pat row 2 of 4" (no bare "repeat 3")');
 

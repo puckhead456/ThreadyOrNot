@@ -1835,10 +1835,17 @@
       var names = [];
       secs.forEach(function (s) {
         var n = s && s.name ? String(s.name).trim() : '';
+        // wave M (shell-ux): a book's design leads its part ("Hello Kitty · Head")
+        if (n && s.design && s.design.name && typeof Store.sectionLabel === 'function') n = Store.sectionLabel(s) || n;
         if (n && names.indexOf(n) === -1) names.push(n + (s.makeCount > 1 ? ' ×' + s.makeCount : ''));
       });
       if (!names.length) return null;
-      return 'Found: ' + names.slice(0, 6).join(', ') + (names.length > 6 ? ' and ' + (names.length - 6) + ' more' : '');
+      // wave M (shell-ux, Every craft 3): the parts themselves, for the drop zone's
+      // provisional list (it only ever adds to the bottom); the sentence as before
+      return {
+        said: 'Found: ' + names.slice(0, 6).join(', ') + (names.length > 6 ? ' and ' + (names.length - 6) + ' more' : ''),
+        parts: names
+      };
     };
   }
 
@@ -2174,16 +2181,54 @@
    * words ("Undone: Finished rows 12–14 on Body"), with Redo one tap away.
    * @returns {boolean} whether anything was undone
    */
+  /**
+   * wave M round 4 (knitter tester): knitting's "Step done" (craftData.proseAt) and a setup
+   * step's Done (craftData.preAt) are saved with no words, so the store's label is the bare
+   * "Changed <project>". The marks before the undo, to say which step came back.
+   */
+  function knitStepMarks() {
+    var m = {};
+    try {
+      Store.projects().forEach(function (p) {
+        var cd = p && p.craftData && typeof p.craftData === 'object' ? p.craftData : null;
+        if (cd && (cd.proseAt || cd.preAt)) m[p.id] = JSON.parse(JSON.stringify({ prose: cd.proseAt || {}, pre: cd.preAt || {} }));
+      });
+    } catch (e) { /* no words, no harm */ }
+    return m;
+  }
+  function knitStepUndone(marks, label) {
+    var info = typeof Store.lastUndone === 'function' ? Store.lastUndone() : null;
+    var p = info && info.projectId ? Store.project(info.projectId) : null;
+    var was = p ? marks[p.id] : null;
+    if (!p || !was || (label && label !== 'Changed ' + p.name)) return null;
+    var cd = p.craftData && typeof p.craftData === 'object' ? p.craftData : {};
+    var said = null;
+    [['prose', cd.proseAt, 'Step '], ['pre', cd.preAt, 'Setup step ']].forEach(function (k) {
+      var now = k[1] && typeof k[1] === 'object' ? k[1] : {};
+      Object.keys(was[k[0]]).forEach(function (key) {
+        var a = parseInt(was[k[0]][key], 10) || 0, b = parseInt(now[key], 10) || 0;
+        if (said || b >= a) return;
+        var prt = (p.parts || []).filter(function (q) { return q.id === String(key).split('#')[0]; })[0];
+        said = (a - b === 1 ? k[2] + a + ' done' : k[2].trim() + 's ' + (b + 1) + '–' + a + ' done') + (prt ? ' on ' + prt.name : '');
+      });
+    });
+    return said;
+  }
+
   function undoWithWords() {
     if (!(Store.canUndo && Store.canUndo())) { toast('Nothing to undo'); return false; }
     var label = typeof Store.undoLabel === 'function' ? Store.undoLabel() : null;
+    var marks = knitStepMarks();
     if (!Store.undo()) return false;
+    var stepSaid = knitStepUndone(marks, label);
+    if (stepSaid) label = stepSaid;
     fb('undo');
     render();
     var said = label ? 'Undone: ' + label : 'Undone';
     if (typeof Store.canRedo === 'function' && Store.canRedo() && typeof Store.redo === 'function') {
       toast(said, { actionText: 'Redo', onAction: function () {
         var rl = typeof Store.redoLabel === 'function' ? Store.redoLabel() : null;
+        if (stepSaid) rl = stepSaid;
         if (Store.redo()) { render(); toast(rl ? 'Redone: ' + rl : 'Redone'); }
       } });
     } else {
@@ -2336,6 +2381,8 @@
   };
   ctx.undoToast = undoToast;
   ctx.undoWithWords = undoWithWords;
+  // wave M (shell-ux): "Which length?" for a crochet garment (the counter's "no count · ?" can open it)
+  ctx.openLengthSheet = openLengthSheet;
   ctx.menuSheet = menuSheet;
 
   /* ================================================================== *
@@ -3785,8 +3832,10 @@
     if (at.group) return (at.of > 1 ? 'Repeat ' + at.group + ' of ' + at.of : 'The repeat') + tail;
     // round 4 (the knitter tester: "stitch 0 of 8" before the first marker, where
     // she knits 2): the stitches outside the repeats are counted, not sized
-    if (at.before) return (at.before === 1 ? 'Before the repeats' : 'Before repeat ' + at.before) + ' · stitch ' + at.within;
-    return 'After the repeats · stitch ' + at.within;
+    // (wave M round 4, Red Heart hat dec rows: the row's total said here too, "· 56 sts")
+    var all = target ? ' · ' + (approx || '') + target + ' sts' : '';
+    if (at.before) return (at.before === 1 ? 'Before the repeats' : 'Before repeat ' + at.before) + ' · stitch ' + at.within + all;
+    return 'After the repeats · stitch ' + at.within + all;
   }
 
   /*
@@ -3887,7 +3936,18 @@
     var nline = Store.lineForRow(prt, nri.patternRow);
     if (!nline) return null;
     var tag = 'Next · ' + shortRowWordAt(p, prt, nri.patternRow) + ' ' + nri.patternRow;
-    if (nline === line) return { tag: tag, text: 'same as this ' + word };
+    if (nline === line) {
+      // (wave M: never "same" when the next round's colour differs)
+      var same = samePeekText(prt, ri.patternRow, nri.patternRow, word);
+      if (same) return { tag: tag, text: same };
+      var nli = null;
+      try { nli = Store.lineInfo(prt, nri.patternRow); } catch (e1) { nli = null; }
+      return { tag: tag, line: nli && nli.shown ? nli.shown : nline };
+    }
+    // (wave M: a square's next round names its colour too)
+    var nli2 = null;
+    try { nli2 = typeof Store.lineInfo === 'function' ? Store.lineInfo(prt, nri.patternRow) : null; } catch (e2) { nli2 = null; }
+    if (nli2 && nli2.roundColour && nli2.shown) return { tag: tag, line: nli2.shown };
     return { tag: tag, line: nline };
   }
 
@@ -4048,6 +4108,48 @@
     try { return !!Store.isPhasePart(prt); } catch (e) { return false; }
   }
 
+  /**
+   * wave M (crochet-engine): a part made in several printed colour orders
+   * (Store.lineInfo(...).pieceColours). Printed counts that add up to the part's
+   * count: "Square 2 (1 of 5) · colours by round, in the pattern's order: C, D,
+   * E, A, A" and the round's line names its colour; otherwise a pointer to the
+   * list at the top of the pattern. Nothing for any other part.
+   */
+  function updatePieceColours(p, prt) {
+    var node = els.pieceColours;
+    var li = null;
+    if (prt && !isKnit(p) && !partFinished(prt) && typeof Store.lineInfo === 'function') {
+      try { li = Store.lineInfo(prt, Store.repeatInfo(prt).patternRow); } catch (e) { li = null; }
+    }
+    var pc = li && li.pieceColours;
+    if (!pc) { if (node) { node.hidden = true; node.textContent = ''; } return; }
+    if (!node || !document.contains(node)) {
+      node = el('div', 'pline-notes piece-colours');
+      node.id = 'piece-colours';
+      els.pieceColours = node;
+    }
+    var anchor = els.patternLine;
+    if (anchor && anchor.parentNode && node.parentNode !== anchor.parentNode) anchor.parentNode.insertBefore(node, anchor.nextSibling);
+    node.hidden = false;
+    node.textContent = pc.exact
+      ? pc.label + ' (' + pc.k + ' of ' + pc.of + (pc.more ? ' more' : '') + ') · colours by round, in the pattern\'s order: ' + pc.colours.join(', ')
+      : 'Colours: see the list at the top of the pattern';
+    if (li.roundColour && li.shown && li.shown.text && els.patternText) fillSizeMarked(els.patternText, li.shown.text, prt, p);
+  }
+
+  /** "same as this round" only when nothing differs; "..., with D" when only the colour does; else null. */
+  function samePeekText(prt, rowA, rowB, word) {
+    if (typeof Store.lineInfo !== 'function') return 'same as this ' + word;
+    var a = null, b = null;
+    try { a = Store.lineInfo(prt, rowA); b = Store.lineInfo(prt, rowB); } catch (e) { return 'same as this ' + word; }
+    var ta = a && a.shown ? String(a.shown.text || '') : '', tb = b && b.shown ? String(b.shown.text || '') : '';
+    if (ta === tb) return 'same as this ' + word;
+    if (b && b.colourSwap && b.colourSwap.to && ta.replace(/\b((?:[Jj]oin|[Ww]ith|[Uu]sing)\s+)[A-Z]\b/, '$1?') === tb.replace(/\b((?:[Jj]oin|[Ww]ith|[Uu]sing)\s+)[A-Z]\b/, '$1?')) {
+      return 'same as this ' + word + ', with ' + b.colourSwap.to;
+    }
+    return null;
+  }
+
   function updateCrochetPhases(p, prt) {
     var box = els.crochetExtra;
     var on2 = crochetPhasePart(p, prt) && !partFinished(prt);
@@ -4105,7 +4207,31 @@
     }
     // (an older app-knitting.js without it: the same card built here)
     if (!painted && !box.querySelector('.knit-stretch')) box.appendChild(crochetStretchCard(p, prt, si, word));
+    sayAroundEnd(box, si);
     syncStretchProxy(box);
+  }
+
+  /**
+   * Wave M (crochet-engine: `ends.kind === 'around'`): rows repeated until the
+   * ribbing goes all the way round (Wheat Stitch Sleeve Cuff, Front Trim) are
+   * not ended by measuring: say it in the maker's words, on the card and so on
+   * the slim button and the working-mode HUD that copy it.
+   */
+  function sayAroundEnd(box, si) {
+    var st = si && si.line && si.line.stretch;
+    var ends = st && ((st.parser && st.parser.ends) || st.ends);
+    if (!box || !ends || ends.kind !== 'around') return;
+    var what = String(ends.what || '').trim().replace(/^the\s+/i, '');
+    var title = 'Until you’re all the way round ' + (what ? 'the ' + what : 'the edge');
+    var tEl = box.querySelector('.knit-stretch-title');
+    if (tEl && tEl.textContent !== title) tEl.textContent = title;
+    var card = box.querySelector('.knit-stretch');
+    if (card) card.setAttribute('aria-label', title);
+    var go = box.querySelector('.knit-stretch-go');
+    if (go) {
+      go.textContent = 'I’m all the way round';
+      go.setAttribute('aria-label', 'I’m all the way round: end this stretch here');
+    }
   }
 
   /** "repeat 2 of 12 · row 1 of 2" (knit-ux's wording when it is there). */
@@ -4348,6 +4474,25 @@
    * printed as a list that is not one number per size. Null when the row has
    * a plain printed count (nothing to explain).
    */
+  /**
+   * A knitted row with no stitch total that says why ("count unknown" + "? why"): a row or a
+   * repeat (wave H/L), and (wave M round 5) a stretch: a shaping stretch that ends on a count, or
+   * a part written as sentences whose count is left blank rather than guessed. Never in short rows.
+   */
+  function knitBlank(p, prt, line) {
+    if (!line || !isKnit(p)) return false;
+    if (typeof Store.shortRowInfo === 'function' && Store.shortRowInfo(prt)) return false;
+    return line.kind === 'row' || line.kind === 'repeat' || !!line.stretch;
+  }
+
+  /** The count a shaping stretch ends on ("Rep last 2 rnds to 48 sts" → 48), or null. */
+  function knitStretchEnd(line) {
+    var st = line && line.stretch;
+    if (!st) return null;
+    if (st.endCount > 0) return st.endCount;
+    return line.until && line.until.kind === 'count' && line.until.value > 0 ? line.until.value : null;
+  }
+
   function countWhy(p, prt) {
     var ri = Store.repeatInfo(prt);
     var line = Store.lineForRow(prt, ri.patternRow);
@@ -4358,6 +4503,10 @@
     var dev = null;
     try { dev = Store.roundDeviation(prt); } catch (e) { dev = null; }
     var chk = countCheckText(dev);
+    // wave M (counter-3d): a list of LENGTHS waiting for the maker's pick is a
+    // question, not a fault (crochet-engine §2)
+    var lenWhy = crochetBlankWhy(p, prt, target);
+    if (lenWhy && lenWhy.kind === 'length') return { kind: 'length', tag: tag, line: line, short: '?', text: lenWhy.text };
     if (line.sizeUnresolved && Array.isArray(line.sizes)) {
       var names = Store.sizeNames(p);
       return {
@@ -4400,15 +4549,93 @@
       };
     }
     // wave L (counter-ux): "count unknown" explains itself too
-    if (!target && line.kind === 'row' && isKnit(p) &&
-        !(typeof Store.shortRowInfo === 'function' && Store.shortRowInfo(prt))) {
+    if (!target && knitBlank(p, prt, line)) {
+      // wave M round 5: a shaping stretch ("Rep last 2 rnds to 48 sts") has a count only at its end
+      var stE = knitStretchEnd(line);
+      // wave M round 5: the part's printed last line ("BO all sts.") is a row with no count by design
+      if (line.closing) return {
+        kind: 'unknown', tag: tag, line: line, short: '?',
+        text: 'This is the last thing the pattern prints for this part (' + String(line.text || '').replace(/\s+/g, ' ').slice(0, 60) +
+          '). It gives no stitch count for it: work it on the stitches you have.'
+      };
+      if (line.kind !== 'row' && line.kind !== 'repeat' && !stE) return {
+        kind: 'unknown', tag: tag, line: line, short: '?',
+        text: 'This part is written as sentences, and the app gives no stitch count here rather than guess one. ' +
+          'Your taps are still kept; count what is on your needle when you need a number.'
+      };
+      if (stE) return {
+        kind: 'unknown', tag: tag, line: line, short: '?',
+        text: 'The pattern gives no stitch count while you shape here: it ends on ' + stE + ' sts. ' +
+          'Your taps are still kept; count what is on your needles when you need a number.'
+      };
       return {
         kind: 'unknown', tag: tag, line: line, short: '?',
         text: 'The pattern prints no stitch count for ' + tag + ', and the stitches before it were not counted either, ' +
           'so there is no total to count to. Your taps are still kept; count what is on your needle when you need a number.'
       };
     }
+    // wave M (counter-3d): a crochet row with no count says why (crochet-engine §4)
+    var blank = crochetBlankWhy(p, prt, target);
+    if (blank) return { kind: 'blank', tag: tag, line: line, short: '?', text: blank.text };
     return null;
+  }
+
+  /** Wave M: Store.countBlankWhy for a crochet row with no target, else null. */
+  function crochetBlankWhy(p, prt, target) {
+    if (target || isKnit(p) || typeof Store.countBlankWhy !== 'function') return null;
+    var b = null;
+    try { b = Store.countBlankWhy(prt); } catch (e) { b = null; }
+    return b && b.text ? b : null;
+  }
+
+  /**
+   * Wave M (counter-3d, crochet-engine §2): on a row whose number waits for
+   * the garment's length, "Which length?" with the pattern's lengths as
+   * buttons under the stitch readout (the same words as shell-ux's import
+   * sheet and ⋯ → Length). One tap picks it: one undo step, a toast with Undo.
+   * Rebuilt only when the lengths shown change, so a stitch tap pays nothing.
+   */
+  function syncLengthAsk(p, ask) {
+    var box = document.getElementById('length-ask');
+    var lc = null;
+    if (ask && typeof Store.lengthChoice === 'function') {
+      try { lc = Store.lengthChoice(p.id); } catch (e) { lc = null; }
+    }
+    if (!lc || !lc.names || !lc.names.length || lc.pick !== null) {
+      if (box) box.hidden = true;
+      return;
+    }
+    if (!box) {
+      if (!els.stitchDev || !els.stitchDev.parentNode) return;
+      box = el('div', 'length-ask');
+      box.id = 'length-ask';
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', 'Which length?');
+      // above the big button, so a 320 x 568 phone sees it without scrolling
+      var host = els.stitchBtn && els.stitchBtn.parentNode === els.stitchDev.parentNode ? els.stitchBtn : els.stitchDev.nextSibling;
+      els.stitchDev.parentNode.insertBefore(box, host);
+    }
+    var key = p.id + '|' + lc.names.join('|');
+    box.hidden = false;
+    if (box.getAttribute('data-key') === key) return;
+    box.setAttribute('data-key', key);
+    clear(box);
+    box.appendChild(el('p', 'length-ask-text', 'Which length? It sets this row’s count.'));
+    var row = el('div', 'length-ask-chips');
+    lc.names.forEach(function (name, i) {
+      // the length alone fits three across at 320 px; the label says the rest
+      var b = button('btn length-ask-chip', name);
+      b.setAttribute('aria-label', name + ' long');
+      on(b, 'click', function () {
+        var ok = false;
+        try { ok = Store.setProjectLength(p.id, i); } catch (e) { ok = false; }
+        if (!ok) { toast('That did not change: your project is as it was'); return; }
+        render();
+        undoToast('Making the ' + name + ' length');
+      });
+      row.appendChild(b);
+    });
+    box.appendChild(row);
   }
 
   function openCountWhySheet(p, prt) {
@@ -4416,10 +4643,16 @@
     if (!why) return;
     openSheet({
       subject: p.id,
-      title: { computed: 'Where ≈ comes from', approxRow: 'Why this row number is ≈', size: 'No count for your size', unknown: 'Why the count is unknown' }[why.kind] ||
+      title: { computed: 'Where ≈ comes from', approxRow: 'Why this row number is ≈', size: 'No count for your size', unknown: 'Why the count is unknown', blank: 'Why there is no count here', length: 'Which length?' }[why.kind] ||
         'The pattern disagrees with itself',
-      build: function (body) {
+      build: function (body, api) {
         body.appendChild(el('p', 'why-text', why.text));
+        // wave M: the answer is one tap away (shell-ux's own "Which length?" sheet)
+        if (why.kind === 'length') {
+          var pick = button('btn primary block length-pick', 'Pick your length');
+          on(pick, 'click', function () { api.close(); openLengthSheet(p.id); });
+          body.appendChild(pick);
+        }
         var q = el('div', 'why-line');
         q.appendChild(el('span', 'pattern-line-tag', why.tag));
         var t = el('span', 'why-line-text');
@@ -4729,9 +4962,10 @@
     // wave H (knit-qa-2): a knitted row the pattern gives no total for (the
     // boyfriend's Shape Neck starts from stitches nothing counted) says so —
     // never a 0 — except in short rows, which count to the turn
-    if (!partFinished(prt) && !target && line && line.kind === 'row' && isKnit(p) &&
-        !(typeof Store.shortRowInfo === 'function' && Store.shortRowInfo(prt))) {
-      readout += ' · count unknown';
+    if (!partFinished(prt) && !target && line && knitBlank(p, prt, line)) {
+      readout += line.closing ? ' · no count' : ' · count unknown';   // (round 5: a printed last line, by design)
+    } else if (!partFinished(prt) && !target && crochetBlankWhy(p, prt, target)) {
+      readout += ' · no count';   // wave M: the "? why" beside it says why
     }
     els.stitchReadout.textContent = readout;
     // Wave F (06 #1): "≈" (and a count that disagrees, or none for your size)
@@ -4747,7 +4981,8 @@
           computed: 'Why the count is approximate',
           approxRow: 'Why the row number is approximate',
           size: 'Why there is no count for your size',
-          unknown: 'Why the count is unknown'
+          unknown: 'Why the count is unknown',
+          blank: 'Why this row has no count'
         }[why.kind] || 'Why the pattern disagrees with itself');
         whyBtn.classList.toggle('warn', why.kind === 'size' || why.kind === 'disagree');
       }
@@ -4784,9 +5019,17 @@
       if (chk && !partFinished(prt)) lines.push(chk);
       // Wave F (size-once): a list that is not one number per size gives no
       // target at all — say why the bar is missing rather than leave a blank.
-      if (line && line.sizeUnresolved && Array.isArray(line.sizes) && !partFinished(prt)) {
+      // wave M (counter-3d): unless they are the garment's LENGTHS waiting for a
+      // pick: then a calm question with the choice right here, not a red fault
+      var lenAsk = null;
+      if (!partFinished(prt)) {
+        var bw = crochetBlankWhy(p, prt, Store.currentTarget(prt));
+        if (bw && bw.kind === 'length') lenAsk = bw;
+      }
+      if (!lenAsk && line && line.sizeUnresolved && Array.isArray(line.sizes) && !partFinished(prt)) {
         lines.push('Pattern lists ' + line.sizes.join(' / ') + ' here — not one per size');
       }
+      syncLengthAsk(p, lenAsk);
       if (lines.length) {
         els.stitchDev.hidden = false;
         els.stitchDev.textContent = lines.join(' · ');
@@ -4816,6 +5059,8 @@
     // round 4 (crochet-engine §1, §4, §5): crochet garments' stretches,
     // resolved repeat rows and sections, on the same counter as knitting
     updateCrochetPhases(p, prt);
+    // wave M (crochet-engine): squares made in the pattern's colour orders
+    updatePieceColours(p, prt);
     // the stretch's "I'm at the length" copy: knitting's, or crochet's card
     if (els.stretchProxy && !isKnit(p) && !(els.crochetExtra && !els.crochetExtra.hidden)) els.stretchProxy.hidden = true;
 
@@ -5620,6 +5865,8 @@
       var six = cpx && typeof Store.stretchInfo === 'function' ? Store.stretchInfo(cpx) : null;
       endC = six && six.endCount > 0 && six.endCount !== six.count ? six.endCount : null;
     } catch (eE) { endC = null; }
+    // wave M: not twice ("I have 70 sts → 70 sts"): the button may already name it
+    if (endC && new RegExp('\\b' + endC + '\\s*sts?\\b').test(t)) endC = null;
     if (endC) t += ' → ' + endC + ' sts';
     if (px.textContent !== t) px.textContent = t;
     px.setAttribute('aria-label', (real.getAttribute('aria-label') || t) + (endC ? '. The stretch ends on ' + endC + ' stitches' : ''));
@@ -6731,8 +6978,19 @@
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (!currentProject()) return;
       // A second finger on the button is ignored; there is nothing to pinch.
-      if (tapState) return;
-      tapState = { id: e.pointerId, x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, dragging: false };
+      // Wave M (counter-3d, "the first tap after a sheet closed did nothing"):
+      // but a press left over from a pointer whose release never reached the
+      // button (capture lost to a sheet, a re-layout, the page hiding) must not
+      // eat the next tap: a primary pointer going down means no other finger
+      // is on the screen, and the same pointer going down again means its last
+      // release was missed. Either way the old press is over.
+      if (tapState) {
+        if (!e.isPrimary && e.pointerId !== tapState.id) return;
+        if (tapState.longTimer) window.clearTimeout(tapState.longTimer);
+        end();
+      }
+      tapState = { id: e.pointerId, x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, dragging: false,
+        sheets: openSheets.length };
       // wave K (P13): while taps count repeats, a long press counts one stitch
       var cpL = currentProject();
       if (cpL && knitTapUnits(cpL, Store.activePart(cpL))) {
@@ -6773,8 +7031,10 @@
     on(btn, 'pointerup', function (e) {
       if (!tapState || e.pointerId !== tapState.id) return;
       if (tapState.longTimer) window.clearTimeout(tapState.longTimer);
-      // a long press already counted its one stitch
-      var counted = !tapState.dragging && !tapState.long;
+      // a long press already counted its one stitch; and a finger lifted after
+      // a sheet opened over the button (wave M: it counted a stitch under the
+      // sheet) is not a tap on the counter
+      var counted = !tapState.dragging && !tapState.long && openSheets.length <= tapState.sheets;
       end();
       if (counted) doStitchTap();
     });
@@ -6783,6 +7043,17 @@
       if (tapState && e.pointerId !== tapState.id) return;
       if (tapState && tapState.longTimer) window.clearTimeout(tapState.longTimer);
       end();
+    });
+    // wave M: the capture went away without a release reaching us (the button
+    // hidden or moved while pressed): the press is over, nothing counted
+    on(btn, 'lostpointercapture', function (e) {
+      if (!tapState || e.pointerId !== tapState.id) return;
+      window.setTimeout(function () {
+        // a normal release also ends in lostpointercapture, after pointerup
+        if (!tapState || tapState.id !== e.pointerId) return;
+        if (tapState.longTimer) window.clearTimeout(tapState.longTimer);
+        end();
+      }, 0);
     });
     on(btn, 'contextmenu', function (e) {
       e.preventDefault();
@@ -7338,8 +7609,12 @@
     var side = !!(btn && btn.clientWidth > 0 && btn.clientWidth >= btn.clientHeight * 0.9);
     if (btn && btn.classList.contains('diagram-side') !== side) btn.classList.toggle('diagram-side', side);
     if (side) {
+      // wave M: the canvas itself is the right 54 % now (css/app.css), so the
+      // count's column never has the piece behind it; resize at once so the
+      // fit is for the new frame before the next paint
       try {
-        live.handle.setSafeInsets({ top: 4, right: 8, bottom: 4, left: Math.round(btn.clientWidth * 0.46) });
+        live.handle.resize();
+        live.handle.setSafeInsets({ top: 4, right: 8, bottom: 4, left: 4 });
       } catch (e) { /* ignore */ }
       return;
     }
@@ -7511,7 +7786,8 @@
     }
     var ri = Store.repeatInfo(prt);
     var target = Store.currentTarget(prt);
-    var text = partShortRowWord(p, prt) + ' ' + ri.workingRow + ' · ' + prt.stitch;
+    // wave M: the word for the row being worked (a wing turns to rows at row 3)
+    var text = shortRowWordAt(p, prt, ri.workingRow) + ' ' + ri.workingRow + ' · ' + prt.stitch;
     text += target ? ' / ' + target : ' sts';
     return text;
   }
@@ -7554,6 +7830,13 @@
         // (knit-qa-2: one that narrows — a Top Yoke 220 → 100 — is a cone too)
         var kGrew = kr.length > 1 && (r1 > r0 * 1.3 || r0 > r1 * 1.3);
         return kGrew ? 'Cone' : 'Band';
+      }
+      // wave M (counter-3d, knitting 7): a knitted tube open at both ends is a
+      // sleeve, a leg, a hat's body: never a "Dome" (a cup with a closed top)
+      if (!cls.closedTop && !cls.closedBottom) {
+        var kt = cls.rounds.filter(function (r) { return !r.empty; });
+        var t0 = kt.length ? (kt[0].radius || 0) : 0, t1 = kt.length ? (kt[kt.length - 1].radius || 0) : 0;
+        return kt.length > 1 && (t1 > t0 * 1.15 || t0 > t1 * 1.15) ? 'Tapered tube' : 'Tube';
       }
     }
     if (cls.knit && cls.mode === 'rows' && cls.knit.chevron) return 'Triangle';
@@ -7628,7 +7911,31 @@
        what went to the geometry, chip or pattern text, so the line cannot claim
        an orientation the piece was not built with. */
     if (model.shape && model.shape.upsideDown) bits.push('worked bottom-up');
-    return { name: shapeName(cls, corners), detail: bits.join(' · ') };
+    var nm = shapeName(cls, corners);
+    // wave M (knitting 7): the pattern says what the piece is; a sleeve is a sleeve
+    var cpart = null;
+    try { cpart = currentPart(); } catch (e) { cpart = null; }
+    if (cls.knit && cpart && cpart.knitRole === 'sleeve') nm = 'Sleeve';
+    // wave M (crochet 4): a piece worked in rounds and then in rows (the bee's
+    // wing) is drawn as rounds all the way; say so rather than let the round
+    // shape stand for the flat rows
+    var turnAt = cls.knit ? 0 : roundsThenRowsAt(model, cpart);
+    if (turnAt) {
+      nm = 'Rounds, then rows';
+      bits.push('rows from row ' + turnAt + ' are worked back and forth');
+    }
+    return { name: nm, detail: bits.join(' · ') };
+  }
+
+  /** Wave M: the first row worked flat after rounds in this part (0 = none). */
+  function roundsThenRowsAt(model, prt) {
+    var p = null;
+    try { p = currentProject(); } catch (e) { p = null; }
+    if (!p || !prt || !model || model.mode !== 'rounds' || !Array.isArray(model.rounds)) return 0;
+    if (rowModeAt(p, prt, 1) !== 'rounds') return 0;
+    var n = Math.min(model.rounds.length + 1, 400);
+    for (var r = 2; r <= n; r++) if (rowModeAt(p, prt, r) === 'rows') return r;
+    return 0;
   }
 
   /**
@@ -7811,6 +8118,16 @@
         var item = { id: first.id, name: g.piece || first.name, makeCount: first.makeCount || 1,
           state: allDone ? 'done' : (started ? 'working' : 'todo'), model: merged };
         if (g.role) item.role = g.role;
+        // wave M (knitting 7): a piece with a "work until it measures" stretch
+        // not ended yet has no known length, so it cannot be seamed truthfully
+        var openQ = null;
+        g.parts.forEach(function (q) {
+          if (openQ || partFinished(q)) return;
+          var ls = null;
+          try { ls = Store.linesFor(q); } catch (e2) { ls = null; }
+          if (ls && ls.some(function (l) { return l && l.stretch && l.stretch.open === true; })) openQ = q;
+        });
+        if (openQ) item.lengthOpen = true;
         list.push(item);
       });
       // the board wraps to the frame's shape (knit-3d): a phone gets shelves, not one long row
@@ -8603,7 +8920,7 @@
       nline = Store.lineForRow(prt, nri.patternRow);
       tag = 'Next · ' + shortRowWordAt(p, prt, nri.patternRow) + ' ' + nri.patternRow;
       key = 'next:' + prt.id + ':' + nri.patternRow + ':' + (nline ? nline.text : '') + ':' + (nline === line);
-      if (nline && nline === line) text = 'same as this ' + word;
+      if (nline && nline === line) text = samePeekText(prt, ri.patternRow, nri.patternRow, word) || 'same as this ' + word;
       else if (!nline) key = 'none';
     }
     if (key === work.nextKey) return;
@@ -9527,6 +9844,8 @@
               var fresh = Store.project(created.id);
               bits.push(plural(fresh ? fresh.parts.length : secs.length, 'part'));
               if (res && res.sizeSet) bits.push('size ' + res.sizeSet);
+              var lenSet = applyImportLength(created.id, pdf.length ? pdf.length() : null);   // wave M (shell-ux)
+              if (lenSet) bits.push(lenSet + ' long');
               if (res && res.placed) bits.push('placing notes');
               if (extra) bits.push(plural(extra, 'checklist item'));
               if (pdf.wantsTemplate()) {
@@ -9728,6 +10047,8 @@
       size: picker.size,
       needsSize: picker.needsSize,
       focusSize: picker.focusSize,
+      // wave M (shell-ux): "Which length?" (index or null)
+      length: function () { return picker.length ? picker.length() : null; },
       checkedSections: picker.checkedSections,
       openGroup: function () { return picker.openGroup ? picker.openGroup() : null; },
       checkedChecklist: picker.checkedChecklist,
@@ -10877,6 +11198,20 @@
     'No rows found yet. Paste the instruction part of your pattern ' +
     '(e.g. “Rnd 1: 6 sc in MR (6)”).';
 
+  /**
+   * Wave M round 4 (knit-ux): a section the import offers as its sentences (`unread`) whose
+   * sentences still read as rows or stretches (the saddle cardigan's Back: the armhole stretch,
+   * the bind-off rows), so the counter counts them. Read as the import will, with this size.
+   */
+  function proseSectionCounts(text, seq, size, sizeCount, craft) {
+    var probe = { id: 'import:p' + seq, patternText: text, sizeIndex: typeof size === 'number' && size >= 0 ? size : 0, sizeCount: sizeCount || 0, craft: craft || 'crochet' };
+    try {
+      var ls = Store.linesFor(probe);
+      if (ls && !Array.isArray(ls)) ls = ls.lines;
+      return Array.isArray(ls) && ls.some(function (l) { return l && !l.consumed && l.kind !== 'setup' && (l.row >= 1 || !!l.stretch); });
+    } catch (e) { return false; }
+  }
+
   function sectionRowInfo(text, seq, size, sizeCount, craft) {
     var sz = typeof size === 'number' && size >= 0 ? size : 0;
     var n = typeof sizeCount === 'number' ? sizeCount : 0;
@@ -11053,18 +11388,54 @@
       return d && typeof d.importPreview === 'function' ? d.importPreview : null;
     }
     function onPage(pg) {
-      if (!pg) return;
+      // wave M (crocheter H9): a page that reports after the read ended never brings back "still reading"
+      if (!pg || readEnded) return;
       soFar += '\n' + (typeof pg.text === 'string' ? pg.text : (pg.lines || []).join('\n'));
       var fn = previewFn();
       if (!fn) return;
       var said = null;
       try { said = fn(pg, soFar); } catch (e) { said = null; }
-      if (typeof said === 'string' && said.trim()) {
+      // wave M (shell-ux, Every craft 3): { said, parts } shows the parts as a list
+      var parts = said && typeof said === 'object' && Array.isArray(said.parts) ? said.parts : null;
+      if (said && typeof said === 'object') said = typeof said.said === 'string' ? said.said : null;
+      if (parts && parts.length) {
+        addFound(parts);
+        previewLine.textContent = 'Parts found so far' + (pg.total ? ' (page ' + (pg.page || 0) + ' of ' + pg.total + ')' : '') +
+          ': still reading, so the list may change. You tick what to keep when it is done.';
+        previewLine.hidden = false;
+      } else if (typeof said === 'string' && said.trim()) {
         previewLine.textContent = said.trim() + ' (so far: still reading)';
         previewLine.hidden = false;
       }
     }
-    function previewReset() { soFar = ''; previewLine.hidden = true; previewLine.textContent = ''; }
+    /*
+     * wave M (shell-ux, Every craft 3): the parts found so far, as a list under
+     * "Stop reading" (so nothing a finger may be on moves). It only ever adds to
+     * the bottom while reading (never reorders or removes); nothing in it can be
+     * tapped; the real list, with ticks, replaces it when the reader is done.
+     */
+    var foundList = el('ul', 'dz-found');
+    foundList.setAttribute('data-dz', 'found');
+    foundList.setAttribute('aria-label', 'Parts found so far');
+    foundList.hidden = true;
+    var foundShown = [];
+    var FOUND_MAX = 30;
+    var foundMore = null;
+    function addFound(names) {
+      names.forEach(function (n) {
+        if (foundShown.indexOf(n) >= 0) return;
+        foundShown.push(n);
+        if (foundShown.length <= FOUND_MAX) foundList.appendChild(el('li', null, n));
+      });
+      if (foundShown.length > FOUND_MAX) {
+        if (!foundMore) { foundMore = el('li', 'dz-found-more', ''); foundList.appendChild(foundMore); }
+        foundMore.textContent = 'and ' + (foundShown.length - FOUND_MAX) + ' more';
+      }
+      foundList.hidden = !foundShown.length;
+    }
+    function foundReset() { foundShown = []; foundMore = null; clear(foundList); foundList.hidden = true; }
+    var readEnded = false;
+    function previewReset() { soFar = ''; readEnded = false; previewLine.hidden = true; previewLine.textContent = ''; foundReset(); }
 
     // 06 #6: there was no way to abort an import at all.
     var signal = null;
@@ -11091,7 +11462,9 @@
 
     function setBusy(text, frac) {
       reading = !!text;
-      if (!text) previewLine.hidden = true;   // the final result replaces the preview
+      // (round 3: the words go too, not only hidden: "still reading" stayed in the sheet's text, and
+      // knits.sheet's "until not still reading" waited its full 120 s on every fixture)
+      if (!text) { previewLine.hidden = true; previewLine.textContent = ''; foundReset(); readEnded = true; }   // the final result replaces the preview (wave M: and the list)
       zone.classList.toggle('busy', reading);
       zone.disabled = reading;
       zoneLabel.textContent = text || '';
@@ -11366,6 +11739,7 @@
     wrap.appendChild(zone);
     wrap.appendChild(previewLine);
     wrap.appendChild(cancelBtn);
+    wrap.appendChild(foundList);   // wave M: below "Stop reading", so it never moves under a finger
     wrap.appendChild(fileInput);
     wrap.appendChild(resultLine);
     wrap.appendChild(emptyLine);
@@ -11475,6 +11849,9 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
     return parts.join(' · ');
   }
 
+  /** wave M (crocheter H4): a gauge swatch section ("Swatch", "Gauge & Swatch") starts unticked. */
+  var SWATCH_PART_RE = /^(?:gauge\s*(?:&|and)?\s*)?swatch(?:\s+instructions)?$|^gauge(?:\s+swatch)?$/i;
+
   function importPicker(opts) {
     opts = opts || {};
     /** 'Round' / 'Row', or a function for a sheet where it can still change. */
@@ -11524,6 +11901,28 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
     sizeField.classList.add('size-field');
     sizeField.hidden = true;
     node.appendChild(sizeField);
+
+    /*
+     * wave M (shell-ux, crochet-engine §2): a crochet garment whose second list
+     * is its LENGTHS ("For 23 (26, 28)", chain ...", the Wheat Stitch cardigan)
+     * asks once, beside the size. Optional: "Decide later" leaves those rows
+     * without a count until a length is picked (⋯ → Length).
+     */
+    var lengthNames = [];
+    var lengthChoice = null;
+    var lengthChips = el('div', 'size-chips length-chips');
+    lengthChips.setAttribute('role', 'radiogroup');
+    lengthChips.setAttribute('aria-label', 'Which length?');
+    // (round 4: the words are put in only when the field shows: a hidden field kept its crochet
+    // "starting chain" sentence in every knitting sheet's text, which readers of the text saw)
+    var lengthField = field(null, lengthChips, null);
+    var lengthLabel = el('label', null, '');
+    var lengthHint = el('div', 'field-hint', '');
+    lengthField.insertBefore(lengthLabel, lengthChips);
+    lengthField.appendChild(lengthHint);
+    lengthField.classList.add('size-field', 'length-field');
+    lengthField.hidden = true;
+    node.appendChild(lengthField);
 
     var list = el('div', 'imp-list');
     if (opts.tourList) list.setAttribute('data-tour', opts.tourList);
@@ -11598,6 +11997,13 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
     var bookNames = [];
     /** wave K: the groups are one-of (a knitting book's patterns, or a knitting pattern's size groups) */
     var singleGroups = false;
+    /**
+     * wave M (shell-ux, crochet-engine §5): a book of crochet designs (the AllFree
+     * ebook's 12): the tabs are its DESIGNS (`sec.design.name`), the open one is
+     * imported until the maker ticks more. Picker-only: the store gets no size
+     * group; with two or more designs ticked, each part is named "Design · Part".
+     */
+    var designGroups = false;
 
     function readBookList() {
       if (craftKey() !== 'knitting') return null;
@@ -11617,6 +12023,9 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       for (var i = 0; i < bookList.length; i++) if (bookList[i] && bookList[i].name === bookPick) return bookList[i];
       return null;
     }
+
+    /** wave M round 3: a section the import will make into a part worth counting (rows, or a prose part ticked). */
+    function importable(r) { return r.rows > 0 || (r.prose && r.checked); }
 
     function groupHasRows(g) {
       return rows.some(function (r) { return r.group === g && r.rows > 0; });
@@ -11721,6 +12130,20 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
     function buildRows() {
       var secs = Store.splitSections(text, craftKey());
       var prevNames = sizeNames.join('|');
+      // wave M (shell-ux): a book of designs, when no size groups say otherwise
+      var designSeen = [];
+      if (!secs.some(function (s) { return s && s.group; })) {
+        secs.forEach(function (s) {
+          var dn = s && s.design && s.design.name ? String(s.design.name) : '';
+          if (dn && designSeen.indexOf(dn) < 0) designSeen.push(dn);
+        });
+      }
+      designGroups = designSeen.length >= 2;
+      // (crocheter H9: the ebook opened on its "How To Crochet In The Round" lesson): a book of
+      // designs opens on its first pattern, not a how-to
+      if (designGroups && designSeen.indexOf(openGroup) < 0) {
+        openGroup = designSeen.filter(function (n) { return !/^how\s+to\b/i.test(n); })[0] || designSeen[0];
+      }
       var pat = groupsArePatterns(secs);
       patGroups = pat;
       bookList = pat ? readBookList() : null;
@@ -11765,6 +12188,15 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       var sizeSecs = craftKey() === 'knitting' ? sizeSections(secs) : secs;
       var sizeText = sizeSecs === secs ? null : sizeSecs.map(function (s) { return s.text; }).join('\n');
       sizeNames = sizeText === null ? findSizes(secs) : findSizes(sizeSecs, sizeText);
+      // wave M (shell-ux): in a book of designs the sizes are the chosen designs' own
+      // (the AllFree ebook's poncho sizes held "Squares Throw" at "Pick your size first")
+      if (designGroups) {
+        var chosenD = ticksTouched
+          ? designSeen.filter(function (n) { return groupTicks[n]; })
+          : [designSeen.indexOf(openGroup) >= 0 ? openGroup : designSeen[0]];
+        var dSecs = secs.filter(function (s) { return s.design && chosenD.indexOf(String(s.design.name)) >= 0; });
+        sizeNames = dSecs.length ? findSizes(dSecs, dSecs.map(function (s) { return s.text; }).join('\n')) : [];
+      }
       // wave H (knit-qa): the gauge the import will write (the imported
       // pattern's own in a book, with the gauge lines the reader carries for
       // it), shown in the preview
@@ -11781,6 +12213,20 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       // a different document's sizes are a different question
       if (sizeNames.join('|') !== prevNames && prevNames) sizeChoice = null;
       if (sizeChoice !== null && sizeChoice > sizeNames.length - 1) sizeChoice = null;
+      // wave M (shell-ux): the garment's lengths, a second list beside the sizes (crochet)
+      var prevLengths = lengthNames.join('|');
+      lengthNames = [];
+      // (crochet only, and never for a text that reads like another craft's: a knitting
+      // pattern read under Crochet gets the "switch to Knitting" offer, not a chain question)
+      var otherCraft = null;
+      try { otherCraft = craftKey() === 'crochet' ? guessCraft(text).craft : null; } catch (eG) { otherCraft = null; }
+      var lp = craftKey() === 'crochet' && sizeNames.length >= 2 && !(otherCraft && otherCraft !== 'crochet') ? parserOf('crochet') : null;
+      if (lp && typeof lp.lengths === 'function') {
+        var lnr = null;
+        try { lnr = lp.lengths(text, sizeNames.length); } catch (eLn) { lnr = null; }
+        if (lnr && lnr.names && lnr.names.length >= 2 && lnr.names.length <= 6) lengthNames = lnr.names.slice();
+      }
+      if (lengthNames.join('|') !== prevLengths) lengthChoice = null;
       var prev = rows;
       rows = secs.map(function (sec, i) {
         var info = sectionRowInfo(sec.text, i, sizeChoice === null ? 0 : sizeChoice, sizeDocCount, craftKey());
@@ -11790,10 +12236,17 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
           parserName: sec.name,
           name: keep ? old.name : sec.name,
           // (wave H, knit-qa-2: or a prose part the knitting reader offers)
-          checked: keep ? old.checked : (info.rows > 0 || !!sec.offer || knitProsePart(sec)),
+          // (wave M, crocheter H4: a gauge swatch is offered, not ticked: it is not part of the garment)
+          checked: keep ? old.checked : (!SWATCH_PART_RE.test(String(sec.name || '').trim()) &&
+            (info.rows > 0 || !!sec.offer || knitProsePart(sec))),
           offer: !!sec.offer,
+          // wave M round 3 (shell-ux): a knitting part told in prose ("CO 67 (75, 81) sts ... K9 rows.
+          // ... until back measures 15"") has no numbered rows to preview but is imported and counted
+          // by the store; it still needs the size question and a place in the list
+          prose: !!sec.offer || knitProsePart(sec),
           // wave G: the size group this section belongs to (null: one size)
-          group: sec.group || null,
+          // (wave M: in a book of designs, its design)
+          group: sec.group || (designGroups && sec.design && sec.design.name ? String(sec.design.name) : null),
           makeCount: sec.makeCount,
           makeCountInferred: !!sec.makeCountInferred,
           // wave K (knit-parse P8): a garment pair (sleeves, socks …) and the knitter's "both at once"
@@ -11828,6 +12281,8 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
         names = bookNames.slice();
       } else {
         rows.forEach(function (r) { if (r.group && r.rows > 0 && names.indexOf(r.group) < 0) names.push(r.group); });
+        // wave M: every design of a book has its tab, read or not, in book order
+        if (designGroups) names = designSeen.slice();
         var was = groupTicks;
         groupTicks = {};
         names.forEach(function (n) { groupTicks[n] = was[n] === undefined ? true : was[n]; });
@@ -11861,7 +12316,8 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
     /** "Your size" chips (03 #1): one tap, and every number below follows. */
     function renderSizes() {
       clear(sizeChips);
-      var hasRows = rows.some(function (r) { return r.rows > 0; });
+      renderLengths();
+      var hasRows = rows.some(importable);   // wave M round 3: prose parts too
       sizeField.hidden = !(sizeNames.length >= 2 && hasRows);
       if (sizeField.hidden) return;
       sizeField.classList.toggle('needs-pick', sizeChoice === null);
@@ -11883,6 +12339,46 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       });
     }
 
+    /** wave M (shell-ux): "Which length?" chips, the lengths then "Decide later" (index -1). */
+    function renderLengths() {
+      clear(lengthChips);
+      var hasRows = rows.some(importable);   // wave M round 3: prose parts too
+      lengthField.hidden = !(lengthNames.length >= 2 && hasRows);
+      lengthLabel.textContent = lengthField.hidden ? '' : 'Which length?';
+      lengthHint.textContent = lengthField.hidden ? '' : (craftKey() === 'crochet'
+        ? 'The pattern’s starting chain sets the length, so some counts depend on it. '
+        : 'The pattern gives more than one length, and some counts depend on it. ') +
+        'Not sure yet? Leave it on “Decide later”: those rows wait without a count, and you can pick it any time from ⋯ → Length.';
+      if (lengthField.hidden) return;
+      var opts_ = lengthNames.concat(['Decide later']);
+      var cur = lengthChoice === null ? opts_.length - 1 : lengthChoice;
+      opts_.forEach(function (name, i) {
+        var later = i === opts_.length - 1;
+        var b = button('size-chip' + (later ? ' later' : '') + (i === cur ? ' on' : ''), name);
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', i === cur ? 'true' : 'false');
+        b.setAttribute('data-focus-key', 'length-chip-' + i);
+        b.tabIndex = i === cur ? 0 : -1;
+        on(b, 'click', function () { pickLength(later ? null : i); });
+        on(b, 'keydown', function (e) {
+          var d = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0);
+          if (!d) return;
+          e.preventDefault();
+          var j = (i + d + opts_.length) % opts_.length;
+          pickLength(j === opts_.length - 1 ? null : j);
+        });
+        lengthChips.appendChild(b);
+      });
+    }
+
+    function pickLength(i) {
+      lengthChoice = i;
+      preserveFocus(renderLengths);
+      var on_ = lengthChips.querySelector('.size-chip.on');
+      if (on_) { try { on_.focus(); } catch (e) { /* ignore */ } }
+      changed();
+    }
+
     function pickSize(i) {
       sizeChoice = i;
       preserveFocus(function () {
@@ -11898,7 +12394,7 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
     function renderList() {
       clear(list);
       var any = false;
-      rows.forEach(function (r) { if (r.rows > 0) any = true; });
+      rows.forEach(function (r) { if (importable(r)) any = true; });   // wave M round 3: prose parts too
       if (!rows.length || !any) {
         // In the New project sheet there is nothing to explain until a PDF has
         // been read, so the whole field stays out of the way.
@@ -11956,7 +12452,9 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
         var rowsFrom = rowsFromOf(r);
         if (rowsFrom) meta.push('in rows from row ' + rowsFrom);
         // wave L: say plainly what the reader could not turn into rows (any craft that supplies it)
-        if (r.unread) meta.push('written as sentences: kept as text, no rows');
+        // (wave M round 4: say what the app does with it; "counts the rows it can" only when its
+        // sentences read as rows or stretches, asked of the store the way the import will read it)
+        if (r.unread) meta.push(proseSectionCounts(r.text, i, sizeChoice === null ? 0 : sizeChoice, sizeDocCount, craftKey()) ? 'written as sentences: the app gives it to you step by step and counts the rows it can' : 'written as sentences: kept as text, no rows');
         else if (r.notRead) meta.push(r.notRead + ' line' + (r.notRead === 1 ? '' : 's') + ' not turned into rows (kept in the text)');
         main.appendChild(el('div', 'imp-meta', meta.join(' · ')));
         // wave G: under a size's tab, the placing notes themselves (the eyes
@@ -12034,15 +12532,18 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
      * panel the open size's sections go into.
      */
     function renderGroupTabs() {
-      var strip = el('div', 'size-tabs imp-size-tabs');
+      var des = designGroups;   // wave M: a book's designs, worded as designs
+      var strip = el('div', 'size-tabs imp-size-tabs' + (des ? ' imp-design-tabs' : ''));
       strip.setAttribute('role', 'tablist');
       var pat = groupsArePatterns();
-      strip.setAttribute('aria-label', pat ? 'Patterns in this book' : 'Sizes in this pattern');
+      strip.setAttribute('aria-label', pat ? 'Patterns in this book' : des ? 'Designs in this book' : 'Sizes in this pattern');
       var uid0 = 'imp-size-' + Math.random().toString(36).slice(2, 8);
       var selId = '';
       groupNames.forEach(function (g, gi) {
         var sel = g === openGroup;
-        var t = button('size-tab' + (sel ? ' active' : '') + (groupTicks[g] ? '' : ' off'));
+        // wave M: a book's other designs are not struck out until the maker ticks one by hand
+        var offG = !groupTicks[g] && !(des && !ticksTouched);
+        var t = button('size-tab' + (sel ? ' active' : '') + (offG ? ' off' : ''));
         t.id = uid0 + '-' + gi;
         if (sel) selId = t.id;
         t.setAttribute('role', 'tab');
@@ -12051,12 +12552,12 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
         t.setAttribute('data-focus-key', 'imp-size-tab:' + g.replace(/"/g, ''));
         t.tabIndex = sel ? 0 : -1;
         t.appendChild(el('span', 'size-tab-name', g));
-        var unreadG = pat && !groupHasRows(g);
+        var unreadG = (pat || des) && !groupHasRows(g);
         if (unreadG) t.appendChild(el('span', 'size-tab-skip', ' · not read'));
-        else if (!groupTicks[g] && !pat) t.appendChild(el('span', 'size-tab-skip', ' · skipped'));
+        else if (offG && !pat) t.appendChild(el('span', 'size-tab-skip', ' · skipped'));
         t.setAttribute('aria-label', pat
           ? g + (unreadG ? ', rows not read' : '') + (groupTicks[g] ? ', the pattern to import' : '')
-          : g + ' size' + (groupTicks[g] ? '' : ', not imported'));
+          : g + (des ? ' design' : ' size') + (groupTicks[g] ? '' : ', not imported'));
         var go = function (to, focus) {
           openGroup = groupNames[to];
           if (singleGroups) {
@@ -12074,6 +12575,8 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
             // wave L round 4: until the maker ticks a second size, the tick follows the open tab
             if (!ticksTouched && !pat) {
               groupNames.forEach(function (n) { groupTicks[n] = n === openGroup; });
+              // wave M: a design's own sizes (and lengths) follow the open tab
+              if (designGroups) { buildRows(); renderChips(); buildChecks(); renderChecks(); }
               renderList();
               changed();
             } else {
@@ -12116,15 +12619,19 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       }
       if (!pat && !ticksTouched) {
         // wave L round 4: one size, the one on screen; every size only when asked for
-        var q = el('p', 'imp-size-q', 'Which size are you making? Importing the ' + openGroup + ' size only: pick another tab to make that one instead.');
+        var q = el('p', 'imp-size-q', des
+          ? 'This book has ' + groupNames.length + ' designs. Importing “' + openGroup + '” only: pick another design above to make that one instead.'
+          : 'Which size are you making? Importing the ' + openGroup + ' size only: pick another tab to make that one instead.');
         q.setAttribute('data-size-question', '1');
         q.setAttribute('role', 'status');
         panel.appendChild(q);
-        var allBtn = button('linkish imp-size-all', 'Import every size instead');
+        // wave M: in a book of designs, "more than one" keeps this one and lets
+        // the maker tick the others one by one (every one of 12 is rarely wanted)
+        var allBtn = button('linkish imp-size-all', des ? 'Take more than one design' : 'Import every size instead');
         allBtn.setAttribute('data-size-all', '1');
         on(allBtn, 'click', function () {
           ticksTouched = true;
-          groupNames.forEach(function (n) { groupTicks[n] = true; });
+          if (!des) groupNames.forEach(function (n) { groupTicks[n] = true; });
           preserveFocus(renderList);
           changed();
         });
@@ -12134,7 +12641,7 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
         return panel;
       }
       var tickRow = el('div', 'imp-targets imp-size-tick');
-      var tick = button('check', '✓', pat ? 'Import ' + openGroup : 'Import the ' + openGroup + ' size');
+      var tick = button('check', '✓', pat || des ? 'Import ' + openGroup : 'Import the ' + openGroup + ' size');
       tick.setAttribute('role', 'checkbox');
       tick.setAttribute('aria-checked', groupTicks[openGroup] ? 'true' : 'false');
       tick.setAttribute('data-focus-key', 'imp-size-tick');
@@ -12143,11 +12650,11 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
         ticksTouched = true;
         // wave H (knit-qa): a pattern's sizes are its own, so the chips follow
         // the first ticked pattern
-        if (pat) preserveFocus(function () { buildRows(); renderChips(); renderList(); });
+        if (pat || designGroups) preserveFocus(function () { buildRows(); renderChips(); renderList(); if (designGroups) { buildChecks(); renderChecks(); } });
         else preserveFocus(renderList);
         changed();
       });
-      var tickLabel = el('span', 'imp-targets-label', pat ? 'Import this pattern' : 'Import this size');
+      var tickLabel = el('span', 'imp-targets-label', pat ? 'Import this pattern' : des ? 'Import this design' : 'Import this size');
       on(tickLabel, 'click', function () { tick.click(); });
       tickRow.appendChild(tick);
       tickRow.appendChild(tickLabel);
@@ -12172,6 +12679,12 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
           var own = rows.filter(function (r) { return r.group === bookPick; }).map(function (r) { return r.text; });
           if (own.length) checkText = own.join('\n');
         }
+      }
+      // wave M (shell-ux): in a book of designs, the finishing steps of the designs imported
+      // (Squares Throw alone was given 17 items from all twelve)
+      if (designGroups && groupNames.length) {
+        var ownD = rows.filter(function (r) { return r.group && groupTicks[r.group]; }).map(function (r) { return r.text; });
+        checkText = ownD.join('\n');
       }
       try {
         found = Store.suggestChecklist(checkText, craftKey()) || [];
@@ -12242,8 +12755,14 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       if (withLines) {
         var rp = parserOf(craftKey());
         try {
-          o.lines = rp && typeof rp.parse === 'function'
-            ? rp.parse(r.text, sizeDocCount ? { size: szIdx, sizeCount: sizeDocCount } : (szIdx ? { size: szIdx } : undefined)) : null;
+          var po = sizeDocCount ? { size: szIdx, sizeCount: sizeDocCount } : (szIdx ? { size: szIdx } : undefined);
+          // wave M (crocheter #10): the check reads the length picked under "Which length?", as the counter does
+          if (lengthNames.length >= 2 && lengthChoice !== null && !lengthField.hidden) {
+            po = po || {};
+            po.lengthCount = lengthNames.length;
+            po.lengthPick = lengthChoice;
+          }
+          o.lines = rp && typeof rp.parse === 'function' ? rp.parse(r.text, po) : null;
         } catch (e) { o.lines = null; }
       }
       return window.CheckSheet.fromCountReport(r.report, o);
@@ -12295,11 +12814,28 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
           };
           if (r.makeCountInferred) sec.makeCountInferred = true;
           if (r.gaugeLines) sec.gaugeLines = r.gaugeLines;
-          if (r.group) sec.group = r.group;
+          if (r.group && !designGroups) sec.group = r.group;
+          else if (r.group) sec.design = { name: r.group };   // wave M: a book's design, not a size
           out.push(sec);
         }
       });
+      // wave M (shell-ux): parts from two or more designs keep their design in
+      // their name ("Squares Throw · Border"); one design names the project instead
+      if (designGroups && tickedDesigns(out).length >= 2) {
+        out.forEach(function (s) {
+          if (!s.design) return;
+          var label = typeof Store.sectionLabel === 'function' ? Store.sectionLabel(s) : s.design.name + ' · ' + s.name;
+          if (label) s.name = label;
+        });
+      }
       return out;
+    }
+
+    /** wave M: the designs the sections come from, in order. */
+    function tickedDesigns(secs) {
+      var ds = [];
+      secs.forEach(function (s) { if (s.design && ds.indexOf(s.design.name) < 0) ds.push(s.design.name); });
+      return ds;
     }
 
     refresh();
@@ -12319,15 +12855,23 @@ wrap.__page = onPage;   // QA only: feed a streamed page (test/crafts.test.html)
       noTargets: function () { return noTargets; },
       /** Wave F: the picked size index for Store.importPatternSections, or null. */
       size: function () { return sizeNames.length >= 2 ? sizeChoice : null; },
+      /** wave M (shell-ux): the garment length picked under "Which length?" (index), or null (decide later / none). */
+      length: function () { return lengthNames.length >= 2 && !lengthField.hidden ? lengthChoice : null; },
+      /** wave M: the lengths the sheet offers (['23"', '26"', '28"']), [] when it asks nothing. */
+      lengthNames: function () { return lengthField.hidden ? [] : lengthNames.slice(); },
       /** wave H (knit-qa-2): the single ticked pattern of a book (its name), else null */
       patternName: function () {
+        if (designGroups) {   // wave M: one design of a book names the project
+          var dt = tickedDesigns(checkedSections());
+          return dt.length === 1 ? dt[0] : null;
+        }
         if (!patGroups) return null;
         var t = groupNames.filter(function (g) { return groupTicks[g]; });
         return t.length === 1 ? t[0] : null;
       },
       /** Wave F: the document has sizes and none is picked yet. */
       needsSize: function () {
-        return sizeNames.length >= 2 && sizeChoice === null && rows.some(function (r) { return r.rows > 0 && r.checked; });
+        return sizeNames.length >= 2 && sizeChoice === null && rows.some(function (r) { return importable(r) && r.checked; });
       },
       /** Wave F: bring the size chips into view and focus them (the "pick first" nudge). */
       focusSize: function () {
@@ -12558,6 +13102,7 @@ openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L rou
 openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L round 4
             knitAttachCharts(p.id, picker.bookPages ? picker.bookPages() : null);   // wave H: the PDF's chart pages
             knitKeepMaterials(p.id, area.value, picker.bookPick ? picker.bookPick() : null);   // wave K (P20)
+            var lenSet = applyImportLength(p.id, picker.length ? picker.length() : null);   // wave M (shell-ux)
             api.close();
             render();
             var msg;
@@ -12571,6 +13116,7 @@ openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L rou
               msg = 'Nothing imported';
             }
             if (res.sizeSet) msg += ' · size ' + res.sizeSet;
+            if (lenSet) msg += ' · ' + lenSet + ' long';
             if (pairs) msg += ' · ' + (pairs === 1 ? 'a pair' : pairs + ' pairs') + ' knit both at once';
             toast(msg + placingSuffix(res.placed) + checklistSuffix(extra), { ms: 3600 });
             modeFlipToast(res);
@@ -12612,6 +13158,78 @@ openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L rou
       if (hit && Store.splitTwoAtATime(projectId, hit.id)) n++;
     });
     return n;
+  }
+
+  /**
+   * wave M (shell-ux, crochet-engine §2): the length picked under "Which length?"
+   * on the import sheet, handed to the project the import made. Returns the
+   * length's name ('26"') or null (none asked, "Decide later", or the store did
+   * not find the same lengths).
+   */
+  function applyImportLength(projectId, index) {
+    if (typeof index !== 'number' || index < 0 || typeof Store.lengthChoice !== 'function') return null;
+    var lc = null;
+    try { lc = Store.lengthChoice(projectId); } catch (e) { lc = null; }
+    if (!lc || !lc.names || index >= lc.names.length) return null;
+    var ok = false;
+    try { ok = Store.setProjectLength(projectId, index); } catch (e2) { ok = false; }
+    return ok ? lc.names[index] : null;
+  }
+
+  /** wave M (shell-ux): the ⋯ entry for a crochet garment with lengths, or null. */
+  function lengthMenuItem(p) {
+    if (!p || typeof Store.lengthChoice !== 'function') return null;
+    var lc = null;
+    try { lc = Store.lengthChoice(p.id); } catch (e) { lc = null; }
+    if (!lc) return null;
+    return {
+      icon: '📐', label: 'Length', group: 'pattern', id: 'garment-length',
+      sub: lc.pick === null
+        ? 'Not picked yet: ' + (lc.unread ? plural(lc.unread, 'row') + ' wait for it' : 'some counts wait for it')
+        : 'Making the ' + lc.names[lc.pick] + ' length · change it',
+      run: function () { openLengthSheet(p.id); }
+    };
+  }
+
+  /**
+   * wave M (shell-ux): "Which length?" for a project: the pattern's lengths and
+   * "Decide later". One tap picks it (one undo step, the toast offers Undo).
+   */
+  function openLengthSheet(projectId) {
+    var p = Store.project(projectId);
+    var lc = null;
+    try { lc = p && Store.lengthChoice ? Store.lengthChoice(projectId) : null; } catch (e) { lc = null; }
+    if (!lc) { toast('This pattern does not list lengths'); return; }
+    openSheet({
+      subject: projectId,
+      title: 'Which length?',
+      build: function (body, api) {
+        body.appendChild(el('p', 'muted length-sheet-lead',
+          'The pattern lists ' + lc.names.join(', ') + ': its starting chain sets the length, and some counts depend on it.' +
+          (lc.pick === null && lc.unread ? ' ' + plural(lc.unread, 'row') + ' wait for a length before they show a count.' : '')));
+        var list = el('div', 'list');
+        lc.names.concat([null]).forEach(function (name, i) {
+          var later = name === null;
+          var isOn = later ? lc.pick === null : lc.pick === i;
+          var b = button('status-opt' + (isOn ? ' on' : ''));
+          b.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+          b.appendChild(el('b', null, later ? 'Decide later' : name + ' long'));
+          b.appendChild(el('span', null, later ? 'Those rows stay without a count until you pick'
+            : 'Its numbers become the counts you work to'));
+          on(b, 'click', function () {
+            api.close();
+            if (isOn) return;
+            var ok = false;
+            try { ok = Store.setProjectLength(projectId, later ? null : i); } catch (e2) { ok = false; }
+            if (!ok) { toast('That did not change: your project is as it was'); return; }
+            render();
+            undoToast(later ? 'Length cleared: those rows wait for a length' : 'Making the ' + name + ' length');
+          });
+          list.appendChild(b);
+        });
+        body.appendChild(list);
+      }
+    });
   }
 
   function checklistSuffix(n) {
@@ -13559,6 +14177,59 @@ openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L rou
     return 'counter';
   }
 
+  /**
+   * Wave M (counter-3d, crochet 2): what moving an older crochet garment to
+   * the row rules changes, in a maker's words, from Store.rowPhasesOffer
+   * (crochet-engine, docs/wave-m/api/crochet-engine.md §1). Pure: the QA hook
+   * reads it too.
+   */
+  function crochetRowRulesMessage(p, offer) {
+    var bits = [];
+    if (offer.stretches) {
+      bits.push((offer.stretches === 1 ? 'One “work until it measures …” line becomes a stretch'
+        : offer.stretches + ' “work until it measures …” lines become stretches') +
+        (offer.stretches === 1 ? ': you work it until you tap “I’m at the length”, and the rows after it are numbered from there.'
+          : ': you work each one until you tap “I’m at the length”, and the rows after it are numbered from there.'));
+    }
+    if (offer.repeats) {
+      bits.push((offer.repeats === 1 ? 'A “Rep last 2 rows”-style line shows' : offer.repeats + ' “Rep last 2 rows”-style lines show') +
+        ' the row to work instead of the sentence.');
+    }
+    var keeps = (offer.keeps || []).filter(function (k) { return k && k.row > 0; });
+    if (keeps.length) {
+      var names = keeps.slice(0, 3).map(function (k) {
+        var q = Store.part(p, k.partId);
+        var w = q ? partRowWord(p, q).toLowerCase() : 'row';
+        return (k.partName || 'a part') + ': ' + k.row + ' ' + w + (k.row === 1 ? '' : 's') + ' done';
+      });
+      bits.push('Your rows done and your place stay as they are (' + names.join('; ') + (keeps.length > 3 ? '; …' : '') + ').');
+    } else {
+      bits.push('Nothing you have counted changes.');
+    }
+    bits.push('Undo switches it back.');
+    return bits.join(' ');
+  }
+
+  function askCrochetRowPhases(projectId) {
+    var p = Store.project(projectId);
+    var offer = null;
+    try { offer = p && Store.rowPhasesOffer ? Store.rowPhasesOffer(projectId) : null; } catch (e) { offer = null; }
+    if (!offer) { toast('This project already uses the row rules'); return; }
+    confirmSheet({
+      title: 'Use the new row rules?',
+      message: crochetRowRulesMessage(p, offer),
+      confirmText: 'Switch',
+      cancelText: 'Not now'
+    }).then(function (yes) {
+      if (!yes) return;
+      var ok = false;
+      try { ok = Store.setRowPhases(projectId, true); } catch (e) { ok = false; }
+      if (!ok) { toast('That did not switch: your project is as it was'); return; }
+      render();
+      undoToast('Switched to the new row rules');
+    });
+  }
+
   function openMenuSheet(projectId) {
     var p = Store.project(projectId);
     if (!p) return;
@@ -13597,6 +14268,22 @@ openOnGroup(p.id, picker.openGroup ? picker.openGroup() : null);   // wave L rou
       // Wave H: a counter craft's own entries (knitting's Glossary) sit
       // above the file items, below Save as template.
       counterMenuExtras(p).forEach(function (it) { items.splice(at++, 0, it); });
+      // wave M (counter-3d, crochet 2): a crochet garment imported before wave L
+      // keeps its old numbering until the maker moves it to the row rules
+      var rpOffer = null;
+      if (!isKnit(p) && typeof Store.rowPhasesOffer === 'function') {
+        try { rpOffer = Store.rowPhasesOffer(p.id); } catch (e) { rpOffer = null; }
+      }
+      if (rpOffer) {
+        items.splice(at++, 0, {
+          icon: '📏', label: 'Use the new row rules', group: 'project', id: 'crochet-row-phases',
+          sub: 'Stretches count their own rows; repeats show the row to work. Undo turns it off',
+          run: function () { askCrochetRowPhases(p.id); }
+        });
+      }
+      // wave M (shell-ux, crochet-engine §2): a crochet garment's length, picked or changed later
+      var lenItem = !isKnit(p) ? lengthMenuItem(p) : null;
+      if (lenItem) items.splice(at++, 0, lenItem);
       // wave K (P13): what a tap counts on long rows, for this project
       if (isKnit(p)) {
         var unitNow = knitTapUnit(p);

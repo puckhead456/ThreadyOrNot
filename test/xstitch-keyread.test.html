@@ -231,7 +231,7 @@ function synthKey(o) {
   var x = px;
   var X = { n: x, sym: x + px * 2, sw: x + px * 4, brand: x + px * 4 + sw + px * 0.8 };
   X.code = X.brand + (o.brandWord !== false ? px * (typeof o.brandWord === 'string' ? 0.6 * o.brandWord.length + 1 : 2.8) : 0);
-  X.name = X.code + px * 3.6;
+  X.name = X.code + px * (o.nameGap || 3.6);
   X.count = X.name + px * (o.countAt || 15);
   if (o.header) { ctx.fillStyle = '#222'; ctx.fillText(o.header, X.code, rowH * 0.8); }
   o.rows.forEach(function (r, i) {
@@ -454,6 +454,42 @@ function syntheticTests() {
 /* ---------------------------------------------------------------- *
  * 2. readNumbers
  * ---------------------------------------------------------------- */
+/* wave M: letter codes in key pictures (DMC B5200, Light Effects E-numbers).
+   What is asserted is what is achieved: B5200 exact in Verdana 13 and Calibri 12
+   (JPEG); in Arial 14 the B prints too like an 8 to be sure, so the row stays
+   blank (never 85200); Arial 12 with letter codes loses its code column (the
+   same before wave M: run-together digits), so only "no wrong code" is asserted. */
+function letterCodeTests() {
+  group('Wave M: letter codes (B5200, E-numbers) in a key picture');
+  var chain = Promise.resolve();
+  var base = pickCodes(5, 77);
+  [['Arial', 14, 1, 'blankOk'], ['Verdana', 13, 1, 'exact'], ['Calibri', 12, 0.9, 'exact'], ['Arial', 12, 1, 'noWrong']].forEach(function (fs) {
+    chain = chain.then(function () {
+      var rows = base.slice(0, 2).concat([{ code: 'B5200', name: 'Snow White', hex: 'ffffff', stitches: 120 }], base.slice(2),
+        [{ code: 'E3852', name: 'Dark Gold Light Effects', hex: 'c9a43a', stitches: 40 }]);
+      var o = { dh: fs[1], font: fs[0], rows: rows, counts: true, nameGap: 4.8 };   /* a five-character code needs the room a real key gives it */
+      var cv = synthKey(o);
+      return (fs[2] !== 1 ? jpeg(cv, fs[2]) : Promise.resolve(cv)).then(function (c) {
+        return XSKeyRead.read(c, { debug: true });
+      }).then(function (r) {
+        var by = function (code) { return r.entries.filter(function (e) { return (e.code || '') === code || (e.read && e.read.text === code); })[0]; };
+        var b = by('B5200'), e = by('E3852'), lev = fs[3];
+        var tag = fs[0] + ' ' + fs[1] + (fs[2] !== 1 ? ' JPEG' : '');
+        var all = r.entries.map(function (q) { return (q.code || q.read.text || '_') + ':' + q.read.status; }).join(' ');
+        var wrong = r.entries.filter(function (q) { return q.code && rows.every(function (t) { return t.code !== q.code; }); });
+        eq(wrong.map(function (q) { return q.code; }), [], tag + ': no code that is not on the key (never 85200 or 3852 for E3852)');
+        if (lev === 'noWrong') { note(tag + ' (not asserted beyond that): ' + all); return; }
+        if (lev === 'exact') log(!!b && b.code === 'B5200' && b.read.status === 'exact', tag + ': B5200 read as B5200, exact', b ? b.code + ' ' + b.read.status : all);
+        else log(!b || (b.code === 'B5200' && b.read.status === 'exact'), tag + ': B5200 exact, or left blank', b ? b.code + ' ' + b.read.status : 'blank');
+        log(!!e && !e.code && e.read.text === 'E3852' && e.read.status === 'partial' && /Light Effects/.test(e.read.why || ''), tag + ': E3852 kept as printed and said to be a Light Effects thread with no colour in the list', e ? (e.code || '-') + ' ' + e.read.text + ' ' + e.read.status : all);
+        var others = base.filter(function (t) { return r.entries.some(function (q) { return q.code === t.code && q.read.status === 'exact'; }); }).length;
+        log(others >= 5, tag + ': the plain codes still read (5 of 5 exact)', others + ' / 5');
+      });
+    });
+  });
+  return chain;
+}
+
 function numberTests() {
   group('readNumbers: ruler numbers and lone numbers');
   var chain = Promise.resolve();
@@ -680,7 +716,7 @@ function run() {
   if (EXPLORE) ONLY = 'none';
   if (!ONLY || ONLY === 'synthetic' || ONLY === 'worker') chain = chain.then(workerTests);
   if (ONLY === 'worker') chain = chain.then(function () {});
-  if (!ONLY || ONLY === 'synthetic') chain = chain.then(syntheticTests).then(numberTests);
+  if (!ONLY || ONLY === 'synthetic') chain = chain.then(syntheticTests).then(numberTests).then(letterCodeTests);
   if (!QUICK && (!ONLY || ONLY === 'fixtures')) chain = chain.then(fixtureTests);
   if (/[?&]explore=1/.test(QS)) {
     var f = (/[?&]f=([\w-]+)/.exec(QS) || [])[1], pg = +((/[?&]p=(\d+)/.exec(QS) || [])[1] || 1);

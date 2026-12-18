@@ -579,8 +579,8 @@ async function counterScreenGroups() {
     }
     eq([ro(1, 0), ro(1, 5), ro(1, 80)], ['Repeat 1 of 20 · stitch 0 of 4', 'Repeat 2 of 20 · stitch 1 of 4', 'Repeat 20 of 20 · stitch 4 of 4'],
       'row 1 "*K2, p2; rep from *": Repeat 1 of 20 · stitch 0 of 4 (the store\'s Group 1 of 20 numbers)');
-    eq([ro(2, 1), ro(2, 2), ro(2, 61)], ['Before the repeats · stitch 1', 'Repeat 1 of 19 · stitch 1 of 3', 'After the repeats · stitch 3'],
-      'row 2: "Before the repeats", nineteen repeats of 3, "After the repeats" (never "Before group 1")');
+    eq([ro(2, 1), ro(2, 2), ro(2, 61)], ['Before the repeats · stitch 1 · 61 sts', 'Repeat 1 of 19 · stitch 1 of 3', 'After the repeats · stitch 3 · 61 sts'],
+      'row 2: "Before the repeats", nineteen repeats of 3, "After the repeats" (never "Before group 1"), with the row\'s total (wave M round 4)');
     eq([ro(3, 0), ro(3, 13)], ['stitch 0 of ≈ 61', 'stitch 13 of ≈ 61'],
       'row 3 "Knit." (round 4): a plain stitch number; the buzz grouping is never words that read as structure');
     var ip = proj('WL inc', 'crochet', [{ name: 'Ball', makeCount: 1, text: 'Rnd 1: 6 sc in magic ring. (6)\nRnd 2: inc x6 (12)\nRnd 3: (sc, inc) x6 (18)\n' +
@@ -864,9 +864,173 @@ async function counterScreenGroups() {
       eq(heads[0], heads[1], 'the number keeps its place before and after the first tap');
       var hn = d.getElementById('stitch-number').getBoundingClientRect(), hh = d.getElementById('stitch-hint').getBoundingClientRect();
       ok(hh.height === 0 || hh.top >= hn.bottom - 2 || w.getComputedStyle(d.getElementById('stitch-hint')).visibility === 'hidden', 'the "tap" hint is never through the number');
+      // wave M (counter-3d): a wide knitted strip overflows its frame on purpose; the canvas is
+      // the right part only, so nothing the piece draws can sit under the count
+      var cvs = d.getElementById('stitch-canvas');
+      if (cvs) {
+        await tick(60);
+        var cr9 = cvs.getBoundingClientRect(), nr9 = d.getElementById('stitch-number').getBoundingClientRect(), cap9 = d.querySelector('#stitch-btn .stitch-caption').getBoundingClientRect();
+        ok(cr9.left >= nr9.right - 1 && cr9.left >= cap9.right - 1 && cr9.width > 40,
+          'the 3D piece\'s canvas starts right of the count and its caption (canvas ' + Math.round(cr9.left) + ', number ends ' + Math.round(nr9.right) + ')');
+        var ins9 = cvs.diagram && cvs.diagram.getStats ? cvs.diagram.getStats().insets : null;
+        ok(!ins9 || ins9.left < 20, 'and the piece is fitted to that canvas, not to a strip left of it', ins9 && JSON.stringify(ins9));
+      }
     } else {
       log(true, 'no live 3D in this browser: the plain centred stack');
     }
+
+    group('wave M: the first tap after a sheet closes is never eaten');
+    (function () {
+      var sbtn = d.getElementById('stitch-btn');
+      var r = sbtn.getBoundingClientRect(), cx = r.left + r.width * 0.25, cy = r.top + r.height / 2;
+      function pe(type, id) {
+        var ev;
+        try { ev = new w.PointerEvent(type, { pointerId: id, isPrimary: true, pointerType: 'touch', button: 0, buttons: type === 'pointerdown' ? 1 : 0, clientX: cx, clientY: cy, bubbles: true, cancelable: true }); }
+        catch (e) { ev = null; }
+        if (ev) sbtn.dispatchEvent(ev);
+        return !!ev;
+      }
+      var cur = function () { return S.activePart(S.project(cp.id)); };
+      S.jumpToRow(cp.id, bodyP.id, 3);
+      App.render();
+      var s0 = cur().stitch;
+      if (!pe('pointerdown', 901)) { log(true, 'no PointerEvent constructor here'); return; }
+      // its release never reaches the button (a sheet, a re-layout, the page hiding)
+      pe('pointerdown', 902);
+      pe('pointerup', 902);
+      eq(cur().stitch, s0 + 1, 'a press whose release was lost does not swallow the next tap: it counts');
+      var s1 = cur().stitch;
+      pe('pointerdown', 903);
+      if (App.__counterQa && App.__counterQa.openJump) App.__counterQa.openJump();
+      pe('pointerup', 903);
+      eq(cur().stitch, s1, 'a finger lifted after a sheet opened over the button counts nothing under the sheet');
+      App.closeAllSheets();
+      pe('pointerdown', 904);
+      pe('pointerup', 904);
+      eq(cur().stitch, s1 + 1, 'and the first tap after that sheet closes counts');
+      ok(!sbtn.classList.contains('pressed'), 'the button is not left looking pressed');
+      S.jumpToRow(cp.id, bodyP.id, 3);
+      App.render();
+    })();
+
+    group('wave M: ⋯ "Use the new row rules" for a crochet garment imported before wave L');
+    if (typeof S.rowPhasesOffer !== 'function' || typeof S.setRowPhases !== 'function') {
+      log(true, 'no Store.rowPhasesOffer yet (crochet-engine): no entry');
+    } else {
+      var gp = S.createProject({ name: 'Old cardigan', craft: 'crochet' });
+      S.updatePart(gp.id, gp.parts[0].id, { name: 'Back', patternText: [
+        'Row 1: Ch 31, sc in 2nd ch from hook and in each ch across. (30)',
+        'Row 2: Ch 1, turn, sc in each st across. (30)',
+        'Rep Row 2 until piece measures 10 in from beginning.',
+        'Next row: Ch 1, turn, sc2tog, sc in each st to last 2 sts, sc2tog. (28)',
+        'Next row: Ch 1, turn, sc in each st across. (28)',
+        'Rep last 2 rows 3 times more. (22)'
+      ].join('\n') });
+      S.setRowPhases(gp.id, false);   // as an import from before wave L
+      S.setActiveProject(gp.id);
+      var gpart = S.project(gp.id).parts[0];
+      S.jumpToRow(gp.id, gpart.id, 2);
+      App.render();
+      var offerM = S.rowPhasesOffer(gp.id);
+      ok(!!offerM, 'the store offers the switch for this project', JSON.stringify(offerM));
+      d.getElementById('p-menu').click();
+      await tick(60);
+      var rrB = d.querySelector('dialog[open] [data-menu="crochet-row-phases"]') ||
+        Array.prototype.filter.call(d.querySelectorAll('dialog[open] button'), function (b) { return /Use the new row rules/.test(b.textContent); })[0];
+      ok(!!rrB && /Undo turns it off/.test(rrB.textContent), 'the ⋯ menu has "Use the new row rules", saying Undo turns it off', rrB && rrB.textContent);
+      if (rrB) {
+        var inProject = rrB.closest('section, .menu-group, dialog');
+        ok(!inProject || /This project/i.test(inProject.textContent), 'under This project');
+        rrB.click();
+        await tick(60);
+        var cs = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+        var csText = cs ? cs.textContent : '';
+        ok(/work until it measures/.test(csText) && /I’m at the length/.test(csText) && /Undo switches it back/.test(csText),
+          'the confirm sheet says in plain words what changes and that Undo switches back', csText.slice(0, 300));
+        ok(/Back: 1 row done/.test(csText), 'and that the place stays (Back: 1 row done)');
+        var yesB = cs && Array.prototype.filter.call(cs.querySelectorAll('.sheet-foot button'), function (b) { return b.textContent === 'Switch'; })[0];
+        var rowBefore = S.activePart(S.project(gp.id)).row;
+        if (yesB) yesB.click();
+        await tick(60);
+        var gpN = S.project(gp.id);
+        ok(gpN.rowPhases === true, 'Switch: the project uses the row rules');
+        eq(S.activePart(gpN).row, rowBefore, 'rows done are the same');
+        ok(S.rowPhasesOffer(gp.id) === null, 'and the entry is not offered again');
+        var toastT = d.getElementById('toasts') ? d.getElementById('toasts').textContent : '';
+        ok(/Switched to the new row rules/.test(toastT) && /Undo/.test(toastT), 'a toast says so, with Undo', toastT.slice(0, 120));
+        S.undo();
+        App.render();
+        ok(!S.project(gp.id).rowPhases && !!S.rowPhasesOffer(gp.id), 'Undo: back to the old numbering, the offer is back');
+        App.closeAllSheets();
+      }
+      S.deleteProject && S.deleteProject(gp.id);
+      S.setActiveProject(cp.id);
+      App.render();
+    }
+
+    group('wave M: a crochet row with no count says why; a length list asks which length');
+    if (typeof S.countBlankWhy !== 'function') {
+      log(true, 'no Store.countBlankWhy yet (crochet-engine)');
+    } else {
+      // the store's answers stood in (the engine's own are asserted in its suites): the screen's side
+      var realW = S.countBlankWhy, realC = S.currentTarget, realL = S.lengthChoice, realS = S.setProjectLength;
+      var picked = null;
+      try {
+        S.setActiveProject(cp.id);
+        S.jumpToRow(cp.id, bodyP.id, 3);
+        S.currentTarget = function () { return null; };
+        S.countBlankWhy = function () { return { kind: 'shell', text: 'The pattern prints no count here, and the row works groups into spaces.' }; };
+        App.render();
+        var roB = d.getElementById('stitch-readout');
+        ok(/no count/.test(roB.textContent) && /\? why/.test(roB.textContent), 'the readout says "· no count" with "? why"', roB.textContent);
+        ok(!d.getElementById('length-ask') || d.getElementById('length-ask').hidden, 'no length question for a shell row');
+        S.countBlankWhy = function () { return { kind: 'length', text: 'Its count depends on the length you make.' }; };
+        S.lengthChoice = function () { return { names: ['23"', '26"', '28"'], pick: null, unread: 4 }; };
+        S.setProjectLength = function (id, i) { picked = i; return true; };
+        App.render();
+        var ask = d.getElementById('length-ask');
+        ok(ask && !ask.hidden && /Which length\?/.test(ask.textContent), 'a length row asks "Which length?" under the readout', ask && ask.textContent);
+        var dev = d.getElementById('stitch-dev');
+        ok(!dev || dev.hidden || !/not one per size/.test(dev.textContent), 'and no red "not one per size" line');
+        var chips = ask ? ask.querySelectorAll('.length-ask-chip') : [];
+        eq(chips.length, 3, 'one button per length');
+        ok(chips[0] && chips[0].getBoundingClientRect().height >= 44, 'buttons at least 44 px tall');
+        if (chips[1]) chips[1].click();
+        eq(picked, 1, 'a tap picks that length (Store.setProjectLength)');
+        var tt = d.getElementById('toasts') ? d.getElementById('toasts').textContent : '';
+        ok(/Making the 26" length/.test(tt) && /Undo/.test(tt), 'toast "Making the 26" length" with Undo', tt.slice(0, 100));
+      } finally {
+        S.countBlankWhy = realW; S.currentTarget = realC; S.lengthChoice = realL; S.setProjectLength = realS;
+        App.render();
+      }
+    }
+
+    group('wave M: a stretch that ends all the way round says so (ends.kind "around")');
+    (function () {
+      var CUFF = 'Row 1: Ch 8, sc in 2nd ch from hook and in each ch across, turn. (7)\n' +
+        'Row 2: Ch 1, blo sc in each st across, turn.\nRow 3: Ch 1, blo sc in each st across, turn.\n' +
+        'Repeat Rows 2-3 around the sleeve edge.';
+      var ap = proj('WM around', 'crochet', [{ name: 'Sleeve Cuff', makeCount: 1, text: CUFF }]);
+      if (typeof S.setRowPhases === 'function' && S.rowPhasesOffer && S.rowPhasesOffer(ap.id)) S.setRowPhases(ap.id, true);
+      var apart = S.project(ap.id).parts[0];
+      var aline = S.linesFor(apart).filter(function (l) { var st = l.stretch; var e = st && ((st.parser && st.parser.ends) || st.ends); return e && e.kind === 'around'; })[0];
+      if (!aline) { log(true, 'this store reads no "around" stretch from the text (crochet-engine): skipped'); }
+      else {
+        S.jumpToRow(ap.id, apart.id, aline.row);
+        App.render();
+        var cx = d.getElementById('crochet-extra');
+        var goA = cx && cx.querySelector('.knit-stretch-go');
+        var titleA = cx && cx.querySelector('.knit-stretch-title');
+        ok(goA && goA.textContent === 'I’m all the way round', 'the button says "I’m all the way round"', goA && goA.textContent);
+        ok(titleA && /Until you’re all the way round the sleeve edge/.test(titleA.textContent), 'the card says "Until you’re all the way round the sleeve edge"', titleA && titleA.textContent);
+        ok(!/at the length/.test(cx ? cx.textContent : ''), 'and nowhere "at the length"');
+        var pxA = d.querySelector('.stretch-proxy');
+        ok(!pxA || pxA.hidden || /all the way round/.test(pxA.textContent), 'the slim copy says the same', pxA && pxA.textContent);
+      }
+      S.deleteProject && S.deleteProject(ap.id);
+      S.setActiveProject(cp.id);
+      App.render();
+    }());
 
     group('round 2: a note that belongs to a round');
     if (typeof S.addRowNote !== 'function') {

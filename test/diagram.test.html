@@ -3492,6 +3492,32 @@ try { if (window.Knits && window.Store.registerCraftParser) window.Store.registe
         ok('an unnamed part, or a Front that does not go round the same body as the Back, gives the pieces board, never an invented garment',
           B1.kind === 'board' && /Part 3/.test(B1.reason) && B2.kind === 'board' && /do not go round|not the same length/.test(B2.reason),
           'Part 3 → ' + B1.kind + ' ("' + B1.reason + '") · a 140-stitch Front → ' + B2.kind + ' ("' + B2.reason + '")');
+        // wave M (counter-3d): a piece whose stretch is still open has no length: never seamed
+        var p5 = KS.sweaterParts(); p5[0].lengthOpen = true;
+        var B5 = G.assemble(p5);
+        ok('a Back whose "work until it measures" stretch is still open is not seamed to a Front (its length is not known): the pieces board, saying why',
+          B5.kind === 'board' && /length is not known/.test(B5.reason) && G.assemble(KS.sweaterParts()).kind === 'sweater-flat',
+          B5.kind + ' ("' + B5.reason + '")');
+        /* wave M (diagram-3d): a Front 4 stitches wider than the Back, with 4
+           more rows to the underarm (the Boyfriend's cabled front, its rib read
+           at another row height): one body tube whose girth is both pieces'
+           rows at each height, the front eased hem to hem and underarm to
+           underarm, so the side seams still meet */
+        var p6 = KS.sweaterParts();
+        (function () {
+          var r = [], i2, nn = 104;
+          for (i2 = 0; i2 < 10; i2++) r.push({ n: nn, rib: true });
+          for (i2 = 0; i2 < 84; i2++) r.push({ n: nn });
+          nn -= 5; r.push({ n: nn }); nn -= 5; r.push({ n: nn });
+          for (i2 = 0; i2 < 10; i2++) { if (i2 % 2 === 0) nn -= 2; r.push({ n: nn }); }
+          for (i2 = 0; i2 < 40; i2++) r.push({ n: nn });
+          p6[1].model = KS.flatPiece(r);
+        }());
+        var S6 = G.assemble(p6), c6 = S6.checks;
+        var fwrap = S6.kind === 'sweater-flat' ? S6.model.pieces[1].layout.warp.wrap : null;
+        ok('a Front wider than the Back and longer in rows to the underarm still meets it: the side seams close row by row (eased like a sewn seam)',
+          S6.kind === 'sweater-flat' && c6.sideSeam < 0.5 && c6.capArmhole < 0.5 && fwrap && fwrap.yOwn > fwrap.yu && !/did not meet/.test(S6.reason),
+          S6.kind + ' · side seam gap ' + n(c6.sideSeam, 4) + ' st · front underarm ' + (fwrap ? n(fwrap.yOwn, 2) + ' eased onto the back\'s ' + n(fwrap.yu, 2) : '-') + ' · "' + S6.reason + '"');
         // the board: side by side, to scale, none overlapping, all on one baseline
         /* the board, laid out for the frame: a phone (375 × 812) wraps it into
            shelves, a wide desktop frame keeps one row; to scale, largest first,
@@ -4124,6 +4150,72 @@ try { if (window.Knits && window.Store.registerCraftParser) window.Store.registe
           cL.map(function (r) { return r.count + (r.countless ? '?' : ''); }).join(',') + ']');
     }());
     // /knit -------------------------------------------------------------------
+
+    // wave M (diagram-3d) -----------------------------------------------------
+    (function waveMBlock() {
+      var RX = window.Diagram && window.Diagram._relief;
+      var TAU = Math.PI * 2;
+      group('Rounds, then rows: the bee\'s wing is an open slice (wave M, diagram-3d)');
+      /* The Big bee's wing, as Patterns.expand gives it: rounds 1-2, then rows
+         3-6 turned, "Do not crochet in the st with st marker" (row 3 is worked
+         into 11 of round 2's 12 stitches). */
+      function sc(n) { var a = []; for (var i = 0; i < n; i++) a.push({ t: 'sc' }); return a; }
+      function wingRow(k, tail) {  // (inc, k sc) x5, inc, tail sc
+        var a = [];
+        for (var g = 0; g < 6; g++) {
+          a.push({ t: 'inc' }, { t: 'inc+' });
+          for (var s = 0; s < (g < 5 ? k : tail); s++) a.push({ t: 'sc' });
+        }
+        return a;
+      }
+      function incsOf(a) { var o = []; a.forEach(function (s, i) { if (s.t === 'inc') o.push(i); }); return o; }
+      function wing(flag) {
+        var lists = [sc(6), wingRow(0, 0), wingRow(1, 0), wingRow(2, 1), wingRow(3, 2), wingRow(4, 3)];
+        return { mode: 'rounds', shape: { start: 'magic-ring', ringCount: 6, dialect: 'us' }, current: 5,
+          rounds: lists.map(function (l, i) {
+            var r = { count: l.length, done: l.length, stitches: l, height: 1, inc: i ? incsOf(l) : [], dec: [], row: i + 1 };
+            if (flag && i >= 2) r.workedIn = 'rows';
+            return r;
+          }) };
+      }
+      var W = wing(true), W0 = wing(false);
+      var Lw = G.layout(W), L0 = G.layout(W0);
+      var cnt = W.rounds.map(function (r) { return r.count; }).join(',');
+      var sw = Lw.bands.map(function (b) { return b && b.sweep ? n(b.sweep, 4) : '1'; });
+      var want = [1, 1, 17 / 18, 23 / 24, 29 / 30, 35 / 36];
+      ok('the wing\'s rows 3-6 leave the marked stitch out all the way: each covers c / (c + 1) of the circle (17/18 … 35/36), rounds 1-2 stay closed',
+        cnt === '6,12,17,23,29,35' && Lw.openSlice && Lw.openSlice.from === 2 && Lw.openSlice.gap === 1 &&
+          Lw.bands.every(function (b, i) { return Math.abs((b.sweep || 1) - want[i]) < 1e-9; }),
+        'counts ' + cnt + ' · sweep ' + sw.join(', ') + ' · open from round ' + (Lw.openSlice ? Lw.openSlice.from + 1 : '-'));
+      var gaps = [];
+      for (var gi = 2; gi < 6; gi++) gaps.push(TAU * Lw.bands[gi].rBot * (1 - Lw.bands[gi].sweep));
+      ok('the slice is a slot with parallel sides about one stitch wide (not a wedge that widens), and the rows fill from alternate ends',
+        gaps.every(function (g) { return g > 0.8 && g < 1.25; }) &&
+          Lw.bands[2].turn === -1 && Lw.bands[3].turn === 1 && Lw.bands[4].turn === -1 && Lw.bands[5].turn === 1 && !Lw.bands[1].turn,
+        'gap at the outer edge of rows 3-6: ' + gaps.map(function (g) { return n(g, 2); }).join(', ') + ' SW · turn ' +
+          Lw.bands.map(function (b) { return b.turn || 0; }).join(','));
+      /* Rows of 17, 23, 29, 35 plus the one-stitch gap grow by 6 a row: a flat
+         disc. Drawn closed (5 then 6 more a round) the same rows came out a
+         shallow cup; open, it lies flatter, never frills, and is as wide. */
+      var flat = Lw.rounds.every(function (r) { return !r.ruffle; }) && Lw.height <= L0.height + 1e-9 &&
+        Lw.height < 0.1 * 2 * Lw.maxRadius && Math.abs(Lw.maxRadius - L0.maxRadius) < 0.05 * L0.maxRadius;
+      ok('it lies flat: no frill from the gap, no deeper than the closed disc was, and as wide',
+        flat, 'height ' + n(Lw.height, 3) + ' vs ' + n(L0.height, 3) + ' closed · radius ' + n(Lw.maxRadius, 3) + ' vs ' + n(L0.maxRadius, 3) +
+          ' · ruffled rounds ' + Lw.rounds.filter(function (r) { return r.ruffle; }).length);
+      var same = L0.bands.every(function (b) { return !b.turn && !b.sweep; }) && !L0.openSlice;
+      ok('without `workedIn: \'rows\'` nothing changes: the closed disc, no sweep, no turn (every amigurumi)', same,
+        'closed: openSlice ' + (L0.openSlice ? 'set' : 'none'));
+      if (RX && RX.buildRound) {
+        var b5 = Lw.bands[5], b4 = Lw.bands[4];
+        var g5 = RX.buildRound('rounds', W.rounds[5], b5, 5, 0), g4 = RX.buildRound('rounds', W.rounds[4], b4, 4, 0);
+        var span5 = 0, span4 = 0, j;
+        for (j = 0; j < g5.aw.length; j++) span5 += g5.aw[j];
+        for (j = 0; j < g4.aw.length; j++) span4 += g4.aw[j];
+        ok('the renderer draws a turned row over its share of the circle only, the slice left empty; every other row runs the other way',
+          Math.abs(span5 - TAU * b5.sweep) < 1e-6 && Math.abs(span4 + TAU * b4.sweep) < 1e-6 && Math.abs(g4.a0[0] - TAU * b4.sweep) < 1e-6 && g5.a0[0] === 0,
+          'row 6: ' + n(span5 * 180 / Math.PI, 1) + '° from 0° · row 5: ' + n(span4 * 180 / Math.PI, 1) + '° from ' + n(g4.a0[0] * 180 / Math.PI, 1) + '°');
+      }
+    }());
 
     render();
   }

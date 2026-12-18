@@ -3456,7 +3456,13 @@ group('wave K #10: backstitch, knots and fractionals from drawn graphics');
     'grid lines dropped; runs snapped and split into unit steps, duplicates once, half-cell diagonals kept');
   assertEqual([r.stats.grid, r.stats.offLattice], [3, 1], 'three grid lines (by width), one off-lattice stroke refused');
   assertEqual(r.knots, [{ x: 3, y: 4, i: 2, t: 'knot' }], 'a small dot on a vertex is a French knot in the knot colour');
-  assertEqual(r.part, [{ x: 5, y: 5, a: 3, b: -1, d: 4 }, { x: 7, y: 7, a: 3, b: -1, d: 2 }], 'a quarter square and a half-cell triangle');
+  assertEqual(r.part, [{ x: 5, y: 5, a: 3, b: -1, d: 2 }, { x: 7, y: 7, a: 3, b: -1, d: 2 }], 'a quarter square and a half-cell triangle');
+  /* wave M: one quarter per corner, numbered as the model stores it (renderer + editor: 1 tl, 2 br, 3 tr, 4 bl), through the reader and .oxs */
+  var qs = [[0, 0], [0.5, 0], [0, 0.5], [0.5, 0.5]].map(function (o) { var x = 2 + o[0], y = 2 + o[1]; return { pts: [x, y, x + 0.5, y, x + 0.5, y + 0.5, x, y + 0.5], hex: 'e31d42' }; });
+  var rq = X.ornamentsFromGraphics({ polys: qs }, pal);
+  assertEqual(rq.part.map(function (p) { return p.d; }), [1, 3, 4, 2], 'quarters tl, tr, bl, br read as d 1, 3, 4, 2: the corners the renderer and editor draw');
+  var qd = X.normalize({ palette: pal, chart: { w: 4, h: 4, cells: new Array(16).fill(-1), part: rq.part } }, null);
+  assertEqual(X.parseOXS(X.toOXS(qd)).data.chart.part.map(function (p) { return p.d; }), [1, 3, 4, 2], 'and .oxs keeps each corner (direction passed through)');
   assertEqual(r.unmatched.map(function (u) { return u.type; }), ['back', 'knot'], 'colours the key does not have are left unmatched, never guessed');
   var d = X.normalize({ palette: pal, chart: { w: 10, h: 10, cells: [], back: r.back, knots: r.knots, part: r.part } }, null);
   assertEqual(X.progressStats(d).breakdown.back.total, 5, 'and they count like an OXS import\'s layers');
@@ -3889,14 +3895,14 @@ group('wave L §2–3: symbol-font charts over tinted squares, read by symbol an
   var oxs = X.parseOXS(X.toOXS(d));
   assertEqual([oxs.data.chart.back.length, oxs.data.chart.knots.length, X.progressStats(d).breakdown.back.total], [9, 2, 9],
     'backstitch and knots round-trip through the model and OXS and count in progress');
-  /* a symbol whose tint says another row: never a confident wrong colour */
+  /* a symbol whose tint says another row: wave M (stitcher review) the clear symbol in the key decides, the tint raises a flag */
   var pg2 = synthSymbolPage({ cols: 4, rows: 6, cells: ['AAAA', 'AAAA', 'BBBB', 'BBBB', 'BBBB', 'AAAA'],
     tintOf: function (ch, c, rw) { return ch === 'B' ? 'ffd0d0' : 'ffd0d0'; },
     key: [['A', 'ffd0d0', '310', '403', '2400', 'black'], ['B', 'd0f0d0', '321', '9046', '510', 'red']] });
   var r2 = X.symbolChartFromPages([pg2], { key: key });
-  assertEqual(r2.how, ['symbol+colour', null], 'B\'s squares carry A\'s tint: the witnesses disagree');
-  assertEqual([r2.unresolved.length, r2.unresolved[0].why, r2.unresolved[0].candidates], [1, 'disagree', [1, 0]],
-    'so B is a placeholder naming both candidates, never a guess');
+  assertEqual(r2.how, ['symbol+colour', 'symbol'], 'B\'s squares carry A\'s tint: read as B by its symbol in the key');
+  assertEqual([r2.unresolved.length, r2.warnings.some(function (x) { return /^symbol "B" \(\d+ squares\) was read as .*321.*tint is nearer .*310.*check the printed chart/.test(x); })], [0, true],
+    'no placeholder, and the tint that points at the other row is flagged in words');
   /* the key read from the page's own lines when none is given */
   var r3 = X.symbolChartFromPages([pg], { rereadKey: true });
   assertEqual(r3.key.entries.map(function (e) { return e.code; }).slice(0, 2), ['310', '321'], 'with no key given, the key is read from the page\'s positioned lines');
@@ -3925,6 +3931,28 @@ group('wave L §5: a chart over two pages joined by its ruler numbers');
   assertTrue(r1.warnings.some(function (w) { return /could not be placed from ruler numbers/.test(w); }), 'and that is said', r1.warnings.join(' | '));
   var r2 = X.symbolChartFromPages([p1], { key: key });
   assertEqual([r2.join.joined, r2.warnings.filter(function (w) { return /pages/.test(w); }).length], [false, 0], 'a one-page chart is never a join candidate (no join, no join warning)');
+})();
+
+group('wave M: a run of chart glyphs given as one text item ("nn") is split into squares');
+(function () {
+  if (!X.glyphRunPieces) { assertTrue(false, 'glyphRunPieces exists'); return; }
+  var items = [];
+  for (var i = 0; i < 14; i++) items.push({ s: 'n', x: 100 + i * 5.3, y: 300, w: 5.3, size: 5.3, font: 'SymA' });
+  for (i = 0; i < 12; i++) items.push({ s: 'Q', x: 100 + i * 5.3, y: 200, w: 5.3, size: 5.3, font: 'SymB' });
+  items.push({ s: '1', x: 40, y: 100, w: 5, size: 5.3, font: 'Text' });
+  var runs = [
+    { s: 'nn', x: 505.5, y: 399.4, w: 10.4, size: 5.3, font: 'SymA' },     // the robin's tail: two squares
+    { s: 'QQQ', x: 300, y: 280, w: 15.6, size: 5.3, font: 'SymB' },        // a second chart font on the page
+    { s: '310', x: 50, y: 100, w: 12.6, size: 5.3, font: 'Text' },         // a key number at the glyph size: never split
+    { s: 'nn', x: 10, y: 10, w: 10.4, size: 9, font: 'SymA' },             // another size: not chart squares
+    { s: 'nn', x: 10, y: 10, w: 7, size: 5.3, font: 'SymA' }               // narrower than two glyphs (kerned text): not split
+  ];
+  var out = X.glyphRunPieces(items, runs);
+  assertEqual(out.map(function (p) { return p.s + '@' + Math.round(p.x * 10) / 10; }), ['n@505.5', 'n@510.7', 'Q@300', 'Q@305.2', 'Q@310.4'],
+    'only runs in a chart font, at the glyph size and glyph width, become one glyph per square');
+  assertEqual(out.every(function (p) { return p.run === true && p.size === 5.3; }), true, 'each piece is marked as split from a run');
+  assertEqual(X.glyphRunPieces(items.slice(0, 5), runs).length, 0, 'a page with too few single glyphs (no chart) splits nothing');
+  assertEqual(X.glyphRunPieces(items, []).length, 0, 'no runs, nothing added');
 })();
 
 group('wave L §3b: charts whose symbols are drawn (Anchor / Yarnspirations), read by shape');
@@ -4057,6 +4085,124 @@ group('wave L §6: parity data (colour progress, summary, milestones, sample, te
   var tpl = X.templateFromProject({ craftData: dAll });
   assertEqual([tpl.craftData.chart.w, tpl.craftData.palette.length, tpl.craftData.chart.back.length, X.totals(tpl.craftData).done], [40, 8, s.chart.back.length, 0],
     'Save as template keeps the chart, colours and backstitch, and starts with nothing stitched');
+})();
+
+group('wave M: WOCS half-squares on their own grid (halfSquareParts)');
+(function () {
+  if (!X.halfSquareParts) { assertTrue(false, 'halfSquareParts exists'); return; }
+  var tint = [{ kind: 'cross', hex: 'ffffff' }, { kind: 'cross', hex: 'f5a899' }];
+  /* a grid shifted 0.3 square right of the page lattice: symbols beside the square sit at 0.8 in theirs */
+  var phase = { '1,2': [0.8, 0.5], '3,2': [0.8, 0.5], '2,1': [0.8, 0.5] };
+  function tri(hex, pts) { return { hex: hex, pts: pts }; }
+  var sq = [tri('ffffff', [2.3, 2, 3.3, 2, 2.3, 3]), tri('f5a899', [3.3, 3, 3.3, 2, 2.3, 3])];      // blank upper left, tinted lower right
+  var r = X.halfSquareParts(sq, phase, [{ x: 3.1, y: 2.8 }], tint);
+  assertEqual(r.part, [{ x: 2, y: 2, a: 1, b: -1, d: 2 }], 'a tinted triangle + its blank half is one half stitch, in the square its own grid gives');
+  assertEqual([r.blank, r.rest.length, r.halfSq.length], [1, 0, 1], 'the white half is the blank half: no stitch, not "left out"');
+  var off = { '1,2': [0.5, 0.5], '3,2': [0.5, 0.5] };
+  assertEqual(X.halfSquareParts(sq, off, [], tint).part.length, 0, 'symbols beside it on another grid: not placed, passed on');
+  assertEqual(X.halfSquareParts(sq, phase, [{ x: 2.5, y: 2.2 }], tint).part.length, 0, 'a symbol in the white half: not a blank half, passed on');
+  var odd = [tri('ffffff', [2.3, 2, 3.3, 2, 2.3, 3]), tri('00ff00', [3.3, 3, 3.3, 2, 2.3, 3])];
+  assertEqual(X.halfSquareParts(odd, phase, [], tint).rest.length, 2, 'a tint the key does not have: passed on untouched');
+  assertEqual(X.halfSquareParts(sq, null, [], tint).rest.length, 2, 'no grid phase (other readers): untouched');
+})();
+
+group('wave M: backstitch rows in one ink told apart by their dashes (styledBackstitch)');
+(function () {
+  if (!X.styledBackstitch) { assertTrue(false, 'styledBackstitch exists'); return; }
+  function S(x1, y1, x2, y2) { return { x1: x1, y1: y1, x2: x2, y2: y2 }; }
+  /* each step dashed on its own from its end backwards: dash 0.45, gap 0.45; dots 0.46 apart */
+  var segs = [
+    S(1, 1, 1, 1.2), S(1, 1.65, 1, 2.1), S(1, 2.55, 1, 3),                 // dashed (1,1)-(1,3): first dash cut short
+    S(2, 1, 3, 1), S(3, 1, 3, 2),                                          // solid, a corner
+    S(4.08, 1, 4.08, 1), S(4.54, 1, 4.54, 1), S(5, 1, 5, 1),               // dotted (4,1)-(5,1)
+    S(6.05, 2, 6.5, 2), S(6.95, 2, 7.4, 2),                                // dashed, but its end (7.4) is no half-square point
+    S(8.1, 1, 8.55, 1), S(9, 1, 9.45, 1), S(9.9, 1, 10.35, 1)              // full dashes from 8.1: no half-square start fits, end 10.35 neither
+  ];
+  var r = X.styledBackstitch(segs, { dash: 0.45, gap: 0.45, pitch: 0.46 });
+  assertEqual(r.dashed, [[[1, 1], [1, 3]]], 'a dashed step is rebuilt from its end and the dash layout');
+  assertEqual(r.solid, [[[2, 1], [3, 1]], [[3, 1], [3, 2]]], 'solid pieces with both ends on half-square points are solid');
+  assertEqual(r.dotted, [[[4, 1], [5, 1]]], 'a dotted step: the last dot on its end, its start the one half-square point within a pitch before the first dot');
+  assertEqual([r.leftOut.dashed, r.leftOut.solid, r.leftOut.dotted], [2, 0, 0], 'dashes that do not land where the layout says are left out and counted, never guessed');
+  var r2 = X.styledBackstitch(segs, { dash: 0.6, gap: 0.6, pitch: 0.46 });
+  assertEqual([r2.dashed.length, r2.leftOut.dashed > 0], [0, true], 'a dash that does not match the key\'s own dash reads nothing dashed');
+  assertEqual(X.normalize({ palette: [{ code: '0400', kind: 'back', backNote: 'Backstitch drawn solid in the key …' }] }, null).palette[0].backNote, 'Backstitch drawn solid in the key …', 'palette[i].backNote is kept by the model');
+  assertEqual('backNote' in X.normalize({ palette: [{ code: '310' }] }, null).palette[0], false, 'and absent when there is none (older saves unchanged)');
+})();
+
+group('wave M: separate designs on one page (designsFromMotifs, cropDesign, data.designs, designStats)');
+(function () {
+  if (!X.designsFromMotifs || !X.cropDesign || !X.designStats) { assertTrue(false, 'the designs API exists'); return; }
+  var W = 20, H = 10, cells = [], x, y, i;
+  for (i = 0; i < W * H; i++) cells.push(-1);
+  for (y = 1; y <= 3; y++) for (x = 1; x <= 4; x++) cells[y * W + x] = 0;          // design A: 12 squares of 310
+  for (y = 5; y <= 8; y++) for (x = 12; x <= 15; x++) cells[y * W + x] = 1;        // design B: 16 squares of 321 ...
+  cells[6 * W + 13] = 5;                                                           // ... one of them a "not told apart" placeholder
+  var pal = [{ code: '310' }, { code: '321', keyCount: 999, qty: 1, qtyUnit: 'skein', skeins: 3 }, { code: '3799', kind: 'back' }, { code: '725', kind: 'knot' },
+    { code: '666' }, { brand: '', code: '', name: '321 or 666 (not told apart)', unresolved: [1, 4] }];
+  var back = [{ x1: 0, y1: 1, x2: 1, y2: 1, i: 2 }];                               // A's line reaches one square past its crosses
+  for (x = 12; x < 16; x++) back.push({ x1: x, y1: 5, x2: x + 1, y2: 5, i: 2 });   // B's top edge, 4 steps
+  var knots = [{ x: 5, y: 2, i: 3, t: 'knot' }, { x: 19, y: 0, i: 3, t: 'knot' }]; // the second is near no design
+  var part = [{ x: 16, y: 8, a: 1, b: -1, d: 1 }];                                  // a fractional just right of B
+  var bits = X.bitsState('', W * H);
+  for (y = 1; y <= 3; y++) for (x = 1; x <= 4; x++) X.setBit(bits, y * W + x, 1);  // A all done
+  for (x = 12; x <= 15; x++) X.setBit(bits, 5 * W + x, 1);                         // B's first row done
+  var d = X.normalize({ palette: pal, chart: { w: W, h: H, cells: cells, back: back, knots: knots, part: part },
+    progress: { mode: 'cells', done: X.bitsB64(bits), doneBack: X.packBits([1, 0, 0, 0, 0], 5), keyDone: { 1: 4 } },
+    design: { title: 'Two birds' }, source: { kind: 'pdf', fileName: 'birds.pdf' } }, null);
+  assertEqual('designs' in d, false, 'a project without designs normalises with no designs field (older saves unchanged)');
+  var m = { count: 2, motifs: [{ x: 1, y: 1, w: 4, h: 3, squares: 12 }, { x: 12, y: 5, w: 4, h: 4, squares: 16 }], union: null, text: '' };
+  var ds = X.designsFromMotifs(d, m);
+  assertEqual(ds.designs, [{ x: 0, y: 1, w: 5, h: 3, squares: 12, name: 'Design 1' }, { x: 12, y: 5, w: 5, h: 4, squares: 16, name: 'Design 2' }],
+    'each design\'s box takes in its own backstitch, knots and fractionals');
+  assertEqual([ds.loose, ds.merged], [1, false], 'the knot near no design is counted as left out, not dropped silently');
+  assertEqual(ds.text, 'This chart has 2 separate designs: 5 × 3 and 5 × 4 squares. 1 line, knot or part stitch near no design is left out of every design.', 'said in words');
+  var rr = X.designsFromMotifs({ w: W, h: H, cells: cells, back: back, knots: knots, part: part }, m);
+  assertEqual(rr.designs, ds.designs, 'a read result (before it is a project) gives the same designs');
+  assertEqual(X.designsFromMotifs(d, { count: 0, motifs: [] }).designs, [], 'no motifs, no designs');
+  var ou = X.designsFromMotifs({ w: W, h: H, cells: cells, back: back.concat([{ x1: -1, y1: 2, x2: 0, y2: 2, i: 2 }]), knots: [], part: [] }, m);
+  assertEqual([ou.loose, ou.outside, ou.designs[0].x], [1, 1, 0], 'a line past the chart\'s own squares is counted as outside, never stretched into a design');
+  assertTrue(/1 line, knot or part stitch outside the chart's squares is left out of every design\./.test(ou.text), 'and said', ou.text);
+  var close = X.designsFromMotifs({ w: W, h: H, cells: cells, back: [{ x1: 2, y1: 1, x2: 4, y2: 1, i: 2 }], knots: [], part: [] },
+    { count: 2, motifs: [{ x: 1, y: 1, w: 2, h: 3 }, { x: 3, y: 1, w: 2, h: 3 }] });
+  assertEqual([close.designs.length, close.merged], [1, true], 'boxes that would overlap become one design: never a square in two');
+
+  var a = X.cropDesign(d, ds.designs[0]);
+  assertEqual([a.chart.w, a.chart.h, a.design.w, a.design.h, a.design.title], [5, 3, 5, 3, 'Two birds'], 'keep one design: a project of just its box');
+  assertEqual(a.palette.map(function (p) { return p.code + ':' + p.stitchCount; }), ['310:12', '3799:0', '725:0'], 'only the colours that design uses, counted on it');
+  assertEqual([a.chart.back, a.chart.knots], [[{ x1: 0, y1: 0, x2: 1, y2: 0, i: 1 }], [{ x: 5, y: 1, i: 2, t: 'knot' }]], 'its backstitch and knot, moved to the box and re-pointed at the kept rows');
+  var sa = X.progressStats(a);
+  assertEqual([sa.breakdown.cross.done, sa.breakdown.cross.total, sa.breakdown.back.done, sa.breakdown.back.total], [12, 12, 1, 1], 'its progress comes with it');
+  var b = X.cropDesign(d, ds.designs[1]);
+  assertEqual(b.palette.map(function (p) { return p.code || 'placeholder'; }), ['321', '3799', '666', 'placeholder'],
+    'only B\'s colours, and a placeholder keeps the rows it could be (321 or 666; 666 is not on B otherwise)');
+  assertEqual(b.palette[3].unresolved, [0, 2], 'the placeholder\'s candidates re-pointed');
+  assertEqual([b.palette[0].stitchCount, b.palette[3].stitchCount, b.chart.part[0].a, b.chart.part[0].x], [15, 1, 0, 4], 'squares and the fractional per colour');
+  assertEqual([b.palette[0].keyCount, b.palette[0].qty, b.palette[0].skeins], [undefined, undefined, 0], 'printed whole-page amounts are left out of a crop');
+  assertEqual(b.progress.keyDone, undefined, 'and so are taps against the whole page\'s key counts');
+  var sk = X.colourProgress(b)[0].skeins;
+  var want = X.skeinRange({ stitchCount: 15 + 0.5, count: 14, over: 1, strands: 2 });
+  assertEqual([sk.low, sk.mid, sk.high], [want.low, want.mid, want.high], 'skeins for the design come from its own squares');
+  assertEqual(X.progressStats(b).breakdown.cross.done, 4, 'B keeps its first row done');
+  assertEqual(X.parseOXS(X.toOXS(b)).data.chart.w, 5, 'a crop round-trips through OXS');
+
+  var both = X.normalize(Object.assign({}, d, { designs: ds.designs }), null);
+  assertEqual(both.designs, [{ x: 0, y: 1, w: 5, h: 3, name: 'Design 1' }, { x: 12, y: 5, w: 5, h: 4, name: 'Design 2' }], 'keep both in one project: data.designs is kept (squares dropped)');
+  assertEqual(X.normalize(both, null).designs, both.designs, 'and survives normalising again');
+  assertEqual(X.normalize(Object.assign({}, d, { designs: [{ x: 99, y: 0, w: 2, h: 2 }, 'x'] }), null).designs, undefined, 'a design outside the chart is not kept');
+  var st = X.designStats(both);
+  assertEqual(st.map(function (s) { return [s.name, s.squares.done, s.squares.total, s.back.total, s.knots.total, s.part.total]; }),
+    [['Design 1', 12, 12, 1, 1, 0], ['Design 2', 4, 16, 4, 0, 1]], 'each design\'s own squares, backstitch, knots and fractionals');
+  assertEqual(st[0].text, 'Design 1 · 5 × 3 squares · ' + X.totals(a).text, 'in words');
+  assertEqual(st[1].colours.map(function (c) { return c.code; }), ['321', '3799', '666', ''], 'each design\'s colour list is its own');
+  assertEqual(X.designStats(d), [], 'no designs, no per-design numbers');
+  assertEqual(X.totals(both).total, X.totals(d).total, 'the whole project\'s numbers stay the whole chart\'s');
+  /* the printed size line stays on the key and in the project (never used to resize) */
+  var pk = X.parseKey(['Max stitch count 40 (h) x 79 (w)', 'DMC Anchor Madeira', 'A 310 403 2400 black'].join('\n'));
+  assertEqual(pk.printedSize, { w: 79, h: 40, source: 'Max stitch count 40 (h) x 79 (w)' }, 'parseKey keeps the line the size is printed in (key.printedSize, the shape of designSize)');
+  assertEqual(X.parseKey('A 310 403 2400 black').printedSize, undefined, 'and has none when no size is printed');
+  var pd = X.normalize(Object.assign({}, d, { design: { title: 'Two birds', w: 79, h: 40, printed: pk.printedSize } }), null);
+  assertEqual([pd.design.printed, pd.chart.w], [{ w: 79, h: 40, source: 'Max stitch count 40 (h) x 79 (w)' }, 20], 'normalize keeps it, and the chart is not resized to it');
+  assertEqual(['printed' in d.design, 'printed' in X.cropDesign(pd, ds.designs[0]).design], [false, false], 'absent when not printed; a crop leaves out the whole page\'s printed size');
 })();
 
 /* =====================================================================

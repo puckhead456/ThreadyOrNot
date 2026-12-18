@@ -25,6 +25,7 @@
   ~500 px), &text=2 (200 % text), &row=N.
 
   Walks (?walk=<fixture in tmp-pdf>&size=<i>&group=<name>&pattern=<book tab>&rows=<max per part>):
+  (&craft=crochet: the crochet button in the craft picker, for a crochet row at 320 px)
   the real New project sheet → 🧣 Knitting → the PDF on the drop zone's input → the size chip →
   Save; then every part's rows with the real + button, stretches ended with the card's own button
   after the ≈ estimate (or &end=N rows). Every row's screen is written below the frame, as text.
@@ -244,7 +245,7 @@ async function walk(w) {
   d.querySelector('[data-action="new-project"]').click();
   var sheet = await until(function () { return d.querySelector('dialog.sheet[open]'); }, 5000);
   if (!sheet) { say('no New project sheet'); return 1; }
-  var knitBtn = Array.prototype.filter.call(sheet.querySelectorAll('.craft-seg button'), function (b) { return /knit/i.test(b.textContent); })[0];
+  var knitBtn = Array.prototype.filter.call(sheet.querySelectorAll('.craft-seg button'), function (b) { return new RegExp(qs.craft || 'knit', 'i').test(b.textContent); })[0];
   if (knitBtn) knitBtn.click(); else say('no Knitting button in the craft picker');
   await sleep(150);
   var input = await until(function () { var i = sheet.querySelector('.new-pdf:not(.new-craft-pdf) input[type=file]'); return i; }, 3000);
@@ -354,14 +355,29 @@ async function walk(w) {
     App.render();
     await sleep(60);
     say('\n=== PART ' + pi + ' ' + part.name + ' (target ' + (part.targetRows || '-') + ')');
+    // &lines=1: the part's lines as the store has them (kind, row, stretch end), for reading the screen against
+    if (qs.lines) { var ls0 = []; try { ls0 = S.linesFor(part); if (ls0 && !Array.isArray(ls0)) ls0 = ls0.lines; } catch (e) { ls0 = []; } (ls0 || []).forEach(function (l) { say('  LINE ' + l.kind + ' r' + l.row + (l.consumed ? ' consumed' : '') + (l.stretch ? ' stretch(endCount=' + l.stretch.endCount + ',shaping=' + l.stretch.shaping + ')' : '') + (l.until ? ' until=' + JSON.stringify(l.until).slice(0, 80) : '') + ' : ' + String(l.text).slice(0, 90)); }); }
     var shown = 0, prev = '';
     for (var step = 0; step < maxRows; step++) {
       var prt = S.activePart(S.project(p.id));
       if (prt.id !== part.id) break;
       var line = rowDump(d);
+      // &info=1: what the store says about this row (lineInfo / chartInfo), for comparing with the screen
+      if (qs.info) {
+        var Wi = S.repeatInfo(prt).patternRow, lI = null, cI = null;
+        try { lI = S.lineInfo(prt, Wi); } catch (e) { lI = 'threw ' + e.message; }
+        try { cI = S.chartInfo(prt); } catch (e) { cI = 'threw ' + e.message; }
+        var lk = null; try { var lf = S.lineForRow(prt, Wi); lk = lf ? (lf.kind || '-') + (lf.stretch ? '+stretch' : '') : null; } catch (e) { lk = 'threw'; }
+        var ct = null; try { ct = S.currentTarget(prt); } catch (e) { ct = 'threw'; }
+        var uiS = ''; try { var u0 = S.untilInfo(prt), s0 = S.stretchInfo(prt); uiS = ' until=' + JSON.stringify(u0) + ' stretch=' + JSON.stringify(s0 && { ends: s0.ends, endCount: s0.endCount, estimate: s0.estimate, shaping: s0.shaping, open: s0.open }); } catch (e) { uiS = ' until threw ' + e.message; }
+        line += ' INFO W' + Wi + ' kind=' + lk + ' target=' + ct + uiS + ' li=' + JSON.stringify(lI && typeof lI === 'object' ? { k: lI.k, n: lI.n, pattern: lI.pattern, cycle: lI.cycle, of: lI.of, step: lI.step, via: !!lI.via } : lI) +
+          ' chi=' + JSON.stringify(cI && typeof cI === 'object' ? { name: cI.name, row: cI.row, of: cI.of, text: cI.text, src: cI.textSource, seq: cI.seq } : cI);
+      }
       // collapse identical rows apart from the row number
       var key = line.replace(/\d+/g, '#');
-      if (key !== prev || qs.all) { say(line); shown++; } else say('  …same');
+      // &from=N: say nothing before the part's row N (the lace shawl's end border, rows 249-266)
+      var quiet = qs.from && step + 1 < Number(qs.from);
+      if (quiet) { /* walked, not said */ } else if (key !== prev || qs.all) { say(line); shown++; } else say('  …same');
       prev = key;
       total++;
       // &alt=1: answer "Which …?" with the second option, show it, then Undo from the toast (as a maker would)
@@ -403,7 +419,39 @@ async function walk(w) {
         var m = /≈ (\d+) (?:rows?|rnds?) in all/.exec(tt), rm = /(\d+)(?:st|nd|rd|th) of this stretch|stretch: (?:row|rnd) (\d+)/i.exec(tx(d.getElementById('pattern-line-tag')));
         if (rm) rm = [rm[0], rm[1] || rm[2]];
         var want = endAfter || (m ? Number(m[1]) : 6);
-        if (rm && Number(rm[1]) >= want) { say('  [tap ' + tx(go) + ']'); go.click(); await sleep(60); continue; }
+        if (rm && Number(rm[1]) >= want) {
+          say('  [tap ' + tx(go) + ']'); go.click(); await sleep(150);
+          // "End on a wrong-side (WS) row?": a knitter knits one more row, then ends it
+          var ask = d.querySelector('dialog[open]');
+          var more = ask && Array.prototype.filter.call(ask.querySelectorAll('button'), function (b) { return tx(b) === 'One more row first'; })[0];
+          if (!more) continue;
+          say('  ASKED: ' + tx(ask).slice(0, 160) + ' [tap One more row first]');
+          more.click(); await sleep(150);
+          if (walk.oneMore === part.id + ':' + prt.row) { say('  (asked twice on one row)'); break; }
+          walk.oneMore = part.id + ':' + prt.row;
+        }
+      }
+      // round 3: a step before row 1 (the cast-on; a prose part's first sentences) is "Done", not +;
+      // a + tapped there first must count nothing
+      var preD = d.querySelector('#screen-project .knit-extra:not(.work-hint) .knit-pre-done');
+      if (!preD && /^First · step/.test(tx(d.getElementById('pattern-line-tag')))) preD = d.querySelector('#screen-project .knit-extra:not(.work-hint) .knit-prose-done');
+      if (preD && vis(preD) && (walk.preN = (walk.preN || 0) + 1) < 80) {
+        if (!walk.preTried) {
+          walk.preTried = true;
+          var r0 = S.activePart(S.project(p.id)).row;
+          d.getElementById('row-plus').click(); await sleep(60);
+          say('  [tap + on a step] row ' + r0 + ' -> ' + S.activePart(S.project(p.id)).row + '; toast: ' + tx(d.querySelector('.toast')).slice(0, 140));
+        }
+        say('  [tap ' + tx(preD) + ']'); preD.click(); await sleep(80);
+        // &undoStep=1 (round 5): the step-done toast's Undo, once: what it says it undid
+        if (qs.undoStep && !walk.undoTried) {
+          walk.undoTried = true;
+          var tsts = d.querySelectorAll('.toast');
+          say('  STEP TOAST: ' + Array.prototype.map.call(tsts, tx).join(' | ').slice(0, 240));
+          var ub = Array.prototype.filter.call(d.querySelectorAll('.toast button'), function (b) { return /^Undo$/.test(tx(b)); }).pop();
+          if (ub) { ub.click(); await sleep(120); say('  [tap Undo] toasts now: ' + Array.prototype.map.call(d.querySelectorAll('.toast'), tx).join(' | ').slice(0, 300)); say('  AFTER UNDO: ' + rowDump(d)); } else say('  (no Undo in the step toast)');
+        }
+        step--; continue;
       }
       var plus = d.getElementById('row-plus');
       if (!plus || plus.disabled || !vis(plus)) { say('  (no + button)'); break; }

@@ -400,6 +400,897 @@
     return any ? out : null;
   }
 
+  /*
+   * wave M (knit-engine, Knitting 3): a stitch pattern the document spells out
+   * under its own heading - "Pattern Two: (Diamond One)" / "(multiple of 20
+   * stitches)" / "Row 1: ..." ... "Repeat Rows 1-28 for Pattern." (Japanese
+   * lace shawl) - is a NAMED pattern the pieces work by name ("Repeat Diamond
+   * Pattern One Twice", "Continue to follow Border Pattern until last Row (Row
+   * 18)"). Kept with the panels (`named: true`, head "Diamond One (multiple of
+   * 20 sts)"), carried into the parts that name it as one guide line
+   * "Diamond One (multiple of 20 sts): Row 1: ... | Row 2: ... | ...".
+   */
+  var NAMED_HEAD_RE = /^pattern\s+[a-z0-9]+\s*:\s*\(\s*([A-Za-z][A-Za-z0-9\s]{1,40}?)\s*\)\s*$/i;
+  var NAMED_MULT_RE = /^\(\s*multiple\s+of\s+(\d+)\s+(?:sts?|stitches)\b[^)]*\)\.?\s*$/i;
+  var NAMED_GUIDE_RE = /^([A-Za-z][A-Za-z0-9 ]{1,40}?)\s*\(\s*multiple\s+of\s+(\d+)\s+(?:sts?|stitches)\s*\)\s*:\s*(\S.*\|.*)$/i;
+  var NAMED_PAT_ROW_RE = /^(?:rows?|rnds?|rounds?)\s+(\d+)(?:\s*[-–‐]\s*(\d+))?\s*(?:\([^)]*\))?\s*:\s*(.*)$/i;
+
+  function collectNamedPatterns(raws, out) {
+    out = out || {};
+    var any = false;
+    for (var i = 0; i < raws.length; i++) {
+      var h = NAMED_HEAD_RE.exec(String(raws[i]).trim());
+      if (!h) continue;
+      var mult = null, j = i + 1;
+      for (; j < raws.length && j <= i + 2; j++) {
+        var mm = NAMED_MULT_RE.exec(String(raws[j]).trim());
+        if (mm) { mult = int(mm[1]); break; }
+      }
+      if (!mult) continue;
+      var key = panelKey(h[1]);
+      if (out[key]) continue;
+      var rows = [], open = false;
+      for (var k = j + 1; k < raws.length && k <= j + 150; k++) {
+        var t = String(raws[k]).trim();
+        if (!t || /^===\s*page/i.test(t)) continue;
+        if (NAMED_HEAD_RE.test(t) || /^instructions\s*:?$/i.test(t)) break;
+        if (/^rep(?:eat)?\s+(?:rows?|rnds?|rounds?)\s+\d/i.test(t)) { rows.push(t); break; }
+        if (NAMED_PAT_ROW_RE.test(t)) { rows.push(t); open = !/[.)]\s*$/.test(t); continue; }
+        // a row wrapped over the next printed line ("Row 7: K1, yo, ... yo," / "[k2tog, yo] twice (14 sts).")
+        if (open && rows.length && /^[a-z\[(]/.test(t)) {
+          var last = rows[rows.length - 1];
+          if (last.slice(-t.length) !== t) rows[rows.length - 1] = last.replace(/\s+$/, '') + ' ' + t;
+          open = !/[.)]\s*$/.test(t);
+          continue;
+        }
+        open = false;
+      }
+      if (rows.filter(function (x) { return NAMED_PAT_ROW_RE.test(x); }).length < 2) continue;
+      out[key] = { width: mult, text: h[1].trim() + ' (multiple of ' + mult + ' sts)\n' + rows.join('\n'), named: true };
+      any = true;
+    }
+    return any || Object.keys(out).length ? out : null;
+  }
+
+  // the words that name a named pattern ("Diamond Pattern One" = "diamond one")
+  var NAMED_FILLER_RE = /^(?:pattern|patt?|stitch|st|the|of)$/i;
+  function namedWords(n) {
+    return String(n || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(function (w) { return w && !NAMED_FILLER_RE.test(w); });
+  }
+
+  /** A regex finding the pattern `key` named in a sentence ("Diamond Pattern One", "Diamond One", "Border Pattern" for "beginning border"). */
+  function namedRefRe(key) {
+    var ws = namedWords(key);
+    if (!ws.length) return null;
+    var fill = '(?:\\s+(?:pattern|patt?|stitch))?\\s+';
+    var full = ws.join(fill);
+    var alts = [full];
+    // ...its last word(s) with "Pattern" after them: "Border Pattern"
+    for (var s = 1; s < ws.length; s++) alts.push(ws.slice(s).join(fill) + '\\s+(?:pattern|patt?)\\b');
+    return new RegExp('\\b(?:' + alts.join('|') + ')\\b', 'gi');
+  }
+
+  /** The key of the named pattern a phrase names, or null. */
+  function namedDefFor(defs, phrase) {
+    if (!defs) return null;
+    var w = namedWords(phrase).join(' ');
+    if (!w) return null;
+    var hit = null;
+    Object.keys(defs).forEach(function (k) {
+      if (hit || !defs[k] || !defs[k].named) return;
+      var kw = namedWords(k).join(' ');
+      if (kw === w || kw.slice(-(w.length + 1)) === ' ' + w) hit = k;
+    });
+    return hit;
+  }
+
+  /** A named pattern's rows: { n, body: [null, text of row 1, ...] } (bodies without "Row N:" and the count), or null. */
+  function namedDefRows(def) {
+    if (!def || !def.text) return null;
+    if (def._rows !== undefined) return def._rows;
+    var body = [], n = 0, refs = [];
+    var keeps = def.width >= 1;   // (wave M) every written row prints the repeat's own count
+    def.text.split('\n').slice(1).forEach(function (t) {
+      var m = NAMED_PAT_ROW_RE.exec(String(t).trim());
+      if (!m) {
+        var rp = /^rep(?:eat)?\s+(?:rows?|rnds?|rounds?)\s+1\s*[-–‐]\s*(\d+)\s+for\s+(?:the\s+)?pat/i.exec(String(t).trim());
+        if (rp && int(rp[1]) > n) n = int(rp[1]);
+        return;
+      }
+      var a = int(m[1]), b = m[2] ? int(m[2]) : a, tx = m[3].replace(/\s*\(\s*\d+\s*(?:sts?|stitches)\s*\)\s*\.?\s*$/i, '').trim();
+      if (!(a >= 1) || b < a || b > 200) return;
+      var rr = /^rep(?:eat)?\s+(?:rows?|rnds?|rounds?)\s+(\d+)\s*[-–‐]\s*(\d+)\s*\.?$/i.exec(tx);
+      var pc = /\(\s*(\d+)\s*(?:sts?|stitches)\s*\)\s*\.?\s*$/i.exec(m[3]);
+      if (!rr && (!pc || int(pc[1]) !== def.width)) keeps = false;
+      for (var r = a; r <= b; r++) {
+        if (rr) refs.push({ r: r, from: int(rr[1]), to: int(rr[2]), a: a });
+        else body[r] = tx;
+      }
+      if (b > n) n = b;
+    });
+    refs.forEach(function (x) {
+      var span = x.to - x.from + 1;
+      if (span >= 1) body[x.r] = body[x.from + ((x.r - x.a) % span)] || null;
+    });
+    for (var q = 1; q <= n; q++) if (body[q] === undefined) body[q] = null;
+    def._rows = n >= 2 ? { n: n, body: body, keeps: keeps } : null;
+    return def._rows;
+  }
+
+  /** "Sl1, pm, * K14 * repeat ... pm, k1" works row `r` of the named pattern? (its words, inside the repeat) */
+  function namedRowMatches(def, r, text) {
+    var nr = namedDefRows(def);
+    var b = nr && nr.body[r];
+    if (!b) return false;
+    var norm = function (s) { return String(s).toLowerCase().replace(/[–‐]/g, '-').replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim(); };
+    return norm(text).indexOf(norm(b).replace(/\.$/, '')) >= 0;
+  }
+
+  /**
+   * wave M (knit-engine, Knitting 3): the rows a part works from a named
+   * pattern, as blocks the store numbers (`Line.chart` = the pattern's rows,
+   * `Line.chartSeq` = several patterns in order). Only what the pattern makes
+   * sure: the rows printed before must be that pattern's own first rows, and a
+   * "So there are a total of 6 repeats of Diamond One, and 4 of Diamond Two"
+   * sentence must agree with the order read. Anything else stays as printed.
+   */
+  /**
+   * wave M (knit-engine, Knitting 5): "Next rnd: SM, beg at right of Lower Body
+   * chart, rep 6 sts of rnd 1 to end." then "Work even until 16 rnds of chart are
+   * complete." (Cascade colour yoke): the chart's repeat goes evenly round the
+   * stitches on the needles and the rounds after it are "even", so the count is
+   * the one it starts on. Only when all three hold (a repeat that divides the
+   * count, nothing that shapes in either line, "even" after it); else blank.
+   */
+  function chartRoundCounts(lines) {
+    var SHAPE = /\b(?:k2tog|p2tog|ssk|ssp|m1[lrp]?|yo|inc|dec|together|tog|psso|kfb|pfb|cdd|sk2p|bind|bo|cast|co)\b/i;
+    var prev = null, sec = null, keptLast = false;
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i];
+      if (!l || l.consumed) continue;
+      if (l.section !== sec) { sec = l.section; prev = null; }
+      // (wave M round 3, Red Heart hat "Hat (continued)") a part read on its own
+      // starts on the count the whole document gives it (opts.startCount): 74
+      if (prev === null && l.startFrom && l.startFrom.given && typeof l.prevCount === 'number' && l.prevCount > 0) prev = l.prevCount;
+      var t = String(l.text || '');
+      if (l.kind === 'row' && l.row >= 1 && /\bchart\b/i.test(t) && (l.count === null || l.count === undefined) && prev > 0) {
+        var rp = /\brep(?:eat)?\s+(\d+)\s+sts?\s+of\s+(?:rnd|round|row)\s+\d+\s+(?:to\s+end|around)\b/i.exec(t);
+        var nx = lines[i + 1];
+        if (rp && +rp[1] >= 1 && prev % +rp[1] === 0 && !SHAPE.test(t.replace(rp[0], '')) && nx && !nx.consumed &&
+            nx.section === l.section && nx.kind === 'repeat' && /\beven\b[^.]*\bchart\b/i.test(String(nx.text || '')) && !SHAPE.test(String(nx.text || ''))) {
+          l.count = l.computed = prev; l.countSource = 'computed';
+          if (nx.count === null || nx.count === undefined) { nx.count = nx.computed = prev; nx.countSource = 'computed'; }
+        }
+      }
+      // (knit-ux walk) "With MC, K 1 (1, 1, 2, 2, 2) rnd(s)." / "K 0 (2, ...) rnds.":
+      // plain rounds, nothing made or lost
+      if (l.kind === 'row' && l.row >= 1 && (l.count === null || l.count === undefined) && prev > 0 &&
+          /^(?:with\s+[A-Z]{1,3}\s*,\s*)?k(?:nit)?\s+\d+(?:\s*\([\d,\s]+\))?\s+(?:rnds?|rounds?)(?:\(s\))?\s*\.?\s*$/i.test(t)) {
+        l.count = l.computed = prev; l.countSource = 'computed';
+      }
+      // (knit-ux walk, Red Heart hat) "Row 1 (Right Side): K1 edge stitch, then work
+      // Row 1 of 1x1 Rib Pattern to last stitch, knit 1 edge stitch." / "Row 2 (Wrong
+      // Side): K1, purl all stitches to last stitch, k1.": nothing made or lost
+      if (l.kind === 'row' && l.row >= 1 && l.row === l.rowEnd && (l.count === null || l.count === undefined) && prev > 0 && !l.shortRow &&
+          !SHAPE.test(t.replace(/\bk\s?1\s+edge\s+st(?:itch)?\b/gi, '')) && !/\b(?:turn|wrap|w&t|bind|cast|pick)\b/i.test(t) &&
+          /\b(?:purl|knit)\s+all\s+(?:st(?:itche)?s|across)\b|\bwork\s+row\s+\d+\s+of\s+[^.]*\b(?:pattern|stitch)\b|\b(?:knit|purl)\s+across\b/i.test(t)) {
+        l.count = l.computed = prev; l.countSource = 'computed';
+      }
+      // (wave M round 3, colour yoke 42") "Next rnd, color rnd: SM, * K1 Y, K1 O;
+      // rep from * to end.": a colour round, nothing made or lost (170 on)
+      var body = t.replace(/^[^:]{0,40}:\s*/, '').replace(/^sm\s*,\s*/i, '');
+      if (l.kind === 'row' && l.row >= 1 && l.row === l.rowEnd && (l.count === null || l.count === undefined) && prev > 0 && !l.shortRow &&
+          /^\*\s*(?:[kp]\s?\d+\s+[A-Z]{1,3}\s*,?\s*)+;?\s*rep(?:eat)?\s+from\s+\*\s+(?:to\s+end|around)\s*\.?\s*$/i.test(body)) {
+        l.count = l.computed = prev; l.countSource = 'computed';
+      }
+      // "Rep the last rnd 2 (2, ...) more times." after a round that kept its count: so do they
+      if (l.kind === 'repeat' && (l.count === null || l.count === undefined) && prev > 0 && keptLast &&
+          /^rep(?:eat)?\s+(?:the\s+)?last\s+(?:rnd|round|row)\s+\d+(?:\s*\([\d,\s]+\))?\s+more\s+times\s*\.?\s*$/i.test(E.trimLine(t))) {
+        l.count = l.computed = prev; l.countSource = 'computed';
+      }
+      if (/^(?:setup|row|repeat)$/.test(l.kind)) {
+        var nv = typeof l.count === 'number' ? l.count : (l.row >= 1 ? null : prev);
+        keptLast = l.kind === 'row' && l.row >= 1 && l.row === l.rowEnd && nv !== null && nv === prev;
+        prev = nv;
+      }
+    }
+  }
+
+  /**
+   * wave M (knit-ux walk): "Next rnd, dec rnd (8 decs total) ... - 270 (302, ...)
+   * sts." / "Next round: SM, K to end." / "Rep the last 2 rnds 2 (3, ...) more
+   * times - 254 (278, ...) sts." (colour yoke raglan): each repeated round does
+   * what it did the first time - 294, 294, 286, 286, 278, 278 (it held 302 to
+   * the end). Only when every repeated round's count and the one before them are
+   * known and the worked-out end agrees with the printed total.
+   */
+  /**
+   * wave M (knit-ux walk): "Next rnd, inc rnd: ... - 46 (52, ...) sts." / "With MC,
+   * K for 6 (6, ...) more rnds, then rep inc row" / "on next rnd and every 7th
+   * (7th, ...) rnd after" / "until there are 64 (70, ...) sts." (colour yoke Sleeve
+   * Above Border): a schedule, not an open stretch - 6 plain rounds, then the
+   * increase round and every 7th after it until 70: rounds 2-64, each its count.
+   * Only when the increases come out whole.
+   */
+  function incScheduleRounds(lines) {
+    var ro = E.run().opts || {}, sz = typeof ro.size === 'number' ? ro.size : 0;
+    var rv = function (s) { var v = resolveSizes(String(s).replace(/(\d)(?:st|nd|rd|th)\b/gi, '$1'), { size: sz, count: E.sizeCount(), scope: E.run().scope || null }); return v.bad ? null : int(v.text); };
+    for (var i = 1; i + 2 < lines.length; i++) {
+      var a = lines[i], b = lines[i + 1], c = lines[i + 2], inc = lines[i - 1];
+      if (!a || !b || !c || !inc || a.consumed || b.consumed || c.consumed) continue;
+      var t = [a, b, c].map(function (x) { return E.trimLine(x.text); }).join(' ');
+      var m = /^with\s+[A-Z]{1,3}\s*,\s*k\s+(?:for\s+)?(\d+(?:\s*\([\d,\s]+\))?)\s+more\s+(?:rnds|rounds),\s*then\s+rep(?:eat)?\s+inc\s+r(?:ow|nd)\s+on\s+next\s+(?:rnd|round)\s+and\s+every\s+(\d+(?:st|nd|rd|th)?(?:\s*\([\d\w,\s]+\))?)\s+(?:rnd|round)\s+after\s+until\s+there\s+are\s+(\d+(?:\s*\([\d,\s]+\))?)\s+sts\.?$/i.exec(t);
+      if (!m || inc.kind !== 'row' || !(inc.row >= 1) || typeof inc.count !== 'number' || typeof inc.prevCount !== 'number') continue;
+      var P = rv(m[1]), Ev = rv(m[2]), T = rv(m[3]), C = inc.count, step = inc.count - inc.prevCount;
+      if (!(P >= 0) || !(Ev >= 1) || !(T > C) || !(step > 0) || (T - C) % step) continue;
+      var nInc = (T - C) / step, counts = [], cur = C, k;
+      for (k = 0; k < P; k++) counts.push(cur);
+      for (k = 0; k < nInc; k++) { if (k) for (var q = 1; q < Ev; q++) counts.push(cur); cur += step; counts.push(cur); }
+      if (counts.length > 400) continue;
+      // the three lines are one: the schedule, numbered on from the inc round
+      a.text = t; a.kind = 'row'; a.row = inc.row + 1; a.rowEnd = inc.row + counts.length;
+      a.counts = counts; a.countsFrom = a.row; a.countsComputed = true; a.schedule = true; a.count = T; a.computed = T; a.countSource = 'computed';
+      a.until = null; a.stretch = null; a.repeatOf = null; a.repeatFrom = null; a.repeatTo = null;
+      b.consumed = true; c.consumed = true;
+      for (var j = i + 3; j < lines.length && lines[j].section === a.section; j++) shiftFrom(lines[j], counts.length - 1, a.row);
+      return;
+    }
+  }
+
+  /**
+   * wave M (knit-ux walk): "Next row (RS): SM, K to center Back sts, ..., wrap and
+   * turn. (WS) P to 15 sts AFTER ..., wrap and turn. (RS) K to 30 sts ..., wrap and
+   * turn. ... K to end of rnd - 254 (278, ...) sts." (colour yoke Back Short Rows):
+   * six short rows, each its side, then the round - one row each (it was one row,
+   * "Short row 1 of 1").
+   */
+  /**
+   * wave M round 3 (knit-ux walk, saddle Sleeves): a set-up line "Increase 1 st
+   * at each end of the 5th row and every following 6 (5, 5) row, 13 (16, 17)
+   * times. 63 (71, 75) sts." whose start is the section's printed cast-on and
+   * whose arithmetic lands on the printed total -> the count of each row, or
+   * null (not proven: it stays a step, blank).
+   */
+  function scheduleRowsOf(lines, ix, endC) {
+    var L = lines[ix], t = E.trimLine(L.text);
+    if (/\buntil\b|\bmeasures?\b/i.test(t)) return null;
+    var N = '(\\d+(?:\\s*\\([\\d,\\s]+\\))?)';
+    var m = new RegExp('^(inc(?:rease)?|dec(?:rease)?)\\s+1\\s+st\\s+(?:at\\s+)?each\\s+(?:end|side)\\s+of\\s+(?:the\\s+)?' + N + '(?:st|nd|rd|th)?\\s+row\\s+and\\s+(?:then\\s+)?every\\s+(?:following\\s+)?' + N + '(?:st|nd|rd|th)?\\s+rows?\\s*,?\\s*' + N + '\\s+times\\s*[.,]', 'i').exec(t);
+    if (!m) return null;
+    var ro = E.run().opts || {}, sz = typeof ro.size === 'number' ? ro.size : 0;
+    var rv = function (s) { var v = resolveSizes(String(s), { size: sz, count: E.sizeCount(), scope: E.run().scope || null }); return v.bad ? null : int(v.text); };
+    var F = rv(m[2]), Ev = rv(m[3]), T = rv(m[4]), step = /^inc/i.test(m[1]) ? 2 : -2;
+    if (!(F >= 1) || !(Ev >= 1) || !(T >= 1)) return null;
+    var S = endC - step * (T + 1);
+    // the cast-on printed before it, in the same section
+    var co = null;
+    for (var b = ix - 1; b >= 0 && lines[b].section === L.section; b--) {
+      if (lines[b].consumed) continue;
+      var cm = /\b(?:CO|cast\s+on)\s*(\d+(?:\s*\([\d,\s]+\))?)\s+sts\b/i.exec(E.trimLine(lines[b].text));
+      if (cm) { co = rv(cm[1]); break; }
+    }
+    if (co !== S || !(S > 0)) return null;
+    var n = F + Ev * T;
+    if (n > 400) return null;
+    var out = [], cur = S;
+    for (var r = 1; r <= n; r++) {
+      if (r === F || (r > F && (r - F) % Ev === 0)) cur += step;
+      out.push(cur);
+    }
+    return cur === endC ? out : null;
+  }
+
+  /**
+   * wave M round 3 (knit-ux walk, saddle cardigan): a piece told in sentences
+   * ("CO 46 ... When piece measures 4", increase 1 st at side seam ... When
+   * armhole measures same as back, BO15 (17, 19) sts for shoulder."): the count
+   * each stretch is worked on, followed sentence by sentence from the cast-on.
+   * Only what the words prove: one increase or a bind-off of so many sts at the
+   * beginning of the next 2 rows; any other shaping ("and at the same time
+   * decrease ... 12 (14, 14) times") loses the count, and the stretches after
+   * it say no count (`stretch.shaping`) rather than carry the cast-on on.
+   * "BO 7 (7, 9) sts at beginning of next 2 rows." after a stretch is two rows
+   * (`proseRows`, kept as rows in a part the app offers as its sentences).
+   */
+  function proseRunCounts(lines) {
+    var ro = E.run().opts || {}, sz = typeof ro.size === 'number' ? ro.size : 0;
+    var rv = function (s) { var v = resolveSizes(String(s), { size: sz, count: E.sizeCount(), scope: E.run().scope || null }); return v.bad ? null : int(v.text); };
+    var SHAPE = /\b(?:inc(?:rease)?s?|dec(?:rease)?s?|bo|bind|cast\s+off|k2tog|ssk|m1|p2tog|skp)\b/i;
+    var ONE_INC = /^(?:and\s+)?inc(?:rease)?\s+1\s+st\s+(?:at\s+)?(each\s+(?:side|end)|(?:the\s+)?side\s+seam|(?:the\s+)?(?:beg|end)\s+of\s+(?:the\s+)?(?:row|rnd))\b/i;
+    var BO2 = /^BO\s*(\d+(?:\s*\([\d\s,]+\))?)\s+sts\s+at\s+(?:the\s+)?beg(?:inning)?\s+of\s+(?:the\s+)?next\s+2\s+rows\s*\.?\s*$/i;
+    // (a piece told in sentences only: no numbered rows of the pattern's own;
+    // its count runs on over its sub-headings, "Back:" / "Armhole:")
+    var numbered = {};
+    lines.forEach(function (l) {
+      if (l && !l.consumed && (l.kind === 'row' || l.kind === 'repeat') && !l.stretch && !l.schedule && !BO2.test(E.trimLine(l.text)) && !(l.until && l.until.kind === 'length')) numbered[l.section] = true;
+    });
+    var own = lines.filter(function (l) { return l && !l.consumed; });
+    if (!own.some(function (l) { return l.stretch && l.kind !== 'row' && !numbered[l.section]; })) return;
+    (function () {
+      var run = null, lost = false, maxRow = 0, afterStretch = false, afterBO = false, sec = null;
+      for (var i = 0; i < own.length; i++) {
+        var l = own[i], t = E.trimLine(l.text);
+        if (l.section !== sec) { sec = l.section; maxRow = 0; afterStretch = false; if (numbered[sec]) { run = null; lost = false; } }
+        if (numbered[sec]) continue;
+        if (!t || l.kind === 'header') continue;
+        if (l.row >= 1) maxRow = Math.max(maxRow, l.rowEnd >= l.row ? l.rowEnd : l.row);
+        var co = /^(?:CO|cast\s+on)\s*(\d+(?:\s*\([\d,\s]+\))?)\s+sts\b/i.exec(t);
+        if (co) { run = rv(co[1]); lost = false; afterStretch = false; continue; }
+        if (l.kind === 'setup' && !l.stretch) { if (typeof l.count === 'number' && /^setup\s+row\b/i.test(t) && run === null && !lost) run = l.count; continue; }
+        if (l.schedule && Array.isArray(l.counts)) { l.proseRows = true; run = l.counts[l.counts.length - 1]; afterStretch = false; continue; }
+        var bo = BO2.exec(t);
+        if (bo && afterStretch && (l.kind === 'note' || l.kind === 'row')) {
+          var n = rv(bo[1]);
+          l.kind = 'row'; l.row = maxRow + 1; l.rowEnd = maxRow + 2; maxRow += 2; l.proseRows = true;
+          l.until = null; l.stretch = null; l.repeatOf = null; l.repeatFrom = null; l.repeatTo = null;
+          if (run !== null && n > 0 && run - 2 * n > 0) {
+            l.counts = [run - n, run - 2 * n]; l.countsFrom = l.row; l.countsComputed = true;
+            run -= 2 * n; l.count = run; l.computed = run; l.countSource = 'computed'; l.prevCount = run + 2 * n;
+          } else { l.count = null; l.computed = null; l.counts = null; l.countSource = null; run = null; lost = true; }
+          afterStretch = false; afterBO = true;
+          continue;
+        }
+        afterStretch = false;
+        var wasBO = afterBO; afterBO = false;
+        // ("When back measures 14" (15, 16)" from beginning." - a length read
+        // into a sentence is the stretch it works, the bind-off rows after it)
+        if (!l.stretch && l.kind === 'note' && l.until && l.until.kind === 'length' && /^when\b/i.test(t) && BO2.test(E.trimLine((own[i + 1] || {}).text || ''))) {
+          var sid = 0;
+          lines.forEach(function (q) { if (q && q.stretch && q.stretch.id > sid) sid = q.stretch.id; });
+          l.stretch = { id: sid + 1, open: true, within: false, ends: l.until, onSts: null, count: null, endCount: null, shaping: false, approxRows: null, afterRow: maxRow, text: t };
+        }
+        if (l.stretch && l.stretch.open !== false) {
+          afterStretch = true;
+          // ("Continue in pattern as established until armhole measures 7" (8,
+          // 8.5)"." after the bind-off rows: the stretch on what they left, a
+          // sentence of its own - never a repeat of rows the piece has not got)
+          if (wasBO && l.kind === 'repeat' && !(l.row >= 1)) {
+            l.kind = 'note'; l.repeatOf = null; l.repeatFrom = null; l.repeatTo = null; l.repeatTimes = null; l.count = null; l.computed = null; l.countSource = null;
+          }
+          if (wasBO && run !== null && !/\bremaining\s+\d+\s+sts?\b/i.test(t)) { l.stretch.count = run; l.stretch.shaping = false; }
+          // (the armhole is measured from where it began, the bind-off: not the hem)
+          if (wasBO && /\buntil\s+(?:the\s+)?armholes?\s+measures?\b/i.test(t) && !/\bfrom\b/i.test(t) && l.until && l.until.kind === 'length') {
+            l.until.relative = true;
+            if (l.stretch.ends && typeof l.stretch.ends === 'object') l.stretch.ends.relative = true;
+          }
+          if (run === null) {
+            // (shaping the words do not count came before: no count, never the cast-on carried on)
+            if (lost && !(typeof l.stretch.count === 'number')) l.stretch.shaping = true;
+            continue;
+          }
+          if (/\bremaining\s+\d+\s+sts?\b/i.test(t) && typeof l.stretch.count === 'number') { run = l.stretch.count; continue; }
+          var tp = t.replace(/\([^)]*\)/g, '');
+          var mi = tp.search(/\bmeasures?\b/i), ci = mi >= 0 ? tp.indexOf(',', mi) : -1;
+          var tail = ci >= 0 ? tp.slice(ci + 1).trim() : '';
+          if (!(typeof l.stretch.count === 'number')) l.stretch.count = run;
+          if (!tail || !SHAPE.test(tail)) continue;
+          var oi = ONE_INC.exec(tail);
+          if (oi && !/\bevery\b|\btimes\b|\buntil\b|\bsame\s+time\b|\bdec/i.test(tail)) {
+            run += /^each/i.test(oi[1]) ? 2 : 1;
+            l.stretch.endCount = run;
+          } else {
+            // its words shape at its end in a way not counted here: no count
+            l.stretch.count = null; l.stretch.shaping = true; run = null; lost = true;
+          }
+          continue;
+        }
+        if (/^(?:bo|bind\s+off|cast\s+off)\s+all\b|\bon\s+(?:a\s+)?holder\b/i.test(t)) { run = null; continue; }
+        if (SHAPE.test(t) && run !== null) {
+          var oi2 = ONE_INC.exec(t);
+          if (oi2 && !/\bevery\b|\btimes\b|\buntil\b|\bsame\s+time\b|\bdec/i.test(t)) run += /^each/i.test(oi2[1]) ? 2 : 1;
+          else { run = null; lost = true; }
+        }
+      }
+    })();
+  }
+
+  /**
+   * wave M round 4 (knitter tester #2, #3, #9, #10): a repeat of rows that ends
+   * on a count, never a repeat that runs on for ever:
+   *  - "Repeat rows 1 & 2 until you have 18 stitches on each of needles 1 & 3
+   *    (This should be 14 rows.)" - the pattern says how many rows: rows 3-14
+   *    (it was a "work until 2½ in" stretch, a length borrowed from the foot);
+   *  - "Rep last 2 rnds to 48 sts ...", "Repeat rows 1 & 2 until all stitches have
+   *    been knit. End with 14 stitches.", "Rep last 2 rnds to 20 (20-24) sts.": a
+   *    stretch the knitter ends, which ends on that count (`stretch.endCount`).
+   *    The count while in it is not said (`stretch.shaping`): no number, never
+   *    the count before it carried on.
+   */
+  function repeatToCount(lines) {
+    var ro = E.run().opts || {}, sz = typeof ro.size === 'number' ? ro.size : 0;
+    var rv = function (s) { var v = resolveSizes(String(s), { size: sz, count: E.sizeCount(), scope: E.run().scope || null }); return v.bad ? null : int(v.text); };
+    var sid = 0;
+    lines.forEach(function (q) { if (q && q.stretch && q.stretch.id > sid) sid = q.stretch.id; });
+    for (var i = 0; i < lines.length; i++) {
+      var L = lines[i];
+      if (!L || L.consumed || L.kind !== 'repeat' || L.sizeSkip || !Array.isArray(L.repeatOf) || !L.repeatOf.length) continue;
+      var t = E.trimLine(L.text);
+      var sb0 = /\(\s*this\s+should\s+be\s+(\d+)\s+(?:rows|rnds|rounds)\s*\.?\s*\)/i.exec(t);
+      // (its rows are printed: a length glued on after them - "Foot: Knit until it is
+      // 2.5" shorter ..." - is the next part's, never this repeat's end)
+      if (sb0 && L.repeatTo === int(sb0[1]) && L.until && L.until.kind === 'length') {
+        L.until = null; L.stretch = null;
+        // ("18 stitches on each of needles 1 & 3" is a needle's count, not the round's: the toe said "Start with 18")
+        if (/\bon\s+each\b/i.test(t)) {
+          // (wave M round 6: nor the count of its last row - it said "of 18" on row 14)
+          L.count = null; L.computed = null; L.countSource = null; L.stitches = null;
+          L.counts = null; L.countsFrom = null; L.countsComputed = null; L.perNeedle = true;
+          L.countWhy = 'the pattern counts the stitches on each of some needles, not the round';
+        }
+        continue;
+      }
+      if (typeof L.repeatTo === 'number' && !L.stretch) continue;
+      var rs = L.repeatOf.slice().sort(function (a, b) { return a - b; });
+      if (rs.some(function (r, k) { return typeof r !== 'number' || (k && r !== rs[k - 1] + 1); })) continue;
+      var from = L.repeatFrom >= 1 ? L.repeatFrom : rs[rs.length - 1] + 1;
+      var sb = /\(\s*this\s+should\s+be\s+(\d+)\s+(?:rows|rnds|rounds)\s*\.?\s*\)/i.exec(t);
+      if (sb && /\buntil\b/i.test(t)) {
+        var N = int(sb[1]), span = N - (from - 1);
+        if (span >= rs.length && span % rs.length === 0 && N < 400) {
+          L.repeatFrom = from; L.repeatTo = N; L.repeatTimes = span / rs.length;
+          L.until = null; L.stretch = null; L.count = null; L.computed = null; L.countSource = null; L.printedRows = N;
+          continue;
+        }
+      }
+      var m = /^(?:rep(?:eat)?\s+(?:the\s+)?(?:last\s+\d+\s+(?:rows|rnds|rounds)|rows?\s+\d+\s*(?:&|and|-|–)\s*\d+))[^.]*?\b(?:to|until\s+(?:there\s+are|you\s+have)?)\s+(\d+(?:\s*\([\d,\s-]+\))?)\s+(?:sts|stitches)\b/i.exec(t);
+      var end = m ? rv(m[1].replace(/-/g, ', ')) : null;
+      if (!m && /\buntil\s+all\s+(?:the\s+)?(?:sts|stitches)\s+have\s+been\s+(?:knit|worked)\b/i.test(t)) {
+        var e2 = /\bend\s+with\s+(\d+)\s+(?:sts|stitches)\b/i.exec(t);
+        if (e2) end = int(e2[1]);
+      }
+      if (!(end > 0)) continue;
+      var u = { kind: 'count', value: end, unit: 'sts', endOn: null };
+      L.until = u; L.repeatTo = null;
+      if (!L.stretch) L.stretch = { id: ++sid, open: true, within: false, ends: u, onSts: null, count: null, endCount: end, shaping: true, approxRows: null, afterRow: from - 1, text: t };
+      else { L.stretch.open = true; L.stretch.ends = u; L.stretch.count = null; L.stretch.endCount = end; L.stretch.shaping = true; }
+      L.count = null; L.computed = null; L.countSource = null;
+    }
+  }
+
+  /**
+   * wave M round 4 (knitter tester #4, Fair Isle sock): "Next rnd: 1st needle: Knit
+   * to last 3 sts. K2tog. K1. 2nd needle: Knit." / "3rd needle: K1. Sl1. K1. psso.
+   * Knit to" / "end of needle.": the round goes on round the 3rd needle (only half
+   * the decreases were shown).
+   */
+  function needleWraps(lines) {
+    for (var i = 0; i + 1 < lines.length; i++) {
+      var L = lines[i];
+      if (!L || L.consumed || (L.kind !== 'row' && L.kind !== 'repeat') || !(L.row >= 1)) continue;
+      var t = E.trimLine(L.text);
+      var nm = /\b(\d)(?:st|nd|rd|th)\s+needle\s*:/gi, last = 0, mm;
+      while ((mm = nm.exec(t)) !== null) last = int(mm[1]);
+      if (!(last >= 1)) continue;
+      var N = lines[i + 1];
+      if (!N || N.consumed || N.kind !== 'note' || N.section !== L.section) continue;
+      var nt = E.trimLine(N.text), nx = new RegExp('^' + (last + 1) + '(?:st|nd|rd|th)\\s+needle\\s*:', 'i');
+      if (!nx.test(nt)) continue;
+      var add = [nt], used = [N];
+      for (var j = i + 2; j < lines.length && j <= i + 4 && !/\.\s*$/.test(add[add.length - 1]); j++) {
+        var M = lines[j];
+        if (!M || M.consumed || M.kind !== 'note' || M.section !== L.section) break;
+        var mt = E.trimLine(M.text);
+        if (!/^[a-z]/.test(mt) || mt.length > 60) break;
+        add.push(mt); used.push(M);
+        if (/\.\s*$/.test(mt)) break;
+      }
+      L.text = t + ' ' + add.join(' ');
+      used.forEach(function (x) { x.consumed = true; });
+    }
+  }
+
+  /**
+   * wave M round 5 (knitter tester #13): the last lines a part prints after its last
+   * numbered row are rows at its end, so the part is not "done" before them:
+   * "BO all sts.", "Bind off, weave in ends.", "With CC, work 1 brioche purl rnd
+   * (Round 1)." + "Knit 1 round and BO loosely.", "Change to T and continue rib as
+   * established for 2 rnds. BO in rib.", and a "Reserve Underarm Sts:" sentence.
+   * Only lines the pattern prints; the count is not given (it carries, or is blank).
+   */
+  function closingRows(lines) {
+    var CLOSE = /^(?:with\s+[A-Z]{1,3}\s*,\s*)?work\s+1\s+(?:brioche\s+)?(?:purl|knit)\s+(?:rnd|round|row)\b|^(?:knit|k)\s*1\s+(?:rnd|round|row)\s+and\s+(?:bo|bind\s+off)\b|^(?:bo|bind\s+off|cast\s+off)\s*(?:all\b|rem(?:aining)?\b|loosely\b|in\s+(?:rib|pat)|,\s*weave\b|\.)|^change\s+to\s+\w+\s+and\s+continue\s+(?:in\s+)?rib\b[^.]*\bfor\s+\d+\s+(?:rnds|rounds|rows)\b/i;
+    var last = Object.create(null);
+    lines.forEach(function (l, i) {
+      if (!l || l.consumed || l.sizeSkip) return;
+      var hi = Math.max(l.row >= 1 ? l.row : 0, l.rowEnd >= 1 ? l.rowEnd : 0, l.repeatTo >= 1 ? l.repeatTo : 0);
+      if (!(hi >= 1)) return;
+      if (l.kind === 'repeat' && !(l.row >= 1) && CLOSE.test(E.trimLine(l.text))) return;
+      var s = l.section || 0;
+      if (!last[s] || i > last[s].i) last[s] = { i: i, max: Math.max(hi, last[s] ? last[s].max : 0) };
+      else last[s].max = Math.max(last[s].max, hi);
+    });
+    Object.keys(last).forEach(function (s) {
+      var at = last[s].max, sec = lines[last[s].i].section;
+      var mk = function (L, text, n) {
+        L.kind = 'row'; L.text = text; L.row = at + 1; L.rowEnd = at + n; at += n;
+        L.count = null; L.computed = null; L.countSource = null; L.until = null; L.stretch = null;
+        L.repeatOf = null; L.repeatFrom = null; L.repeatTo = null; L.repeatTimes = null;
+        L.proseRows = true; L.closing = true;
+      };
+      for (var j = last[s].i + 1; j < lines.length; j++) {
+        var L = lines[j];
+        if (!L || L.sizeSkip || L.consumed) continue;
+        // ("Neckline Ribbing:" may open a section of its own, with no numbered row: it goes on)
+        if (L.section !== sec && last[L.section || 0]) break;
+        if (L.row >= 1) break;
+        // (a stretch not numbered yet - "Repeat rnds 1 & 2 until piece measures 17.5\"", "work in
+        // rnds of k2, P2 rib for ¾\"" - takes the next row, as the store numbers it)
+        if ((L.until || L.stretch) && !(L.row >= 1) && !CLOSE.test(E.trimLine(L.text))) { at += 1; continue; }
+        var t = E.trimLine(L.text);
+        if (L.kind === 'header') {
+          if (!/^reserve\b/i.test(t)) continue;   // ("Neckline Ribbing:" - its lines go on below)
+          // "Reserve Underarm Sts:" then its sentence over several lines
+          var parts = [], used = [];
+          for (var k = j + 1; k < lines.length && k <= j + 8; k++) {
+            var M = lines[k];
+            if (!M || M.consumed || M.kind !== 'note' || M.section !== L.section) break;
+            parts.push(E.trimLine(M.text)); used.push(M);
+            if (/\.\s*$/.test(parts[parts.length - 1])) break;
+          }
+          if (!used.length || !/\.\s*$/.test(parts[parts.length - 1]) || !/\b(?:holders?|waste\s+yarn)\b/i.test(parts.join(' '))) break;
+          mk(used[0], t.replace(/:\s*$/, '') + ': ' + parts.join(' '), 1);
+          for (var u = 1; u < used.length; u++) used[u].consumed = true;
+          j = j + used.length;
+          continue;
+        }
+        if (L.kind !== 'note' && !(L.kind === 'repeat' && !(L.row >= 1))) break;
+        // (a sentence carried on to the next line: "... for 2 rnds. BO" / "in rib.")
+        var N = lines[j + 1], tail = null;
+        if (N && !N.consumed && N.kind === 'note' && N.section === L.section && !/\.\s*$/.test(t) && /^[a-z]/.test(E.trimLine(N.text))) tail = E.trimLine(N.text);
+        if (!CLOSE.test(t)) continue;
+        var full = tail ? t + ' ' + tail : t;
+        var sp = /^(.*?\.)\s+((?:BO|bind\s+off|cast\s+off)\b.*)$/i.exec(full);
+        var nR = /\bfor\s+(\d+)\s+(?:rnds|rounds|rows)\b/i.exec(sp ? sp[1] : full);
+        var n = nR ? Math.min(20, int(nR[1])) : 1;
+        if (sp && tail) { mk(L, sp[1], n); mk(N, sp[2], 1); j++; }
+        else if (sp) { mk(L, full, n + 1); }
+        else { mk(L, full, n); if (tail) { N.consumed = true; j++; } }
+      }
+    });
+  }
+
+  function wrapTurnRows(lines) {
+    // "Back Short Rows: Note: these rows are worked to add additional length ..."
+    // is the heading and its note, not a row (it took row 10)
+    for (var h = 0; h < lines.length; h++) {
+      var H = lines[h];
+      if (!H || H.consumed || H.kind !== 'row' || !(H.row >= 1) || (H.rowEnd != null && H.rowEnd !== H.row)) continue;
+      if (!/^(?:[A-Z][a-z]+\s+)?short\s+rows\s*:\s*note\s*:/i.test(E.trimLine(H.text))) continue;
+      var r0 = H.row;
+      H.kind = 'note'; H.row = null; H.rowEnd = null; H.count = null; H.computed = null; H.shortRow = false;
+      for (var hj = h + 1; hj < lines.length && lines[hj].section === H.section; hj++) shiftFrom(lines[hj], -1, r0 + 1);
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var L = lines[i];
+      if (!L || L.consumed || L.kind !== 'row' || !(L.row >= 1) || (L.rowEnd != null && L.rowEnd !== L.row) || L.shortRows) continue;
+      var t = E.trimLine(L.text);
+      var segs = t.split(/\bwrap\s+(?:and|&)\s+turn\s*\.?/i);
+      var n = segs.length - 1;
+      if (n < 2 || n > 30) continue;
+      var sides = [];
+      for (var k = 0; k < n; k++) {
+        var sm = /\((rs|ws)\)/i.exec(segs[k]);
+        sides.push(sm ? sm[1].toLowerCase() : (sides.length ? (sides[sides.length - 1] === 'rs' ? 'ws' : 'rs') : null));
+      }
+      if (sides.some(function (x) { return !x; })) continue;
+      var tail = /\bk\s+to\s+end\s+of\s+(?:rnd|round|row)\b/i.test(segs[n]) ? 1 : 0;
+      var span = n + tail;
+      L.shortRow = true;
+      L.shortRows = sides.map(function (s, k) { return { n: k + 1, side: s, worked: null }; });
+      if (tail) L.shortRowsThen = 'round';
+      L.rowEnd = L.row + span - 1;
+      for (var j = i + 1; j < lines.length && lines[j].section === L.section; j++) shiftFrom(lines[j], span - 1, L.row + 1);
+    }
+  }
+
+  function repeatBlockCounts(lines) {
+    var byRow = {};
+    lines.forEach(function (l) { if (l && !l.consumed && l.kind === 'row' && l.row >= 1 && (l.rowEnd == null || l.rowEnd === l.row)) byRow[l.row] = l; });
+    lines.forEach(function (L) {
+      if (!L || L.consumed || L.kind !== 'repeat' || L.countsComputed || !Array.isArray(L.repeatOf) || !(L.repeatFrom >= 1) || !(L.repeatTo >= L.repeatFrom)) return;
+      var rs = L.repeatOf.slice().sort(function (a, b) { return a - b; });
+      if (!rs.length || rs.some(function (r, k) { return k && r !== rs[k - 1] + 1; })) return;
+      var before = byRow[rs[0] - 1], cs = rs.map(function (r) { return byRow[r] && typeof byRow[r].count === 'number' ? byRow[r].count : null; });
+      if (!before || typeof before.count !== 'number' || cs.indexOf(null) >= 0) return;
+      var d = cs.map(function (c, k) { return c - (k ? cs[k - 1] : before.count); });
+      if (d.every(function (x) { return x === 0; })) return;
+      var n = L.repeatTo - L.repeatFrom + 1, out = [], c = cs[cs.length - 1];
+      for (var k = 0; k < n; k++) { c += d[k % d.length]; out.push(c); }
+      if (c < 0 || (typeof L.count === 'number' && L.count !== c)) return;
+      L.counts = out; L.countsFrom = L.repeatFrom; L.countsComputed = true;
+    });
+  }
+
+  /**
+   * wave M (knit-ux walk): "Next rnd: with MC and size 7 circ needle, place NEW BEG" /
+   * "OF RND marker at beg of BACK, then K 85 ..." / ... / "(60, ...) Right sleeve
+   * sts to end - 278 (310, ...) sts." (colour yoke join): one sentence wrapped
+   * over notes; its total belongs to the round. Only for a numbered round with
+   * no count whose words run on (no full stop) into notes that end on a total.
+   */
+  function wrappedRowTotals(lines) {
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i];
+      if (!l || l.consumed || l.kind !== 'row' || !(l.row >= 1) || typeof l.count === 'number') continue;
+      if (/[.:;]\s*$/.test(String(l.text || '').trim())) continue;
+      for (var j = i + 1; j < lines.length && j <= i + 5; j++) {
+        var n = lines[j];
+        if (!n || n.consumed) continue;
+        if (n.kind !== 'note' || n.section !== l.section || n.row >= 1) break;
+        var nt = String(n.text || '').trim();
+        if (typeof n.count === 'number' && /[-–=]\s*\d+(?:\s*\([\d,\s]+\))?\s+sts?\.?\s*$/i.test(nt)) {
+          l.count = l.computed = n.count; l.countSource = n.countSource || 'explicit'; n.count = null;
+          // (wave M round 3) and its words: the round reads to its end (it was cut at
+          // "place NEW BEG", the rest under "1 line not turned into rows")
+          var tx = [String(l.text || '').trim()];
+          for (var q = i + 1; q <= j; q++) { if (lines[q] && !lines[q].consumed) { tx.push(String(lines[q].text || '').trim()); lines[q].consumed = true; } }
+          l.text = tx.join(' ');
+          break;
+        }
+        if (/\.\s*$/.test(nt)) break;
+      }
+    }
+    // (wave M round 3, lace shawl) "Cast on 114 stitches with long-tail cast-on.
+    // Begin Border" / "Pattern. Slip the first stitch of each row and continue":
+    // the cast-on's last sentence ends on the next line ("Pattern." was lost)
+    for (var c = 0; c + 1 < lines.length; c++) {
+      var C = lines[c], D = lines[c + 1];
+      if (!C || C.consumed || C.kind !== 'setup' || !D || D.consumed || D.kind !== 'note' || D.section !== C.section) continue;
+      var ct = String(C.text || '').trim(), dt = String(D.text || '').trim();
+      if (/[.:;!?)"”]\s*$/.test(ct) || !/\b[A-Z][a-z]+\s*$/.test(ct)) continue;
+      var dm = /^([A-Za-z]+(?:\s+[A-Za-z]+){0,2})\.\s+(?=[A-Z])/.exec(dt);
+      if (!dm) continue;
+      C.text = ct + ' ' + dm[1] + '.';
+      D.text = dt.slice(dm[0].length);
+    }
+    // (wave M round 3, colour yoke sleeve) "K until sleeve measures 16 (16, 16.5,
+    // ...)", or" / "to desired length, from CO edge.": the length's sentence
+    // wrapped; "from CO edge" is part of it (the estimate took no earlier part off)
+    for (var s = 0; s + 1 < lines.length; s++) {
+      var u = lines[s];
+      if (!u || u.consumed || !u.until || u.until.kind !== 'length' || u.kind === 'header') continue;
+      var ut = String(u.text || '').trim();
+      if (/[.:;]\s*$/.test(ut) || !/(?:,\s*or|,)\s*$/i.test(ut)) continue;
+      var w = lines[s + 1];
+      if (!w || w.consumed || w.kind !== 'note' || w.section !== u.section || w.until || typeof w.count === 'number') continue;
+      var wt = String(w.text || '').trim();
+      if (!/^[a-z]/.test(wt) || !/\.\s*$/.test(wt) || wt.length > 80) continue;
+      u.text = ut + ' ' + wt;
+      w.consumed = true;
+    }
+  }
+
+  /**
+   * wave M round 3 (colour yoke 42", Ribbing 2): "Rnds 1-2: SM, with color T, K1,
+   * * K2, P2; ..." / "Change to MC and rep last rnd until rib measures 1-1/2" ..." /
+   * "Next rnd, inc rnd: SM, with MC, K, inc 0 (6, ...) sts evenly spaced - 42 (48,
+   * ...) sts.": the rounds before the increase are worked on 48 - 6 = 42 (the
+   * sleeve's cast-on prints 5 numbers for 6 sizes, so it says none). Only back over
+   * lines in the same section that neither shape nor have a count, from the first
+   * numbered line on.
+   */
+  function countsBeforeEvenly(lines) {
+    var SHAPE = /\b(?:k2tog|p2tog|ssk|ssp|m1[lrp]?|yo|inc|dec|together|tog|psso|kfb|pfb|cdd|sk2p|bind|bo|cast|co|turn|wrap)\b/i;
+    var ro = E.run().opts || {}, sz = typeof ro.size === 'number' ? ro.size : 0;
+    for (var i = 1; i < lines.length; i++) {
+      var L = lines[i];
+      if (!L || L.consumed || L.kind !== 'row' || !(L.row >= 1) || typeof L.count !== 'number') continue;
+      var m = /\b(inc|dec)(?:rease)?\s+(\d+(?:\s*\([\d,\s]+\))?)\s+sts?\s+evenly\b[^.]*?[-–=]\s*\d+(?:\s*\([\d,\s]+\))?\s+sts?\b/i.exec(E.trimLine(L.text));
+      if (!m) continue;
+      var v = resolveSizes(m[2], { size: sz, count: E.sizeCount(), scope: E.run().scope || null });
+      if (v.bad || !(int(v.text) >= 0)) continue;
+      var before = L.count + (/^inc/i.test(m[1]) ? -1 : 1) * int(v.text);
+      if (!(before > 0)) continue;
+      var take = [], okB = true;
+      for (var j = i - 1; j >= 0; j--) {
+        var B = lines[j];
+        if (!B || B.consumed) continue;
+        if (B.section !== L.section || B.kind === 'header' || B.kind === 'setup') break;
+        if (B.kind === 'note') { if (B.stretch || (B.until && B.until.kind === 'length')) { okB = false; break; } continue; }
+        if (typeof B.count === 'number') { if (B.count !== before) okB = false; break; }
+        if (SHAPE.test(E.trimLine(B.text).replace(/\bwith\s+color\s+[A-Z]{1,3}\b/i, '').replace(/\bfrom\s+(?:the\s+)?(?:co|cast[\s-]+on)(?:\s+edge)?\b/ig, ''))) { okB = false; break; }
+        take.push(B);
+      }
+      if (!okB || !take.length || !take.some(function (B) { return B.row === 1; })) continue;
+      take.forEach(function (B) { B.count = B.computed = before; B.countSource = 'computed'; if (B.stretch && !(typeof B.stretch.count === 'number')) B.stretch.count = before; });
+      if (typeof L.prevCount !== 'number') L.prevCount = before;
+    }
+  }
+
+  function namedPatternSteps(lines, info) {
+    var defs = lines.panelDefs;
+    if (!defs || !Object.keys(defs).some(function (k) { return defs[k] && defs[k].named; })) return;
+    var secs = {};
+    lines.forEach(function (l) { if (l && typeof l.section === 'number') (secs[l.section] = secs[l.section] || []).push(l); });
+    Object.keys(secs).forEach(function (sk) {
+      var own = secs[sk];
+      // the rows printed so far in the part (1..k, in order)
+      var printed = function (upTo) {
+        var k = 0, ok = true, byRow = {};
+        own.forEach(function (l) {
+          if (own.indexOf(l) >= upTo || l.consumed) return;
+          if (l.kind === 'row' && l.row >= 1) {
+            for (var r = l.row; r <= (l.rowEnd >= l.row ? l.rowEnd : l.row); r++) { if (r !== k + 1) ok = false; byRow[r] = l; k = r; }
+          } else if (l.kind === 'repeat' && (l.row >= 1 || l.repeatFrom >= 1)) ok = false;
+          else if (l.chart && (l.chartSeq || l.namedStep)) ok = false;
+        });
+        return ok ? { k: k, byRow: byRow } : null;
+      };
+      var matchesFrom1 = function (def, pr) {
+        for (var r = 1; r <= pr.k; r++) if (!namedRowMatches(def, r, pr.byRow[r].text)) return false;
+        return true;
+      };
+      for (var i = 0; i < own.length; i++) {
+        var L = own[i];
+        if (!L || L.consumed || L.kind === 'header' || L.kind === 'setup') continue;
+        var t = E.trimLine(L.text).replace(/\bR\s+ow\b/g, 'Row');
+        // (1) "Continue to follow Border Pattern until last Row (Row 18), then
+        // decrease ... on Row 18 until 108 stitches remain."
+        var cm = /^(?:then\s+)?cont(?:inue)?\s+(?:to\s+(?:follow|work)\s+|working\s+|in\s+)(?:the\s+)?([A-Za-z][A-Za-z ]{1,40}?)\s+(?:until\s+(?:the\s+)?last\s+(?:row|rnd|round)\s*\(\s*(?:row|rnd|round)\s+(\d+)\s*\)|through\s+(?:row|rnd|round)\s+(\d+))/i.exec(t);
+        if (cm) {
+          var key = namedDefFor(defs, cm[1]), nr = key ? namedDefRows(defs[key]) : null, N = int(cm[2] || cm[3]);
+          var pr = printed(i);
+          if (key && nr && N === nr.n && pr && pr.k >= 1 && pr.k < N && matchesFrom1(defs[key], pr)) {
+            var rem = /\buntil\s+(\d+)\s+(?:sts?|stitches)\s+rem(?:ain)?s?\b/i.exec(t);
+            L.kind = 'note';
+            L.row = null; L.rowEnd = null; L.rowList = null;
+            L.repeatOf = null; L.repeatFrom = null; L.repeatTo = null; L.repeatTimes = null;
+            L.stretch = null; L.until = null;
+            L.count = rem ? int(rem[1]) : null;
+            L.countSource = rem ? 'explicit' : null;
+            L.computed = null;
+            L.chart = { name: defs[key].text.split('\n')[0].replace(/\s*\(\s*multiple\s+of[^)]*\)\s*$/i, '').trim(), row: pr.k + 1, rowEnd: N };
+            L.namedStep = { pattern: L.chart.name, from: pr.k + 1, to: N, of: N };
+            // the rows keep the count before them; the last ends on the printed one
+            L.blockCount = nr.keeps ? (rem ? 'last' : 'keep') : null;
+            // the part after it starts on what it leaves (108), not on the
+            // count before it: its carried "Start with" (when nothing else in
+            // this part prints a count after it)
+            if (rem) {
+              var li = lines.indexOf(L), later = false;
+              for (var q = li + 1; q < lines.length; q++) {
+                var ql = lines[q];
+                if (!ql || ql.consumed) continue;
+                if (ql.section === L.section) { if (typeof ql.count === 'number' && /^(?:setup|row|repeat)$/.test(ql.kind)) later = true; continue; }
+                if (!later && ql.startFrom && typeof ql.startFrom.count === 'number') {
+                  ql.startFrom = { count: int(rem[1]), sizes: null };
+                  if (typeof ql.prevCount === 'number') ql.prevCount = int(rem[1]);
+                }
+                break;
+              }
+            }
+          }
+          continue;
+        }
+        // (2) the order the patterns are worked in, a paragraph of notes
+        if (L.kind !== 'note' || L.chart) continue;
+        var para = [L], j = i + 1;
+        for (; j < own.length; j++) {
+          var nl = own[j];
+          if (!nl || nl.consumed) continue;
+          if (nl.kind !== 'note' || /^(?:bind|cast)\s+off\b/i.test(E.trimLine(nl.text)) || /chart\s*$/i.test(E.trimLine(nl.text))) break;
+          para.push(nl);
+          if (para.length > 16) break;
+        }
+        var text = para.map(function (x) { return E.trimLine(x.text); }).join(' ').replace(/\bR\s+ow\b/g, 'Row').replace(/\s+/g, ' ');
+        var seq = namedOrder(defs, text);
+        if (!seq) continue;
+        var pr2 = printed(i);
+        if (!pr2) continue;
+        var first = defs[seq[0].key];
+        if (pr2.k >= 1 && !(pr2.k < namedDefRows(first).n && matchesFrom1(first, pr2))) continue;
+        var segs = [];
+        seq.forEach(function (st, si) {
+          var n = namedDefRows(defs[st.key]).n, nm = defs[st.key].text.split('\n')[0].replace(/\s*\(\s*multiple\s+of[^)]*\)\s*$/i, '').trim();
+          var times = st.times;
+          var times = st.times, passFrom = 1;
+          if (si === 0 && pr2.k >= 1) {
+            // (the rows printed before are its first rows: the first time
+            // through goes on from there)
+            segs.push({ name: nm, row: pr2.k + 1, rowEnd: n, step: 1, passFrom: 1, passes: st.times });
+            times--; passFrom = 2;
+          }
+          if (times >= 1) {
+            var sg = { name: nm, row: 1, rowEnd: n, step: si + 1, passFrom: passFrom, passes: st.times };
+            if (times >= 2) sg.times = times;
+            if (typeof st.firstCount === 'number') sg.count = st.firstCount;
+            segs.push(sg);
+          }
+        });
+        if (!segs.length) continue;
+        L.text = text;
+        L.chart = { name: segs[0].name, row: segs[0].row, rowEnd: segs[0].rowEnd };
+        L.chartSeq = segs;
+        L.namedOrder = seq.map(function (st) { return { pattern: defs[st.key].text.split('\n')[0].replace(/\s*\(\s*multiple\s+of[^)]*\)\s*$/i, '').trim(), times: st.times }; });
+        // (every row of every pattern in it keeps its stitches: the count carries on)
+        L.blockCount = seq.every(function (st) { return namedDefRows(defs[st.key]).keeps; }) ? 'keep' : null;
+        L.count = null; L.countSource = null; L.computed = null; L.until = null; L.stretch = null;   // (its rows are the block's; the counts come from the store)
+        para.slice(1).forEach(function (x) { x.consumed = true; });
+        i = j - 1;
+      }
+    });
+  }
+
+  /**
+   * "Repeat Diamond Pattern One Twice, then Continue with Diamond Pattern Two,
+   * Repeat Diamond Pattern Two Twice, ... So There are a Total of 6 repeats of
+   * Diamond One, and 4 of Diamond Two. At the end of the Diamond Repeats, begin
+   * the Border Pattern, increasing ... for a total of 114 stitches on Row 1,
+   * then continue the Border Pattern for 18 Rows." -> [{ key, times, firstCount? }]
+   * or null when it is not sure.
+   */
+  function namedOrder(defs, text) {
+    var keys = Object.keys(defs).filter(function (k) { return defs[k] && defs[k].named && namedDefRows(defs[k]); });
+    if (!keys.length) return null;
+    var sentences = text.split(/\.\s+(?=[A-Z])/);
+    var totals = null, hits = [], merged = false;
+    var TIMES = { once: 1, twice: 2, thrice: 3, three: 3, four: 4, five: 5, six: 6 };
+    sentences.forEach(function (s) {
+      if (/\btotal\s+of\s+\d+\s+repeats?\b/i.test(s)) {
+        totals = {};
+        var tm, TR = /(\d+)\s+(?:repeats?\s+)?of\s+([A-Za-z][A-Za-z ]*?)(?=\s*(?:,|\band\b|\.|$))/gi;
+        while ((tm = TR.exec(s)) !== null) {
+          var tk = namedDefFor(defs, tm[2]);
+          if (!tk) { totals = false; return; }
+          totals[tk] = int(tm[1]);
+        }
+        return;
+      }
+      var found = [];
+      keys.forEach(function (k) {
+        var re = namedRefRe(k), m;
+        if (!re) return;
+        while ((m = re.exec(s)) !== null) found.push({ key: k, at: m.index, end: m.index + m[0].length });
+      });
+      found.sort(function (a, b) { return a.at - b.at || b.end - a.end; });
+      var last = -1;
+      found.forEach(function (f) {
+        if (f.at < last) return;   // (a shorter name inside a longer one)
+        last = f.end;
+        var after = s.slice(f.end, f.end + 160);
+        var tw = /^\s*(once|twice|thrice|(\d+|three|four|five|six)\s+times)\b/i.exec(after);
+        var rw = /^[^,;]*?\bfor\s+(\d+)\s+(?:rows?|rnds?|rounds?)\b/i.exec(after);
+        var fc = /^[^;]*?\bfor\s+a\s+total\s+of\s+(\d+)\s+(?:sts?|stitches)\s+on\s+(?:row|rnd|round)\s+1\b/i.exec(after);
+        var h = { key: f.key, times: tw ? (tw[2] ? (TIMES[tw[2].toLowerCase()] || int(tw[2])) : TIMES[tw[1].toLowerCase()]) : null,
+          rows: rw ? int(rw[1]) : null, firstCount: fc ? int(fc[1]) : null };
+        hits.push(h);
+      });
+    });
+    if (totals === false || hits.length < 1) return null;
+    // "Continue with Diamond Pattern Two, Repeat Diamond Pattern Two Twice" /
+    // "begin the Border Pattern ..., then continue the Border Pattern for 18
+    // Rows": one working of it, said twice
+    var seq = [];
+    hits.forEach(function (h) {
+      var p = seq[seq.length - 1];
+      if (p && p.key === h.key && p.times === null && p.rows === null) {
+        merged = true;
+        p.times = h.times; p.rows = h.rows;
+        if (p.firstCount === null) p.firstCount = h.firstCount;
+        return;
+      }
+      seq.push({ key: h.key, times: h.times, rows: h.rows, firstCount: h.firstCount });
+    });
+    for (var q = 0; q < seq.length; q++) {
+      var n = namedDefRows(defs[seq[q].key]).n;
+      if (seq[q].rows !== null) {
+        if (seq[q].times !== null || seq[q].rows % n !== 0) return null;
+        seq[q].times = seq[q].rows / n;
+      }
+      if (seq[q].times === null) seq[q].times = 1;
+      if (!(seq[q].times >= 1 && seq[q].times <= 40)) return null;
+    }
+    // the order is sure when the pattern's own total agrees, or nothing was merged
+    if (totals) {
+      var sum = {};
+      seq.forEach(function (x) { sum[x.key] = (sum[x.key] || 0) + x.times; });
+      var okT = Object.keys(totals).every(function (k) { return sum[k] === totals[k]; });
+      if (!okT) return null;
+    } else if (merged) return null;
+    if (seq.length < 2 && !totals) return null;
+    return seq;
+  }
+
   // expand(): the panels of the lines being expanded (see knitExpand)
   var CUR_PANELS = null, PANEL_DEPTH = 0;
   // expand(): garment rows since the row a repeat works again - a panel goes
@@ -1124,6 +2015,17 @@
     //     Adult Socks" -> 36 st, 40 st, 48 st
     var stm = /\b(\d{2,3})\s*\(\s*(\d{2,3}(?:\s*,\s*\d{2,3})+)\s*\)\s*(?:stitch|st)\b/i.exec(flat);
     if (stm && !best) best = [stm[1]].concat(stm[2].split(/\s*,\s*/)).map(function (v) { return v + ' st'; });
+    // (e) wave M (knit-engine, Knitting 9): "Directions are for sizes Small,
+    //     Medium, Large and X-Large." (Red Heart hat; it read "Size 1 ... 4"):
+    //     the sizes by their words, only when every one is a size word
+    if (!best) {
+      var dw = /\b(?:directions|instructions|pattern)\s+(?:are|is)\s+(?:written\s+)?for\s+(?:sizes?\s+)?([A-Za-z][A-Za-z\s,\/-]{3,80}?)\s*[.;(]/i.exec(flat);
+      if (dw) {
+        var wt = dw[1].replace(/\s+and\s+/gi, ', ').split(/\s*,\s*/).filter(Boolean);
+        var SW = /^(?:(?:x{1,3}|extra|2x|3x)[-\s]?)?(?:small|medium|large)$|^(?:x{0,3}s|m|x{0,3}l|\dx)$/i;
+        if (wt.length >= 2 && wt.length <= 8 && wt.every(function (x) { return SW.test(x.trim()); })) best = wt.map(function (x) { return x.trim(); });
+      }
+    }
     return best;
   }
 
@@ -1598,6 +2500,21 @@
       while ((mm = g.exec(u)) !== null) span += int(mm[1]);
       return { rest: u, span: Math.min(60, span) || 1 };
     }
+    // wave M (knit-engine, Knitting 5): "K 1 rnd, dec 2 (0, 4, 2, 0, 4) sts
+    // evenly spaced - 190 (210, ...) sts." between "Next rnd" rounds (Cascade
+    // colour yoke): one round that shapes, with its total - not a note
+    var k1 = /^(?:with\s+[A-Z]{1,3}\s*,\s*)?(?:k|knit|p|purl)\s+1\s+(?:rnd|round|row)\s*,\s*((?:and\s+)?(?:inc|dec)(?:rease)?\s+\d+(?:\s*\([\d,\s]+\))?\s+sts?\b[^.]*?\bevenly\b.*?[-–=]\s*\d+(?:\s*\([\d,\s]+\))?\s+sts?\.?)\s*$/i.exec(t);
+    if (k1 && !E.run().prose) return { rest: t, span: 1 };
+    // (wave M, knit-ux walk) "With MC, K 1 (1, 1, 2, 2, 2) rnd(s)." / "K 0 (2, 4,
+    // 4, 4, 4) rnds." between the yoke's rounds: that many plain rounds for
+    // the size picked (none for a 0: it stays a note)
+    var kn = !E.run().prose && /^(?:with\s+[A-Z]{1,3}\s*,\s*)?k(?:nit)?\s+(\d+(?:\s*\([\d,\s]+\))?)\s+(?:rnds?|rounds?)(?:\(s\))?\s*\.?\s*$/i.exec(t);
+    if (kn) {
+      var ro0 = E.run().opts || {};
+      var kv = resolveSizes(kn[1], { size: typeof ro0.size === 'number' ? ro0.size : 0, count: E.sizeCount(), scope: E.run().scope || null });
+      var kN = kv.bad ? null : int(kv.text);
+      if (kN >= 1 && kN <= 40) return { rest: t, span: kN };
+    }
     // a pattern written as prose (no row labels): "Change to 6 mm circular ndl,
     // k 1 rnd, while inc 8 sts evenly spaced = 56 sts.", "Knit 24 rounds, 2
     // pearl and 2 plain stitches alternately." (Gutenberg) - so many rounds
@@ -2000,9 +2917,15 @@
     var t = E.normUnicode(String(text || '')).replace(/(\d)\s+or\s+(\d)/g, '$1, $2')
       // (wave K) "rib for 3/4"" is three quarters of an inch, never 4" ("1 1/2""
       // with its whole number is read by NUM_SRC as before)
-      .replace(/(\d+\s)?\b(\d)\/(\d{1,2})(?=\s*(?:"|''|in(?:ch(?:es)?)?\b|cm\b))/g, function (all, whole, a, b) {
+      .replace(/(\d+[\s-])?\b(\d)\/(\d{1,2})(?=\s*(?:"|''|in(?:ch(?:es)?)?\b|cm\b))/g, function (all, whole, a, b) {
+        // (wave M, knit-ux: "1-1/2"" is one and a half inches, never ½ - colour yoke sleeve rib)
+        if (whole && /-$/.test(whole) && +b > 0 && +a < +b) return String(Math.round((parseInt(whole, 10) + +a / +b) * 1000) / 1000);
         return whole || !(+b > 0) ? all : String(Math.round((+a / +b) * 1000) / 1000);
-      });
+      })
+      // wave M (knit-engine, Knitting 9): "14" (15, 16)" from beginning" (Cascade
+      // saddle cardigan): the first size's inch mark in front of the others'
+      // list - one list, read as "14 (15, 16)"" (it took 14 for every size)
+      .replace(/(\d+(?:\.\d+)?)\s*"\s*(\(\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)+\s*\)\s*")/g, '$1 $2');
     // wave L (knit-engine): "AT THE SAME TIME, when work measures 7½ (8, 8½,
     // 8¾)" from garter rib, end on RS." / "When armhole measures 7"": the
     // length the knitter works to, as an "until"
@@ -2460,6 +3383,9 @@
     for (gi = 0; gi < raws.length; gi++) {
       var gm = GUIDE_LINE_RE.exec(String(raws[gi]).trim());
       if (gm) { guides[panelKey(gm[1])] = { width: int(gm[2]), text: gm[1] + ' (worked over ' + gm[2] + ' sts)\n' + gm[3].split(/\s+\|\s+/).join('\n') }; continue; }
+      // (wave M) a carried NAMED pattern: "Diamond One (multiple of 20 sts): Row 1: ... | ..."
+      var gn = NAMED_GUIDE_RE.exec(String(raws[gi]).trim());
+      if (gn) { guides[panelKey(gn[1])] = { width: int(gn[2]), text: gn[1] + ' (multiple of ' + gn[2] + ' sts)\n' + gn[3].split(/\s+\|\s+/).join('\n'), named: true }; continue; }
       kept.push(raws[gi]);
     }
     E.run().panels = collectPanels(raws);
@@ -2473,6 +3399,46 @@
       }
     }
     E.run().panelText = collectPanelText(raws, guides);
+    // (wave M, Knitting 3) the named stitch patterns ("Pattern Two: (Diamond One)")
+    E.run().panelText = collectNamedPatterns(raws, E.run().panelText || guides) || E.run().panelText;
+    // wave M (knit-engine, knit-ux walk of the Cascade colour yoke):
+    for (var cj = 0; cj < raws.length; cj++) {
+      var cs = String(raws[cj]).trim();
+      // (wave M round 3, saddle cardigan) a yarn's name left between two
+      // sentences of a piece ("K9 rows." / "Eco +" / "Change to larger
+      // needles."): the page's running head, no line of the piece
+      if (/^[A-Z][a-z]{1,12}\s*\+$/.test(cs) && cj > 0 && cj + 1 < raws.length && /[.:]\s*$/.test(String(raws[cj - 1]).trim()) && /^[A-Z]/.test(String(raws[cj + 1]).trim())) {
+        raws.splice(cj, 1); cj--; continue;
+      }
+      // (wave M round 3) "When back measures 14" (15, 16)" from beginning, BO 7
+      // (7 ,9) sts at beginning of next 2 rows.": the length, then two rows of
+      // their own (the part said "All rows done" with the bind-off still to do)
+      var wbo = /^(when\s+.{3,80}?\bmeasures?\b.{1,60}?)\s*,\s*(BO\s*\d+(?:\s*\([\d\s,]+\))?\s+sts\s+at\s+(?:the\s+)?beg(?:inning)?\s+of\s+(?:the\s+)?next\s+2\s+rows\s*\.?)\s*$/i.exec(cs);
+      if (wbo) { raws.splice(cj, 1, wbo[1] + '.', wbo[2]); cj++; continue; }
+      // "Next rnd, inc rnd: SM, with MC, K, inc 0 (6, 2, 8, 4, 4) sts" /
+      // "evenly spaced - 42 (48, ...) sts.": one round, its total on the
+      // wrapped line (the "6" of the increase was read as the count)
+      if (cj + 1 < raws.length && /\b(?:inc|dec)(?:rease)?\s+\d+(?:\s*\([\d,\s]+\))?\s+sts?\s*$/i.test(cs) &&
+          /^evenly\b[^.]*?[-–=]\s*\d+(?:\s*\([\d,\s]+\))?\s+sts?\.?\s*$/i.test(String(raws[cj + 1]).trim())) {
+        raws[cj] = cs + ' ' + String(raws[cj + 1]).trim().replace(/sts?\s*$/i, function (m) { return m + '.'; });
+        raws.splice(cj + 1, 1);
+        continue;
+      }
+      // "Rnds: 13-17: SM, ..." - the colon after "Rnds" is a typo of "Rnds 13-17:"
+      if (/^(rows?|rnds?|rounds?)\s*:\s*(\d+\s*[-–]\s*\d+\s*:)/i.test(cs)) {
+        cs = cs.replace(/\b(rows?|rnds?|rounds?)\s*:\s*(\d+\s*[-–]\s*\d+)/gi, '$1 $2');
+        // "... work Rnds 13-17 of Lower" / "Sleeve Chart, ...": the chart's name wrapped
+        var nx2 = cj + 1 < raws.length ? String(raws[cj + 1]).trim() : '';
+        if (/\bof\s+[A-Z][a-z]+\s*$/.test(cs) && /^[A-Z][a-z]+\s+chart\b/i.test(nx2)) { cs = cs + ' ' + nx2; raws.splice(cj + 1, 1); }
+        raws[cj] = cs;
+      }
+      // "Join Body and Sleeves:" opens the yoke, worked on all the pieces at
+      // once: its own part, named "Yoke" (the heading reads as an instruction)
+      if (/^join\s+(?:the\s+)?body\s+and\s+(?:the\s+)?sleeves\s*:?\s*$/i.test(cs) && !raws.some(function (x) { return /^yoke\s*:?\s*$/i.test(String(x).trim()); })) {
+        raws.splice(cj, 0, 'Yoke:');
+        cj++;
+      }
+    }
     // "...inc 10 (...) sts evenly around last rnd. 174 ( 192-" / "216-264-294-
     // 354) sts.": a size list broken over the wrap is one list, whatever kind
     // of line it ends
@@ -3149,6 +4115,23 @@
     if (typeof L.countsFrom === 'number') L.countsFrom += by;
   }
 
+  /**
+   * wave M round 3: move the rows numbered from `at` on by `by` - a numbered
+   * line, and an unnumbered "Rep the last rnd 2 more times" (its repeated rows
+   * and the rows it works), whose numbers were left behind before (colour yoke
+   * 42": it repeated round 44 as rounds 45-46, inside the chart).
+   */
+  function shiftFrom(L, by, at) {
+    if (!L || L.consumed) return;
+    if (L.row >= 1) { if (L.row >= at) shiftRows(L, by); return; }
+    if (!(L.repeatFrom >= at)) return;
+    var f = function (r) { return typeof r === 'number' && r >= at ? r + by : r; };
+    L.repeatFrom = f(L.repeatFrom);
+    if (typeof L.repeatTo === 'number') L.repeatTo = f(L.repeatTo);
+    if (L.repeatOf) L.repeatOf = L.repeatOf.map(f);
+    if (typeof L.countsFrom === 'number') L.countsFrom = f(L.countsFrom);
+  }
+
   function untilSpans(lines, info) {
     var g = null;
     try { g = E.gauge(info.text); } catch (e) { g = null; }
@@ -3442,7 +4425,7 @@
         var bounded = (l.kind === 'repeat' && (typeof l.repeatTo === 'number' && l.repeatTo >= l.repeatFrom && !l.repeatEstimated)) ||
           (l.counts && l.shapeRows) || (l.until && l.until.kind === 'rows');
         var ends = null;
-        if (!l.sizeSkip && !bounded && /^(?:repeat|note|setup|row)$/.test(l.kind) && (started || l.kind !== 'note') && (/\b(?:until|for|work|same\s+length)\b/i.test(t) ||
+        if (!l.sizeSkip && !bounded && !l.namedStep && !l.chartSeq && !l.schedule && /^(?:repeat|note|setup|row)$/.test(l.kind) && (started || l.kind !== 'note') && (/\b(?:until|for|work|same\s+length)\b/i.test(t) ||
             // (wave L) "AT THE SAME TIME, when work measures 7½"", "When armhole measures same as back"
             /^\s*(?:(?:and\s+)?at\s+the\s+same\s+time,?\s*)?(?:shape\s+[a-z]+(?:\s+and\s+[a-z]+)?\s+)?when\b[^.]{0,60}\bmeas(?:ures?)?\s+(?:\d|the\s+same|same)/i.test(t))) {
           try { ends = stretchEnds(l, t); } catch (e) { ends = null; }
@@ -3604,7 +4587,15 @@
         // "Panel Pat B (worked over 17 sts)." / "CABLE PANEL C (worked over 6
         // sts)." over the rows: a panel the pieces work, not a piece
         if (/\(\s*worked\s+over\s+\d+\s+(?:sts?|stitches)\s*\)/i.test(String(lb.text))) guide = true;
+        // (wave M, Knitting 3) "Pattern Two: (Diamond One)" / "(multiple of 20
+        // stitches)" over the rows: a named stitch pattern the pieces work
+        if (NAMED_HEAD_RE.test(E.trimLine(lb.text)) || NAMED_MULT_RE.test(E.trimLine(lb.text))) guide = true;
+        // (wave M, knit-ux walk) "Pattern Stitch" (saddle cardigan) / "Stockinette
+        // Stitch" (Red Heart hat) over two or four rows before any cast-on: the
+        // stitch the pieces work, not the first piece
+        if (s.rows <= 4 && /^(?:pattern\s+st(?:itch)?|stockinette(?:\s+st(?:itch)?)?|st(?:ockinette)?\s+st|garter\s+st(?:itch)?|seed\s+st(?:itch)?|moss\s+st(?:itch)?|rib(?:bing)?\s+(?:pattern|st(?:itch)?))\s*(?:\([^)]*\))?\s*:?\s*$/i.test(E.trimLine(lb.text))) guide = true;
       }
+      if (!guide && s.rows <= 4 && /^(?:pattern\s+st(?:itch)?|stockinette(?:\s+st(?:itch)?)?|garter\s+st(?:itch)?|seed\s+st(?:itch)?|moss\s+st(?:itch)?)$/i.test(String(s.name || '').trim())) guide = true;
       if (guide) { s.instrRows = 0; s.stitchGuide = true; }
     });
   }
@@ -4303,6 +5294,10 @@
         // count printed at the stretch's end is its END): no "Start with" from it
         if (workedBefore) return;
         if (!first || typeof first.startFrom.count !== 'number') return;
+        // (wave M, knit-ux walk) a part that joins the pieces ("Join Body and
+        // Sleeves:" - the colour yoke) starts on them all, never on the count
+        // the last piece ended on (it said "Start with 60", one sleeve)
+        if (/\bjoin\s+(?:the\s+)?(?:body|fronts?|back|pieces?)\s+and\s+(?:the\s+)?sleeves?\b/i.test(String(s.text).split('\n').slice(0, 4).join(' '))) return;
         // (wave L) a pick-up or cast-on the reader did not count sits between
         // that count and this part ("Gusset: Needle #1 ...: pick up and K12 ...
         // - 62 sts" after the heel's 14): the count is not known, never the 14
@@ -4311,6 +5306,11 @@
           if (!lb || lb.consumed || lb.sizeSkip) continue;
           if (typeof lb.count === 'number' && /^(?:setup|row|repeat)$/.test(lb.kind)) break;
           if (/\b(?:pick\s+up|picked\s+up|cast\s+on|co\s*\d)\b/i.test(String(lb.text))) return;
+          // (wave M round 4, knitter tester #7) "Slip last 12 sts of last rnd and knit
+          // first 12 sts of next rnd onto needle for heel": the heel flap is worked on
+          // part of the round, never on the whole round's 48; "Heel flap is worked back and
+          // forth on needle 2." (Basic Socks: it said "Start with 72", the whole sock)
+          if (/\b(?:onto|on\s+to)\s+(?:a\s+|the\s+|\d+\s+)?(?:needles?|holders?)\s+for\s+(?:the\s+)?(?:heel|instep)\b|\bfor\s+(?:the\s+)?(?:heel|instep)\s*[,.]|\bheel\s+(?:flap\s+)?(?:is\s+)?worked\s+(?:over|on)\b|\bdivide\b[^.]*\b(?:heel|instep)\b|\bheel(?:\s+flap)?\s+(?:is|will\s+be)\s+worked\s+back\s+and\s+forth\s+on\s+needles?\s+(?:#\s*)?\d/i.test(String(lb.text))) return;
         }
         var szs = first.startFrom.sizes, phrase = null;
         var groupSizes = sizesFor(s.group || null);
@@ -4404,6 +5404,20 @@
             var hm = /^(.*?\(\s*worked\s+over\s+\d+\s+(?:sts?|stitches)\s*\))/i.exec(head);
             if (hm && rows.length) s.text += '\n' + hm[1] + ': ' + rows.join(' | ');
           });
+          // (wave M, Knitting 3) ...and the NAMED patterns its words work
+          // ("Continue to follow Border Pattern", "Repeat Diamond Pattern One
+          // Twice"): one "Diamond One (multiple of 20 sts): ..." line each
+          var flat = s.text.replace(/\s+/g, ' ');
+          Object.keys(pdefs).forEach(function (k) {
+            var def = pdefs[k];
+            if (!def || !def.named || seen[def.text]) return;
+            var re = namedRefRe(k);
+            if (!re || !re.test(flat)) return;
+            var ls = def.text.split('\n');
+            if (flat.indexOf(ls[1]) >= 0) return;   // (the definition's own part)
+            seen[def.text] = true;
+            s.text += '\n' + ls[0] + ': ' + ls.slice(1).join(' | ');
+          });
         });
       }
     },
@@ -4486,6 +5500,23 @@
       // could not number at all (Cascade saddle cardigan "Back:", "Left Front:"
       // in prose) is offered as an unread part holding its text - never left out
       try { unreadPieces(out, lines); } catch (e4) { /* listing only */ }
+      // (wave M, knit-ux walk) "Pattern Stitch:" / "Row 1 (RS): Knit across row" /
+      // "Row 2 (WS): (K1, P1) across ..." ahead of prose pieces that cast on
+      // (Cascade saddle cardigan): the stitch they work, not the first part
+      try {
+        if (out.length >= 2 && out.slice(1).some(function (s) { return s && s.unread; })) {
+          var s0 = out[0];
+          var l0 = s0 && s0.lines ? s0.lines.filter(function (l) { return l && !l.consumed && E.trimLine(l.text); }) : [];
+          var rows0 = l0.filter(function (l) { return l.kind === 'row'; });
+          var head0 = null;
+          if (l0.length && lines) { for (var h0i = l0[0].index - 1; h0i >= 0 && h0i >= l0[0].index - 3; h0i--) { var hx = lines[h0i]; if (hx && E.trimLine(hx.text)) { head0 = E.trimLine(hx.text); break; } } }
+          if (!s0.name && rows0.length >= 1 && rows0.length <= 4 && !l0.some(function (l) { return l.kind === 'setup' || /\b(?:cast\s+on|co\s*\d)/i.test(String(l.text)); }) &&
+              (head0 && /^(?:pattern\s+st(?:itch)?|stockinette(?:\s+st(?:itch)?)?|garter\s+st(?:itch)?|seed\s+st(?:itch)?|moss\s+st(?:itch)?)\s*(?:\([^)]*\))?\s*:?$/i.test(head0) ||
+               l0.some(function (l) { return /^(?:pattern\s+st(?:itch)?|stockinette(?:\s+st(?:itch)?)?)\s*:?$/i.test(E.trimLine(l.text)); }))) {
+            out.splice(0, 1);
+          }
+        }
+      } catch (e5) { /* as offered */ }
       // (E12) a glossary's how-to ("Insert the left needle into stitch...",
       // Kitchener "Step 1 ...") is never a placing note
       try { dropGlossaryPlacement(out, lines); } catch (e3) { /* keep as is */ }
@@ -5083,6 +6114,15 @@
       untilSpans(lines, info);
       lines.rowsFromStart = patternStretches(lines, info);
       stitchGuideParts(lines, info);
+      // wave M (knit-engine, Knitting 3): rows worked from a named pattern
+      try { namedPatternSteps(lines, info); } catch (eN) { /* left as printed */ }
+      // wave M (knit-engine, Knitting 5): a colourwork chart round over the whole round, worked even
+      try { wrappedRowTotals(lines); } catch (eW) { /* left as read */ }
+      try { needleWraps(lines); } catch (eNW) { /* as read */ }
+      try { countsBeforeEvenly(lines); } catch (eB) { /* left as read */ }
+      try { chartRoundCounts(lines); } catch (eC) { /* left blank */ }
+      try { repeatBlockCounts(lines); } catch (eR) { /* as read */ }
+      try { wrapTurnRows(lines); } catch (eWT) { /* as read */ }
       // a prose pattern (no row labels anywhere) numbers no rows of its own in
       // some parts ("BACK AND FRONT: = 92 sts. Cont St-st in rnds until garment
       // meas 32 cm. ..."): a named part with a start and a stretch to work is
@@ -5285,7 +6325,89 @@
         }
       }
       // wave K (P1): open stretches and the phase of every line
+      try { incScheduleRounds(lines); } catch (eI) { /* as read */ }
       try { markStretches(lines); } catch (eS) { lines.stretches = []; }
+      // wave M (knit-ux walk): "... rep inc row ... until there are 64 (70, ...)
+      // sts." then "K until sleeve measures 16 ...": the second stretch is worked
+      // on the 70 the first one ended with (it said 52, the count before it)
+      try {
+        var prevSt = null;
+        for (var ps2 = 0; ps2 < lines.length; ps2++) {
+          var SL = lines[ps2];
+          if (!SL || SL.consumed) continue;
+          if (prevSt && SL.section !== prevSt.section) prevSt = null;
+          if (SL.stretch) {
+            // "Continue working remaining 11 sts for saddle shoulder ..." (one
+            // number, no size list): the stretch is on those 11
+            var rm2 = /\bremaining\s+(\d+)\s+sts?\b(?!\s*\()/i.exec(String(SL.text || ''));
+            if (rm2 && int(rm2[1]) >= 1) SL.stretch.count = int(rm2[1]);
+            var pu2 = prevSt && prevSt.until;
+            if (prevSt && !(pu2 && pu2.kind === 'count')) {
+              var ut2 = /\buntil\s+(?:there\s+are|you\s+have)\s+(\d+(?:\s*\([\d,\s]+\))?)\s+sts?\b/i.exec(String(prevSt.text || ''));
+              if (ut2) {
+                var ro2 = E.run().opts || {};
+                var uv2 = resolveSizes(ut2[1], { size: typeof ro2.size === 'number' ? ro2.size : 0, count: E.sizeCount(), scope: E.run().scope || null });
+                if (!uv2.bad && int(uv2.text) > 0) pu2 = { kind: 'count', value: int(uv2.text) };
+              }
+            }
+            if (pu2 && pu2.kind === 'count' && pu2.value > 0 && !(SL.stretch.count === pu2.value) && !/\b(?:inc|dec|k2tog|ssk|m1|bo|bind|cast|co)\b/i.test(String(SL.text || ''))) {
+              SL.stretch.count = pu2.value;
+              if (SL.stretch.onSts !== undefined && SL.stretch.onSts !== null) SL.stretch.onSts = pu2.value;
+            }
+            prevSt = SL;
+            continue;
+          }
+          if (typeof SL.count === 'number' && /^(?:setup|row|repeat)$/.test(SL.kind)) prevSt = null;
+        }
+      } catch (eP) { /* as marked */ }
+      // wave M (knit-ux walk): "Increase 1 st at each end of the 5th row and every
+      // following 6 (5, 5) row, 13 (16, 17) times. 63 (71, 75) sts." before row 1
+      // (saddle cardigan Sleeves, 37 cast on): 71 is where the increases END, worked
+      // inside the stretch after it, never row 1's count. The count is not known
+      // until they are done: blank, not 71.
+      try {
+        for (var sx = 0; sx < lines.length; sx++) {
+          var SX = lines[sx];
+          if (!SX || SX.consumed || SX.kind !== 'setup' || typeof SX.count !== 'number') continue;
+          // ("... BO7 (7, 9) sts at armhole edge and at the same time decrease 1 st" - the
+          // saddle Left Front: the 1 of the decrease is no count of the row; 1 is no total)
+          var stx = String(SX.text || '');
+          var bogus = SX.count <= 2 && !/[-=]\s*\d+(?:\s*\([\d,\s]+\))?\s+sts?\b/i.test(stx) && new RegExp('\\b(?:inc(?:rease)?|dec(?:rease)?)\\s+' + SX.count + '\\s+sts?\\b', 'i').test(stx);
+          if (!bogus && !/\b(?:inc(?:rease)?|dec(?:rease)?)\b[^.]*\bevery\s+(?:following\s+)?\d*\s*(?:\([\d,\s]+\)\s*)?(?:st|nd|rd|th)?\s*(?:other\s+)?(?:rows?|rnds?)\b[^.]*\b\d+(?:\s*\([\d,\s]+\))?\s+times\b/i.test(String(SX.text || ''))) continue;
+          var endC = SX.count;
+          // (wave M round 3, knit-ux walk) the schedule proven from the cast-on:
+          // "Increase 1 st at each end of the 5th row and every following 6 (5, 5)
+          // row, 13 (16, 17) times. 63 (71, 75) sts." after "CO35 (37,39) sts" -
+          // 37 + 2 + 2 x 16 = 71: rows 1-85, the count after each increase
+          var sched = bogus ? null : scheduleRowsOf(lines, sx, endC);
+          if (sched) {
+            SX.kind = 'row'; SX.row = 1; SX.rowEnd = sched.length; SX.counts = sched; SX.countsFrom = 1; SX.countsComputed = true;
+            SX.schedule = true; SX.count = endC; SX.computed = endC; SX.countSource = 'computed'; SX.stitches = null;
+            SX.until = null; SX.stretch = null;
+            for (var sz2 = sx + 1; sz2 < lines.length && lines[sz2].section === SX.section; sz2++) {
+              var SZ = lines[sz2];
+              if (SZ.consumed) continue;
+              shiftFrom(SZ, sched.length, 1);
+              if (SZ.stretch && (SZ.stretch.count === null || SZ.stretch.count === undefined || SZ.stretch.count === endC) && !(SZ.row >= 1 && SZ.kind === 'row')) {
+                if (sz2 === sx + 1 || !lines.slice(sx + 1, sz2).some(function (q) { return !q.consumed && (q.stretch || q.kind === 'row'); })) SZ.stretch.count = endC;
+              }
+            }
+            continue;
+          }
+          SX.shapedTo = endC; SX.count = null; SX.computed = null; SX.countSource = null; SX.stitches = null;
+          for (var sy = sx + 1; sy < lines.length; sy++) {
+            var SY = lines[sy];
+            if (!SY || SY.consumed) continue;
+            if (SY.section !== SX.section || SY.kind === 'setup' || SY.kind === 'header') break;
+            if (SY.count === endC) { SY.count = null; SY.computed = null; SY.countSource = null; if (SY.stitches === endC) SY.stitches = null; }
+            if (SY.stretch && SY.stretch.count === endC) SY.stretch.count = null;
+            if (SY.stretch || SY.row >= 1) break;
+          }
+        }
+      } catch (eX) { /* as read */ }
+      try { proseRunCounts(lines); } catch (eR) { /* as read */ }
+      try { repeatToCount(lines); } catch (eTC) { /* as read */ }
+      try { closingRows(lines); } catch (eCR) { /* as read */ }
       // wave L (tester W17): "pick up and knit ... 68 (72-...) sts." then "1st
       // rnd: *K1tbl. P1. Rep from * around." - the round's count IS printed, on
       // the line before it, and the round neither adds nor takes away: it is
@@ -5409,6 +6531,40 @@
             L.chart.row = pr0.chart.row + 1; L.chart.rowEnd = int(cu[1]);
             if (L.until && L.until.kind === 'rows') L.until.value = int(cu[1]) - pr0.chart.row;
             L.repeatOf = null;
+          }
+          // wave M (knit-ux walk): "Work even until Rnd 9 of chart is complete."
+          // after chart rnd 1 (colour yoke Lower Sleeve Border): chart rounds 2-9,
+          // and the rounds the reader numbered after it move on by as many
+          // ("Next rnd, inc rnd (shown as MC rnd 10 on chart)" is round 10, not 2).
+          // Only when that lands short of the next printed round ("Rnds 11-12").
+          var cr9 = !cu && /\buntil\s+(?:rnd|row|round)\s+(\d+)\s+of\s+(?:the\s+)?chart\s+(?:is|has\s+been)\s+(?:complete|worked)/i.exec(ltx);
+          if (cr9 && pr0 && pr0.kind === 'row' && pr0.row >= 1 && pr0.chart && pr0.chart.name === L.chart.name && pr0.chart.row >= 1 &&
+              int(cr9[1]) > pr0.chart.row && int(cr9[1]) < 400 && !(L.row >= 1)) {
+            var span9 = int(cr9[1]) - pr0.chart.row, moved = [], okMove = true;
+            for (var q9 = i + 1; q9 < lines.length; q9++) {
+              var M9 = lines[q9];
+              if (M9.consumed || M9.section !== L.section) break;
+              if (!(M9.row >= 1)) continue;
+              if (/^\s*(?:rows?|rnds?|rounds?)\s+\d/i.test(E.trimLine(M9.text))) { if (moved.some(function (x) { return x.row + span9 >= M9.row || (x.rowEnd || x.row) + span9 >= M9.row; })) okMove = false; break; }
+              moved.push(M9);
+            }
+            if (okMove) {
+              L.kind = 'repeat'; L.row = pr0.row + 1; L.rowEnd = pr0.row + span9; L.repeatOf = null; L.repeatFrom = null; L.repeatTo = null;
+              L.chart.row = pr0.chart.row + 1; L.chart.rowEnd = int(cr9[1]);
+              L.until = { kind: 'rows', value: span9, unit: /\brows?\b/i.test(cr9[0]) ? 'rows' : 'rnds', endOn: null };
+              moved.forEach(function (x) { shiftRows(x, span9); });
+            }
+          }
+        }
+        // (wave M, knit-ux walk) "Work even until 24 rnds of Lower Yoke Chart are
+        // complete." straight after its chart rnd 1: the chart named in full
+        var cuN = !(L.chart && L.chart.row >= 1) && L.kind === 'repeat' && /\buntil\s+(\d+)\s+(?:rnds?|rows?|rounds?)\s+of\s+(?:the\s+)?([A-Z][A-Za-z0-9 ]{0,24}?)\s+chart\s+(?:are|is|have\s+been)\s+(?:complete|worked)/i.exec(ltx);
+        if (cuN) {
+          var prN = null;
+          for (var pqN = i - 1; pqN >= 0; pqN--) { if (lines[pqN].consumed || !E.trimLine(lines[pqN].text)) continue; prN = lines[pqN]; break; }
+          if (prN && prN.kind === 'row' && prN.chart && prN.chart.row >= 1 && prN.chart.name.toLowerCase() === E.titleCase(cuN[2].toLowerCase()).toLowerCase() &&
+              int(cuN[1]) > prN.chart.row && int(cuN[1]) < 400) {
+            L.chart = { name: prN.chart.name, row: prN.chart.row + 1, rowEnd: int(cuN[1]) };
           }
         }
         var nm0 = /\b([A-Z][A-Za-z0-9]*(?:\s+[A-Z][A-Za-z0-9]*){0,3})\s+chart\b/.exec(ltx);
@@ -6059,6 +7215,12 @@
       var rs = resolveSizes(s, { size: size, count: sc || null, scope: opts.scope ? { indices: opts.scope } : null });
       if (rs.bad) return res;
       s = rs.text;
+      // (wave M round 4, knitter tester #8: saddle Left Front) "When side seams
+      // measures same as back, BO7 ... and at the same time decrease 1 st": the
+      // shaping comes when the length is reached, at the END of the stretch the
+      // sentence opens - never from its first row (it showed "Armhole bind off
+      // 1 of 1 · ≈ 38" on the stretch's first row). Not read: no card, no count.
+      if (/^\s*when\s+[^,.]{0,80}\b(?:measures?|is\s+the\s+same|same\s+(?:length\s+)?as|as\s+long\s+as)\b[^,.]{0,60},/i.test(s)) return res;
       var untilM = /\buntil\s+(?:there\s+are\s+)?(\d+)\s*(?:sts?|stitches)\b/i.exec(s);
       var totM = /[-–—.]\s*(\d+)\s*(?:sts?|stitches)\s*(?:rem(?:ain(?:s|ing)?)?)?\s*\.?\s*$/i.exec(s);
       var parts = s.replace(/\buntil\s+(?:there\s+are\s+)?\d+\s*(?:sts?|stitches)\b[^,.;]*/i, '').replace(/,?\s*taking\s+inc[^.]*\./i, '.')
@@ -6554,6 +7716,7 @@
       var n = sizeCount >= 2 ? Math.min(12, Math.floor(sizeCount)) : 1;
       var want = (partTexts || []).map(function () { return null; });
       var firsts = [];   // per part, per size: the first line's key, or false (casts on itself)
+      var seconds = [];  // per part, per size: the next row's key (to tell two places with the same first row apart)
       var carries = [];  // may the count come from the section before (a part that goes on from it)?
       (partTexts || []).forEach(function (pt0, i) {
         var pt = pt0 && typeof pt0 === 'object' ? pt0.text : pt0;
@@ -6564,12 +7727,15 @@
         carries[i] = !!(pt0 && typeof pt0 === 'object' && (pt0.continues ||
           /\(continued|^(?:shape|divide|dividing|separate|joining|join)\b|^(?:left|right)?\s*(?:neck|armhole|shoulder|raglan|yoke|crown|heel|gusset|instep|foot|toe|leg|turn\s+heel|heel\s+turn)s?(?:\s+shaping)?$/i.test(nm)) &&
           !pt0.refBlock);
-        firsts[i] = [];
+        firsts[i] = []; seconds[i] = [];
         for (var s = 0; s < n; s++) {
           var own = Knits.parse(String(pt || ''), { size: s, sizeCount: n >= 2 ? n : undefined });
           var first = null;
           for (var a = 0; a < own.length; a++) if (own[a].kind === 'row' || own[a].kind === 'setup') { first = own[a]; break; }
           firsts[i][s] = (!first || (first.kind === 'setup' && typeof first.count === 'number')) ? false : E.trimLine(first.text).slice(0, 60);
+          var second = null;
+          for (var a2 = first ? own.indexOf(first) + 1 : own.length; a2 < own.length; a2++) if (!own[a2].consumed && (own[a2].kind === "row" || own[a2].kind === "repeat")) { second = E.trimLine(own[a2].text).slice(0, 60); break; }
+          seconds[i][s] = second;
         }
       });
       for (var s2 = 0; s2 < n; s2++) {
@@ -6581,12 +7747,25 @@
           var d = doc[j];
           if (d.consumed) continue;
           var key = E.trimLine(d.text).slice(0, 60);
-          if (!(key in at)) at[key] = j;
+          (at[key] = at[key] || []).push(j);
         }
         firsts.forEach(function (f, i) {
           var key = f[s2];
           if (!key || !(key in at)) return;
-          var j0 = at[key], d0 = doc[j0], v = null;
+          // (wave M round 4, knitter tester #1: Boyfriend "Sleeves (continued)" opens on
+          // "1st row: (RS). K2. ssk. ..." - the same words as the first raglan row of the
+          // part before, where 57 was the count): the place whose next row is this
+          // part's next row too (two such places: no count; none: the first, as before)
+          var cands = at[key], j0 = cands[0];
+          if (cands.length > 1) {
+            var sk = seconds[i][s2], fit = !sk ? [] : cands.filter(function (jj) {
+              for (var q2 = jj + 1; q2 < doc.length; q2++) { var dq = doc[q2]; if (dq.consumed || !/^(?:row|repeat)$/.test(dq.kind)) continue; return E.trimLine(dq.text).slice(0, 60) === sk; }
+              return false;
+            });
+            if (fit.length > 1) return;
+            if (fit.length === 1) j0 = fit[0];
+          }
+          var d0 = doc[j0], v = null;
           // (the document's own carried prevCount crosses pieces too: only from
           // a line of this section, or of the one before for a part that goes on)
           var srcSec = null;
@@ -6607,6 +7786,14 @@
               if (typeof b.count === 'number' && /^(?:setup|row|repeat)$/.test(b.kind)) { v = b.count; break; }
               // (a cast-on / pick-up with no count, or a stretch that shapes, in between: not known)
               if (b.kind === 'setup' || (b.stretch && b.stretch.shaping)) break;
+            }
+          }
+          // (wave M round 4, knitter tester #7: a heel flap on half the sock's stitches -
+          // "Slip last 12 sts ... onto needle for heel" - is never on the whole round's count)
+          if (typeof v === 'number') {
+            for (var dv = j0 - 1; dv >= 0 && dv > kk; dv--) {
+              var dn = doc[dv];
+              if (dn && !dn.consumed && dn.kind !== 'row' && /\b(?:onto|on\s+to)\s+(?:a\s+|the\s+|\d+\s+)?(?:needles?|holders?)\s+for\s+(?:the\s+)?(?:heel|instep)\b|\bfor\s+(?:the\s+)?(?:heel|instep)\s*[,.]|\bheel\s+(?:flap\s+)?(?:is\s+)?worked\s+(?:over|on)\b|\bdivide\b[^.]*\b(?:heel|instep)\b|\bheel(?:\s+flap)?\s+(?:is|will\s+be)\s+worked\s+back\s+and\s+forth\s+on\s+needles?\s+(?:#\s*)?\d/i.test(E.trimLine(dn.text))) { v = null; break; }
             }
           }
           if (typeof v === 'number' && v > 0) { if (!want[i]) want[i] = []; want[i][s2] = v; }

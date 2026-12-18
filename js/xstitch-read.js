@@ -1145,7 +1145,9 @@
       function chromaAt(X, Y) { X = Math.max(0, Math.min(w - 1, Math.round(X))); Y = Math.max(0, Math.min(h - 1, Math.round(Y))); var o = (Y * w + X) * 4; return Math.max(d[o], d[o + 1], d[o + 2]) - Math.min(d[o], d[o + 1], d[o + 2]); }
       function colourC(k) { var s = span(e.t, e.b), c = 0; for (var i = 0; i < s.length; i++) if (chromaAt(lat.x0 + (k + 0.5) * px, lat.y0 + (s[i] + 0.5) * py) > 40) c++; return c >= s.length * 0.3; }
       function colourR(k) { var s = span(e.l, e.r), c = 0; for (var i = 0; i < s.length; i++) if (chromaAt(lat.x0 + (s[i] + 0.5) * px, lat.y0 + (k + 0.5) * py) > 40) c++; return c >= s.length * 0.3; }
-      var lim = maxGrow || 40, grew = { l: 0, r: 0, t: 0, b: 0 }, changed = true, guard = 0;
+      /* wave M: 40 squares, or twice the box (Pokemon br p4: a box of 51 x 18 squares stopped at
+         51 x 58 on a 51 x 84 grid); every step still needs the grid to go on */
+      var lim = maxGrow || Math.max(40, 2 * Math.max(nx, ny)), grew = { l: 0, r: 0, t: 0, b: 0 }, changed = true, guard = 0;
       while (changed && guard++ < 400) {
         changed = false;
         /* in: the outermost square is not chart */
@@ -1223,11 +1225,12 @@
       var comp = new Int32Array(n).fill(-1), pieces = [], stk6 = [];
       for (i = 0; i < n; i++) {
         if (!st[i] || comp[i] >= 0) continue;
-        var pc = { n: 0, lined: 0, cells: [] }, id6 = pieces.length;
+        var pc = { n: 0, lined: 0, cells: [], x0: gw, x1: -1, y0: gh, y1: -1 }, id6 = pieces.length;
         comp[i] = id6; stk6.length = 0; stk6.push(i);
         while (stk6.length) {
           var c6 = stk6.pop(), cx6 = c6 % gw, cy6 = (c6 / gw) | 0;
           pc.n++; pc.lined += lined[c6]; pc.cells.push(c6);
+          if (cx6 < pc.x0) pc.x0 = cx6; if (cx6 > pc.x1) pc.x1 = cx6; if (cy6 < pc.y0) pc.y0 = cy6; if (cy6 > pc.y1) pc.y1 = cy6;
           for (var dy6 = -1; dy6 <= 1; dy6++) for (var dx6 = -1; dx6 <= 1; dx6++) {
             var nx6 = cx6 + dx6, ny6 = cy6 + dy6;
             if (nx6 < 0 || ny6 < 0 || nx6 >= gw || ny6 >= gh) continue;
@@ -1239,10 +1242,58 @@
       }
       var linedPieces = 0, linedCells = 0;
       for (i = 0; i < pieces.length; i++) if (pieces[i].lined >= pieces[i].n * 0.35) { linedPieces++; linedCells += pieces[i].n; }
+      var keyCol = 0;
       if (linedCells >= tot * 0.3 && linedCells < tot) {
         for (i = 0; i < pieces.length; i++) {
           if (pieces[i].lined >= pieces[i].n * 0.35) continue;
+          pieces[i].gone = true;
           for (var q6 = 0; q6 < pieces[i].cells.length; q6++) { st[pieces[i].cells[q6]] = 0; tot--; }
+        }
+        /* wave M (the robin at 2,000 px): a key table printed over the grid
+           has a column of colour swatches, each with its text (number, DMC
+           code, skeins) printed beside it. Most swatches go above (the grid
+           is not drawn round them), but a swatch whose table borders fall on
+           grid lines looks lined and stays, and that one swatch drags the
+           design's edge out over the whole key. A small piece is part of the
+           key only when both say so: its position (in line with four or more
+           swatches just left out: same left edge, same width, within 16 rows)
+           and its text (ink inside the unstitched squares beside it, where a
+           chart has blank fabric). Anything less stays stitched. */
+        var inkIn = function (x6, y6) {
+          var px0 = lat.x0 + x6 * lat.pitchX, py0 = lat.y0 + y6 * lat.pitchY, ink = 0, seen = 0;
+          var ix = Math.max(1, Math.round(lat.pitchX * 0.2)), iy = Math.max(1, Math.round(lat.pitchY * 0.2));
+          for (var yy6 = Math.round(py0) + iy; yy6 < Math.round(py0 + lat.pitchY) - iy; yy6++) {
+            for (var xx6 = Math.round(px0) + ix; xx6 < Math.round(px0 + lat.pitchX) - ix; xx6++) {
+              seen++; if (lumAt(d, w, h, xx6, yy6) < gl6 - 90) ink++;
+            }
+          }
+          return seen ? ink / seen : 0;
+        };
+        var textBeside = function (p) {
+          var hits = 0;
+          for (var y7 = p.y0; y7 <= p.y1; y7++) {
+            for (var x7 = p.x1 + 1; x7 <= Math.min(gw - 1, p.x1 + 8); x7++) {
+              if (!st[y7 * gw + x7] && assign[y7 * gw + x7] === fab && inkIn(x7, y7) >= 0.04) hits++;
+            }
+          }
+          return hits >= 2;
+        };
+        for (i = 0; i < pieces.length; i++) {
+          var p7 = pieces[i];
+          if (p7.gone || p7.n > 12 || p7.x1 - p7.x0 > 3) continue;
+          var inLine = 0, cy7 = (p7.y0 + p7.y1) / 2, cols7 = {}, nCol7 = 0;
+          for (var j7 = 0; j7 < pieces.length; j7++) {
+            var q7 = pieces[j7];
+            if (!q7.gone || q7.n > 12 || q7.x0 !== p7.x0 || q7.x1 !== p7.x1) continue;
+            if (Math.abs((q7.y0 + q7.y1) / 2 - cy7) > 16) continue;
+            inLine++;
+            /* a key's swatches are each a different thread: a column of one colour (dots, a border) is not a key */
+            var a7 = assign[q7.cells[0]];
+            if (!cols7[a7]) { cols7[a7] = 1; nCol7++; }
+          }
+          if (inLine < 4 || nCol7 < 4 || !textBeside(p7)) continue;
+          p7.gone = true; keyCol++;
+          for (q6 = 0; q6 < p7.cells.length; q6++) { st[p7.cells[q6]] = 0; tot--; }
         }
       }
       var sx0 = gw, sx1 = -1, sy0 = gh, sy1 = -1;
@@ -1275,6 +1326,7 @@
       for (i = 0; i < fx.length; i++) { if (fx[i] <= 6 && fl === null) fl = fx[i]; if (fx[i] >= gw - 6) fr = fx[i]; }
       for (i = 0; i < fy.length; i++) { if (fy[i] <= 6 && ft === null) ft = fy[i]; if (fy[i] >= gh - 6) fb = fy[i]; }
       var dbg = { fx: fx, fy: fy, ext: [sx0, sy0, sx1 + 1, sy1 + 1], fab: fabShare, lined: [linedN, tot] };
+      if (keyCol) dbg.keySwatches = keyCol;
       if (fl !== null && fr !== null && fr > fl + 6 && ft !== null && fb !== null && fb > ft + 6 && (fl !== 0 || ft !== 0 || fr !== gw || fb !== gh)) {
         var outN = outside(fl, ft, fr, fb);
         dbg.frame = [fl, ft, fr, fb, outN];
@@ -3057,6 +3109,17 @@
               smp.lab[q1 * 3] = tmpL[0]; smp.lab[q1 * 3 + 1] = tmpL[1]; smp.lab[q1 * 3 + 2] = tmpL[2];
               continue;
             }
+            /* wave M round 3 (Celebration Sampler border): a thin symbol that
+               the sampling dots land on more often than on the paper between
+               its strokes (a "#" in every other row, where the rows' phase
+               against the dots shifts) has the thread as its main colour and
+               the white paper as its "ink". Taking the ink there turned the
+               stitch into fabric. When the ink is the page's own white and the
+               main colour is a clear colour, the main colour is the thread. */
+            if (wn && pC > 18 && pL < 90) {
+              var iL = smp.inkLab[q1 * 3], ia = smp.inkLab[q1 * 3 + 1] - wa / wn, ib = smp.inkLab[q1 * 3 + 2] - wb / wn;
+              if (Math.abs(iL - wL / wn) < 6 && Math.sqrt(ia * ia + ib * ib) < 6) continue;
+            }
             smp.lab[q1 * 3] = smp.inkLab[q1 * 3]; smp.lab[q1 * 3 + 1] = smp.inkLab[q1 * 3 + 1]; smp.lab[q1 * 3 + 2] = smp.inkLab[q1 * 3 + 2];
           }
           /* ink means blend into the paper at their edges: forgive more */
@@ -3645,8 +3708,10 @@
               /* a symbol in every square that covers its middle (a filled heart,
                  a bold diamond): read the square from the band round the
                  symbol instead. A stitched X has thread in the middle and
-                 gaps at the sides, the other way about. */
-              if (r.style !== 'symbols-bw' && !r.smp.inkMode && Math.min(lat.pitchX, lat.pitchY) >= 9 &&
+                 gaps at the sides, the other way about. Wave M: from 8 px (at 8 px a
+                 JPEG's half-resolution colour mixed the symbol into the square: two
+                 close threads, 98.9 % of confetti squares right; from the band 99.97 %). */
+              if (r.style !== 'symbols-bw' && !r.smp.inkMode && Math.min(lat.pitchX, lat.pitchY) >= (o.ringFrom || 8) &&
                   r.smp.centreInk > Math.max(0.08, r.smp.ringInk * 1.8)) {
                 var rr2 = readColour(d, w, h, lat, g2w, g2h, o, true);
                 addT(rr2.t);
@@ -3672,6 +3737,17 @@
           case 'symbols': {
             var gw3 = st.L.size.w, gh3 = st.L.size.h, n3 = gw3 * gh3;
             var lat3 = st.best.lat;
+            /* wave M: black-and-white symbols under 13 px a square are not told
+               apart reliably (measured on synthetic charts: 85-91 % of squares
+               right at 9.5-12.5 px, 25-70 % below; exact from 13.7 px). An honest
+               refusal, unless the caller asks for the doubtful read. */
+            var symPx = Math.min(lat3.pitchX, lat3.pitchY) / (st.ws || 1);
+            if (symPx < 13 && !o.smallSymbols) {
+              return done(fail('symbols-too-small', 'The symbols in this chart are about ' + Math.max(1, Math.round(symPx)) +
+                ' pixels across, too small to tell apart for sure: many squares would come out as the wrong symbol. ' +
+                'Use a bigger or sharper picture of the chart, with each square at least 13 pixels across (for a PDF, draw the page larger; for a photo, take it closer).',
+                { size: st.L.size, lattice: lat3, pitchPx: Math.round(symPx * 10) / 10 }));
+            }
             var sd = symbolDescriptors(d, w, h, lat3, gw3, gh3);
             var symN = 0, symMin = 0;
             for (var se = 0; se < o.entries.length; se++) {
@@ -4160,7 +4236,7 @@
       noWorker: !!raw.noWorker, segment: raw.segment !== false, workScale: (typeof raw.workScale === 'number' && raw.workScale > 0 && raw.workScale < 1) ? raw.workScale : raw.workScale !== false, design: raw.design !== false, grow: raw.grow !== false,
       rectify: raw.rectify === 'on' || raw.rectify === true ? 'on' : (raw.rectify === 'off' || raw.rectify === false ? 'off' : 'auto'),
       flatten: raw.flatten === false ? false : (raw.flatten === true ? true : 'auto'),
-      symbols: normSymbols(raw.symbols, keyIn)
+      symbols: normSymbols(raw.symbols, keyIn), smallSymbols: raw.smallSymbols === true, ringFrom: numOr(raw._ringFrom, 0) > 0 ? numOr(raw._ringFrom, 0) : null
     };
   }
 
@@ -5151,9 +5227,124 @@
     return res;
   }
 
+  /**
+   * motifs(cells, w, h, opts) -> { count, motifs:[{ x, y, w, h, squares }], union, text }
+   * Wave M. A page of separate designs (a magazine page with two motifs, a
+   * sampler page of letters) is read as one picture of the page; this says
+   * which separate designs it holds. cells: one value per square, row by row
+   * from the top, empty = negative / null / undefined (the read result's
+   * `cells`, or readSymbolChart's). Squares within `gap` empty squares of each
+   * other belong together (default 4); designs whose boxes overlap are one;
+   * `opts.back` ([{ x1, y1, x2, y2 }] in squares, readSymbolChart's back)
+   * ties together what a backstitch line joins (a branch and its berries);
+   * a speck (under `minSquares`, default 2 % of the biggest and at least 6)
+   * joins the nearest design within twice the gap. Pure, synchronous.
+   */
+  function motifs(cells, w, h, opts) {
+    opts = isObj(opts) ? opts : {};
+    w = w | 0; h = h | 0;
+    var none = { count: 0, motifs: [], union: null, text: '' };
+    if (!cells || w <= 0 || h <= 0 || cells.length < w * h) return none;
+    var gap = Math.max(1, Math.min(40, (+opts.gap > 0 ? +opts.gap : 4) | 0));
+    var n = w * h, lab = new Int32Array(n), i, x, y;
+    function full(k) { var v = cells[k]; return v !== null && v !== undefined && v >= 0; }
+    for (i = 0; i < n; i++) lab[i] = full(i) ? -1 : -2;
+    var groups = [], stack = [];
+    for (i = 0; i < n; i++) {
+      if (lab[i] !== -1) continue;
+      var g = { x0: i % w, y0: (i / w) | 0, x1: i % w, y1: (i / w) | 0, squares: 0, id: groups.length };
+      lab[i] = g.id; stack.length = 0; stack.push(i);
+      while (stack.length) {
+        var k = stack.pop(), kx = k % w, ky = (k / w) | 0;
+        g.squares++;
+        if (kx < g.x0) g.x0 = kx; if (kx > g.x1) g.x1 = kx; if (ky < g.y0) g.y0 = ky; if (ky > g.y1) g.y1 = ky;
+        var ya = Math.max(0, ky - gap), yb = Math.min(h - 1, ky + gap), xa = Math.max(0, kx - gap), xb = Math.min(w - 1, kx + gap);
+        for (y = ya; y <= yb; y++) for (x = xa; x <= xb; x++) {
+          var q = y * w + x;
+          if (lab[q] === -1) { lab[q] = g.id; stack.push(q); }
+        }
+      }
+      groups.push(g);
+    }
+    if (!groups.length) return none;
+    /* union-find over the groups */
+    var par = groups.map(function (gg, k2) { return k2; });
+    function root(a) { while (par[a] !== a) { par[a] = par[par[a]]; a = par[a]; } return a; }
+    function join(a, b) { a = root(a); b = root(b); if (a !== b) par[b] = a; }
+    function groupAt(cx, cy) {
+      for (var d = 0; d <= 1; d++) for (var yy = Math.floor(cy) - d; yy <= Math.floor(cy) + d; yy++) for (var xx = Math.floor(cx) - d; xx <= Math.floor(cx) + d; xx++) {
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        if (lab[yy * w + xx] >= 0) return lab[yy * w + xx];
+      }
+      return -1;
+    }
+    /* a backstitch line ties what it joins (only lines that start and end on stitches) */
+    if (Array.isArray(opts.back)) {
+      opts.back.forEach(function (s) {
+        if (!s) return;
+        var a = groupAt(+s.x1, +s.y1), b = groupAt(+s.x2, +s.y2);
+        if (a >= 0 && b >= 0) join(a, b);
+      });
+    }
+    function boxes() {
+      var m = {};
+      groups.forEach(function (gg) {
+        var r = root(gg.id), b = m[r];
+        if (!b) b = m[r] = { id: r, x0: gg.x0, y0: gg.y0, x1: gg.x1, y1: gg.y1, squares: 0 };
+        b.x0 = Math.min(b.x0, gg.x0); b.y0 = Math.min(b.y0, gg.y0); b.x1 = Math.max(b.x1, gg.x1); b.y1 = Math.max(b.y1, gg.y1);
+        b.squares += gg.squares;
+      });
+      return Object.keys(m).map(function (k3) { return m[k3]; });
+    }
+    function boxGap(a, b) {
+      var dx = Math.max(0, Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1) - 1);
+      var dy = Math.max(0, Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1) - 1);
+      return Math.max(dx, dy);
+    }
+    function overlaps(a, b) { return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1; }
+    /* designs whose boxes overlap are one design (birds around a house), and
+       a speck joins its nearest design */
+    for (var pass = 0; pass < 50; pass++) {
+      var bx = boxes(), changed = false;
+      for (var a = 0; a < bx.length && !changed; a++) for (var b = a + 1; b < bx.length && !changed; b++) {
+        if (overlaps(bx[a], bx[b])) { join(bx[a].id, bx[b].id); changed = true; }
+      }
+      if (changed) continue;
+      var big = 0;
+      bx.forEach(function (bb) { if (bb.squares > big) big = bb.squares; });
+      var minSq = +opts.minSquares > 0 ? +opts.minSquares : Math.max(6, Math.ceil(big * 0.02));
+      bx.sort(function (p, q2) { return p.squares - q2.squares; });
+      for (a = 0; a < bx.length && !changed; a++) {
+        if (bx[a].squares >= minSq || bx.length < 2) continue;
+        var best = -1, bd = Infinity;
+        for (b = 0; b < bx.length; b++) {
+          if (b === a) continue;
+          var dg = boxGap(bx[a], bx[b]);
+          if (dg < bd) { bd = dg; best = b; }
+        }
+        if (best >= 0 && bd <= gap * 2) { join(bx[best].id, bx[a].id); changed = true; }
+      }
+      if (!changed) break;
+    }
+    var list = boxes().map(function (bb) { return { x: bb.x0, y: bb.y0, w: bb.x1 - bb.x0 + 1, h: bb.y1 - bb.y0 + 1, squares: bb.squares }; });
+    /* reading order: top to bottom by rows of designs, then left to right */
+    list.sort(function (p, q2) { return (p.y + p.h <= q2.y ? -1 : q2.y + q2.h <= p.y ? 1 : p.x - q2.x) || p.y - q2.y; });
+    var ux0 = Infinity, uy0 = Infinity, ux1 = -1, uy1 = -1;
+    list.forEach(function (m2) { ux0 = Math.min(ux0, m2.x); uy0 = Math.min(uy0, m2.y); ux1 = Math.max(ux1, m2.x + m2.w - 1); uy1 = Math.max(uy1, m2.y + m2.h - 1); });
+    var text = '';
+    if (list.length > 1) {
+      var sizes = list.map(function (m2) { return m2.w + ' × ' + m2.h; });
+      text = list.length <= 6
+        ? 'This chart has ' + list.length + ' separate designs: ' + sizes.slice(0, -1).join(', ') + ' and ' + sizes[sizes.length - 1] + ' squares.'
+        : 'This chart has ' + list.length + ' separate designs (the biggest ' + list.slice().sort(function (p, q2) { return q2.squares - p.squares; })[0].w + ' × ' + list.slice().sort(function (p, q2) { return q2.squares - p.squares; })[0].h + ' squares).';
+    }
+    return { count: list.length, motifs: list, union: { x: ux0, y: uy0, w: ux1 - ux0 + 1, h: uy1 - uy0 + 1 }, text: text };
+  }
+
   W.XSRead = {
     version: VERSION,
     isAvailable: isAvailable,
+    motifs: motifs,
     read: read,
     detect: detect,
     readTiles: readTiles,

@@ -390,6 +390,43 @@
     return !!(window.BlobStore && window.BlobStore.available && window.BlobStore.available());
   }
 
+  /** Wave M round 5: where "Figure N" is printed, from the kept text. A figure counts only when its
+   *  caption (a short line that starts with "Figure N" / "Fig. N" and has no "see") is on exactly
+   *  one page; otherwise nothing is said (never a guessed page). { '3': 5, '4a': 6 } */
+  var figPagesMemo = { src: null, map: null };
+  function figurePages(d) {
+    var src = (d && d.sourceText) || '';
+    if (figPagesMemo.src === src) return figPagesMemo.map;
+    var at = {}, page = null;
+    src.split(/\r?\n/).forEach(function (ln) {
+      var pm = /^=== PAGE (\d+) ===/.exec(ln);
+      if (pm) { page = +pm[1]; return; }
+      if (page === null) return;
+      var t = ln.replace(/^\s+|\s+$/g, '');
+      var m = /^(?:Figure|Fig\.?)\s*(\d{1,3}[a-z]?)\b/i.exec(t);
+      if (!m || t.length > 48 || /\bsee\b/i.test(t)) return;
+      var k = m[1].toLowerCase();
+      (at[k] = at[k] || {})[page] = 1;
+    });
+    var map = {};
+    Object.keys(at).forEach(function (k) { var ps = Object.keys(at[k]); if (ps.length === 1) map[k] = +ps[0]; });
+    figPagesMemo = { src: src, map: map };
+    return map;
+  }
+  /** [{ fig: '3', page: 5 }] for the figures a step names whose page is certain and is not the step's own. */
+  function stepFigRefs(d, st) {
+    if (!st || !st.text) return [];
+    var map = figurePages(d), seen = {}, out = [], re = /\b(?:Figure|Fig\.?)\s*(\d{1,3}[a-z]?)\b/gi, m;
+    while ((m = re.exec(st.text))) {
+      var k = m[1].toLowerCase();
+      if (seen[k] || !map[k]) continue;
+      seen[k] = 1;
+      if (map[k] === st.page) continue;
+      out.push({ fig: m[1], page: map[k] });
+    }
+    return out.slice(0, 3);
+  }
+
   /** The stored image row for a 1-based PDF page number, or null. */
   function pageRow(d, n) {
     if (typeof n !== 'number') return null;
@@ -445,7 +482,23 @@
     var i = Math.max(0, Math.min(index, d.steps.length - 1));
     var pos = S.printedSteps(d.steps).of[i];
     if (!pos) return 'Optional extra';
-    return 'Step ' + pos.n + ' of ' + pos.runTotal + (pos.cards > 1 ? ', card ' + pos.card + ' of ' + pos.cards : '');
+    return 'Step ' + pos.n + ' of ' + pos.runTotal + (pos.cards > 1 ? ', ' + cardWords(d.steps[i], pos) : '');
+  }
+  /** Wave M round 5: on a 320-wide phone the pill is short, so it covers less of the step's words. */
+  function moreWord() { return (window.innerWidth || 400) <= 360 ? 'Whole step ▾' : 'Show the whole step ▾'; }
+
+  /** sew-engine wave M §6: the printed letter of a lettered part ("(A) Press …" → 'A'), else ''. */
+  function stepLetter(st) {
+    if (!st) return '';
+    if (st.sub && /^[A-Z]$/.test(st.sub)) return st.sub;
+    if (st.marker && st.marker !== 'lettered') return '';
+    var m = /^\(([A-Z])\)\s/.exec(String(st.text || ''));
+    return m ? m[1] : '';
+  }
+  /** "part A, 1 of 3" for a lettered part, "card 2 of 3" for a long step split over cards. */
+  function cardWords(st, pos) {
+    var L = stepLetter(st);
+    return L ? 'part ' + L + ', ' + pos.card + ' of ' + pos.cards : 'card ' + pos.card + ' of ' + pos.cards;
   }
   function stepsDone(d) {
     var n = 0;
@@ -459,11 +512,18 @@
    * the page chip ('Seam allowance 1 cm (3/8") +1' is 197 px), so the
    * unexplained 'SA' is gone.
    */
+  /** The pattern prints no seam allowance: the one shown is the app's usual (sew-engine: "Quilting standard — 1/4""). */
+  function saGuessed(d) {
+    var sa = d && d.seamAllowance;
+    return !!(sa && (sa.guessed || sa.assumed || /^quilting standard\b|\bassumed\b|\busual\b/i.test(String(sa.text || ''))));
+  }
   function saLabel(d) {
     var sa = d.seamAllowance;
     if (!sa) return '';
     var text = mmLabel(sa.mm, sa.inches, unitsOf(d, null));
     if (!text) return sa.included === true ? 'Seam allowance included' : '';
+    // Wave M (sewist): the app's usual quilting 1/4" is never shown as if the booklet printed it.
+    if (saGuessed(d)) return 'Seam allowance ' + text + ' (usual; the booklet prints none)';
     // Wave L (tester #44): "+1" meant nothing; say the other allowance in words.
     var other = [];
     (sa.exceptions || []).forEach(function (e) {
@@ -548,13 +608,13 @@
     v.card.appendChild(v.stepText);
     // A long step is shown to a few lines with this toggle, never as a tiny scroll box
     // (sew-audit: the sundress step 1 showed 148 of its 641 px).
-    v.more = button('linkish sw-text-more', 'Show the whole step ▾', 'Show the whole step');
+    v.more = button('linkish sw-text-more', moreWord(), 'Show the whole step');
     v.more.hidden = true;
     v.more.setAttribute('aria-expanded', 'false');
     on(v.more, 'click', function () {
       var open = !v.card.classList.contains('sw-text-open');
       v.card.classList.toggle('sw-text-open', open);
-      v.more.textContent = open ? 'Show less ▴' : 'Show the whole step ▾';
+      v.more.textContent = open ? 'Show less ▴' : moreWord();
       v.more.setAttribute('aria-expanded', open ? 'true' : 'false');
       v.more.setAttribute('aria-label', open ? 'Show less of the step' : 'Show the whole step');
     });
@@ -609,6 +669,15 @@
     v.emptyActs.appendChild(v.emptyPic);
     v.card.appendChild(v.emptyActs);
     main.appendChild(v.card);
+    // Wave M (sew-engine §11): a step that stops mid-sentence says so, with the way to its page.
+    v.gap = button('sw-step-gap', null, 'This step is not complete here');
+    v.gap.hidden = true;
+    on(v.gap, 'click', function () { if (typeof view.pageNo === 'number') openStepFigure(viewProjectId, view.at); });
+    main.appendChild(v.gap);
+    // Wave M round 5: "see Figure 3" with Figure 3 printed on another page: the way to that page.
+    v.figRefs = el('div', 'sw-fig-refs');
+    v.figRefs.hidden = true;
+    main.appendChild(v.figRefs);
 
     // --- step meta ----------------------------------------------------------
     v.meta = el('div', 'sw-step-meta');
@@ -777,7 +846,7 @@
     var where = !total ? '' : (pos
       ? 'Step ' + pos.n + ' of ' + pos.runTotal
       : (onTip ? 'Tip ' : 'Optional extra ') + optAt + ' of ' + optAll);
-    view.cardChip.textContent = pos && pos.cards > 1 ? 'card ' + pos.card + ' of ' + pos.cards : '';
+    view.cardChip.textContent = pos && pos.cards > 1 ? cardWords(step, pos) : '';
     view.cardChip.hidden = !(pos && pos.cards > 1);
 
     view.progressFill.style.width = pct + '%';
@@ -823,6 +892,27 @@
     } else {
       view.page.hidden = true;
     }
+    // Wave M (sew-engine §11): "This step stops mid-sentence: the rest is printed … on page N."
+    var gapText = step && step.textGap ? String(step.textGap) : '';
+    view.gap.hidden = !gapText;
+    if (gapText) {
+      var gapPage = view.pageNo && pageRow(d, view.pageNo);
+      view.gap.textContent = '⚠ ' + gapText + (gapPage ? ' Show page ' + view.pageNo + ' ›' : '');
+      view.gap.disabled = !gapPage;
+      view.gap.setAttribute('aria-label', gapText + (gapPage ? ' Tap to show page ' + view.pageNo + '.' : ''));
+    }
+    // Wave M round 5: the figures this step names, on a page the app is sure of.
+    var frefs = stepFigRefs(d, step);
+    view.figRefs.textContent = '';
+    view.figRefs.hidden = !frefs.length;
+    frefs.forEach(function (fr) {
+      var kept = !!pageRow(d, fr.page);
+      var fb = C.button('chip sw-fig-ref', 'Figure ' + fr.fig + ' is on page ' + fr.page + (kept ? ' · Show page ' + fr.page + ' ›' : ''),
+        kept ? 'Show page ' + fr.page + ', where Figure ' + fr.fig + ' is printed' : 'Figure ' + fr.fig + ' is printed on page ' + fr.page + ' of the booklet');
+      fb.disabled = !kept;
+      if (kept) C.on(fb, 'click', function () { openPageViewer(viewProjectId, fr.page); });
+      view.figRefs.appendChild(fb);
+    });
     // The seam-allowance exception, at the point of use (05 #15, Wave F):
     // on a step that mentions the neckline the chip reads the neckline's
     // allowance, in the accent colour. A reminder, never a rule.
@@ -834,9 +924,10 @@
     view.sa.textContent = sa;
     view.sa.hidden = !sa;
     view.sa.classList.toggle('sw-sa-alt', !!rem);
+    view.sa.classList.toggle('sw-sa-guessed', !rem && saGuessed(d));
     view.sa.setAttribute('aria-label', rem
       ? 'This step mentions the ' + rem.part + ' — the pattern sews those at ' + rem.mm + ' mm. Tap for the details'
-      : 'Seam allowance — tap for the details');
+      : (saGuessed(d) ? sa + '. The app’s usual width, not printed in the booklet. Tap for the details' : 'Seam allowance — tap for the details'));
     view.splitBtn.hidden = !(step && step.text.length > 350 && S.sentences(step.text).length > 1);
     view.at = at;
 
@@ -846,6 +937,7 @@
       view.sa.textContent = 'Seam allowance ' + mmLabel(setup.sa.mm, setup.sa.inches, saUnits) + ' · this step';
       view.sa.hidden = false;
       view.sa.classList.add('sw-sa-alt');
+      view.sa.classList.remove('sw-sa-guessed');
       view.sa.setAttribute('aria-label', 'This step sews at ' + mmLabel(setup.sa.mm, setup.sa.inches, saUnits) + '. Tap for the pattern’s seam allowances');
     }
     paintSetup(p, d, step, setup);
@@ -923,7 +1015,7 @@
       view.textAt = at;
       view.textKey = step ? step.text.length : 0;
       view.card.classList.remove('sw-text-open');
-      view.more.textContent = 'Show the whole step ▾';
+      view.more.textContent = moreWord();
       view.more.setAttribute('aria-expanded', 'false');
       view.more.setAttribute('aria-label', 'Show the whole step');
     }
@@ -1716,7 +1808,7 @@
         cap: st.optional ? (isTip(st) ? 'TIP' : 'EXTRA') : 'STEP',
         big: w.pos ? String(w.pos.n) : '+',
         of: w.pos ? '/ ' + w.pos.runTotal : '',
-        sub: saWords || (w.pos && w.pos.cards > 1 ? 'card ' + w.pos.card + ' of ' + w.pos.cards : (st.section || '')),
+        sub: saWords || (w.pos && w.pos.cards > 1 ? cardWords(st, w.pos) : (st.section || '')),
         label: where + (saWords ? '. ' + saWords.replace(/^Seam/, 'Seam allowance') : '')
       }];
       if (au) {
@@ -1725,6 +1817,8 @@
           sub: 'tap the space to count one' + (au.unit.size ? ' · ' + au.unit.size : ''), label: au.unit.name + ', ' + au.unit.done + ' of ' + au.unit.target + ' made' });
       }
       var hints = [];
+      // Wave M (sew-engine §11): a step that stops mid-sentence says so first.
+      if (st.textGap) hints.push({ text: '⚠ ' + String(st.textGap), cls: 'sw-work-hint sw-work-gap' });
       var setup = setupOf(st, d);
       if (setup && setup.chips) {
         setup.chips.forEach(function (c) {
@@ -1733,7 +1827,8 @@
           // The seam allowance in the pattern's own unit first, as on the step card.
           if (c.kind === 'sa' && setup.sa && typeof setup.sa.mm === 'number') {
             label = 'Seam allowance ' + mmLabel(setup.sa.mm, setup.sa.inches, unitsOf(d, null)) +
-              (setup.sa.source === 'step' ? ' · this step' : (setup.sa.part ? ' · ' + setup.sa.part : ''));
+              (setup.sa.source === 'step' ? ' · this step' : (setup.sa.part ? ' · ' + setup.sa.part :
+                ((setup.sa.guessed || saGuessed(d)) ? ' (usual; the booklet prints none)' : '')));
           }
           hints.push({ text: (c.kind === 'foot' ? '🦶 ' : ((c.kind === 'press' || c.kind === 'fuse') ? '⏱ ' : '')) + label, cls: 'sw-work-hint sw-work-' + c.kind });
         });
@@ -3204,6 +3299,87 @@
 
   // --- Cutting -----------------------------------------------------------
 
+  /** Wave M round 6: which block(s) a block-of-the-month cut is for, in the booklet's own words:
+   *  "for Block 18", "3 for Block 6 · 3 for Block 12"; a block whose count was not read says so,
+   *  and a piece whose block was not read says that. '' for a row that is not per block. */
+  function blockWords(row) {
+    if (!row) return '';
+    var bl = Array.isArray(row.blocks) ? row.blocks.filter(function (b) { return b && b.block; }) : [];
+    if (!bl.length) {
+      return row.from === 'block-of-the-month' && row.subcut ? '? Which block this is for was not read: check the booklet.' : '';
+    }
+    var samePiece = function (b) { return !b.piece || String(b.piece).replace(/\s+/g, '') === String(row.piece || '').replace(/\s+/g, ''); };
+    if (bl.length === 1 && !bl[0].unsure && bl[0].qty === row.qty && samePiece(bl[0])) return 'for ' + bl[0].block;
+    // A piece cut down for the block ("7\" square · cut into 4 × 3 1/2\" square"): the block's count is of the smaller
+    // piece, so that piece is named ("(4) 3 1/2\" square for Block 18"), never a bare "4" beside a row of 1.
+    return bl.map(function (b) {
+      var other = !samePiece(b);
+      return (b.unsure || !(b.qty > 0) ? '? (count not read)' : (other ? '(' + b.qty + ') ' + b.piece : b.qty)) + ' for ' + b.block;
+    }).join(' · ');
+  }
+  /** Wave M round 6: one block's whole cutting, as the block pages print it: the rows of
+   *  S.blockCutting merged by fabric and piece. [{ block, n, lines: [{ fabric, qty, piece, unsure }], pieces }] */
+  function blockCharts(d) {
+    if (!S.blockCutting) return [];
+    return S.blockCutting(d).map(function (b) {
+      var at = {}, lines = [], pieces = 0;
+      b.rows.forEach(function (r) {
+        var k = r.fabric + '|' + r.piece;
+        if (at[k] === undefined) { at[k] = lines.length; lines.push({ fabric: r.fabric, qty: 0, piece: r.piece, unsure: '' }); }
+        var ln = lines[at[k]];
+        if (r.unsure || !(r.qty > 0)) ln.unsure = r.unsure || 'count not read';
+        else ln.qty += r.qty;
+        pieces += r.qty > 0 ? r.qty : 0;
+      });
+      return { block: b.block, n: lines.length, lines: lines, pieces: pieces };
+    }).filter(function (b) { return b.lines.length; });
+  }
+  /** The "Cutting by block" sheet: a chip per block, then that block's cuts by fabric. */
+  function openBlockSheet(projectId, startBlock) {
+    var p = Store.project(projectId);
+    if (!p) return;
+    var charts = blockCharts(dataOf(p));
+    if (!charts.length) return;
+    var cur = startBlock || charts[0].block;
+    C.openSheet({
+      title: 'Cutting by block',
+      cls: 'sheet-sewing',
+      build: function (body) {
+        function draw() {
+          C.clear(body);
+          body.appendChild(C.el('p', 'field-hint', 'The same pieces as the cutting list, put together by block, as the block pages print them. Bag and label each block’s pieces.'));
+          var chips = C.el('div', 'sw-block-chips');
+          chips.setAttribute('role', 'group');
+          chips.setAttribute('aria-label', 'Choose a block');
+          charts.forEach(function (b) {
+            var on = b.block === cur;
+            var ch = C.button('chip sw-block-chip' + (on ? ' is-on' : ''), b.block.replace(/^Block\s+/i, ''), b.block + (on ? ', shown' : ''));
+            ch.setAttribute('aria-pressed', on ? 'true' : 'false');
+            ch.setAttribute('data-focus-key', 'blk-' + b.block);
+            C.on(ch, 'click', function () { cur = b.block; draw(); var f = body.querySelector('[data-focus-key="blk-' + b.block + '"]'); if (f) f.focus(); });
+            chips.appendChild(ch);
+          });
+          body.appendChild(chips);
+          var b = charts.filter(function (x) { return x.block === cur; })[0] || charts[0];
+          var unsureN = b.lines.filter(function (l) { return l.unsure; }).length;
+          body.appendChild(C.el('h3', 'sw-block-head', b.block + ': ' + plural(b.n, 'cut') + ' · ' + plural(b.pieces, 'piece')));
+          if (unsureN) body.appendChild(C.el('p', 'field-hint sw-cut-unsure-note', '? ' + plural(unsureN, 'line') + ' not read for sure: check the block’s page.'));
+          var list = C.el('div', 'sw-block-list');
+          var lastFab = null;
+          b.lines.forEach(function (l) {
+            if (l.fabric !== lastFab) { list.appendChild(C.el('div', 'sw-block-fabric', l.fabric || 'Fabric not read')); lastFab = l.fabric; }
+            var row = C.el('div', 'sw-block-line' + (l.unsure ? ' sw-cut-unsure' : ''));
+            row.appendChild(C.el('span', 'sw-block-qty', l.unsure && !l.qty ? '?' : '(' + l.qty + ')' + (l.unsure ? ' ?' : '')));
+            row.appendChild(C.el('span', 'sw-block-piece', l.piece));
+            list.appendChild(row);
+          });
+          body.appendChild(list);
+        }
+        draw();
+      }
+    });
+  }
+
   function openCuttingSheet(projectId) {
     var p = Store.project(projectId);
     if (!p) return;
@@ -3256,6 +3432,13 @@
           'Many booklets keep the piece list on the pattern sheets. Add the pieces you need to cut and the ' +
           'counters keep track as you go.'));
       }
+      // Wave M round 6: block-of-the-month booklets print each block's cutting on its page.
+      var bcs = blockCharts(d);
+      if (bcs.length) {
+        var bb = C.button('btn sw-by-block', '▦ Cutting by block (' + bcs.length + ' blocks) ▸', 'Show the cutting one block at a time');
+        C.on(bb, 'click', function () { openBlockSheet(projectId); });
+        body.appendChild(bb);
+      }
       var nap = napBlock(projectId, d);
       if (nap) body.appendChild(nap);
 
@@ -3265,7 +3448,16 @@
         if (!rows.length) return;
 
         var head = C.el('div', 'sw-group-head');
-        head.appendChild(C.el('span', null, MATERIAL_NAMES[mat] + ' · ' + plural(rows.length, 'piece')));
+        // Wave M (sewist #10): pieces, not rows ("2 × 6" x 30" strip" is 2 pieces); a version-only
+        // piece the sewist is not making is left out, as in "X of Y pieces cut".
+        var skipM = cutSkipped(Store.project(projectId), d) || {};
+        var nPieces = 0;
+        try {
+          nPieces = S.cutTotals({ cutting: rows.map(function (r) { return r.row; }).filter(function (r) { return !skipM[r.id]; }), cutChoice: d.cutChoice }).total;
+        } catch (e) {
+          rows.forEach(function (r) { if (!skipM[r.row.id]) nPieces += Math.max(0, +r.row.qty || 0); });
+        }
+        head.appendChild(C.el('span', null, MATERIAL_NAMES[mat] + ' · ' + plural(nPieces, 'piece')));
         var cutAll = C.button('linkish sw-cut-all', 'Cut all', 'Mark every ' + MATERIAL_NAMES[mat] + ' piece cut');
         C.on(cutAll, 'click', function () {
           edit(projectId, function (dd) {
@@ -3425,6 +3617,18 @@
   }
 
   function cutRowNode(proj, row, index, body, rerender) {
+    // Wave M (sew-engine §11): a qty 0 row is a printed line the engine could not read. Its words,
+    // the not-sure mark, and no counter: never "0 of 0 cut".
+    // (normalize still clamps qty to 1, so the engine's own "shown as printed" words also count)
+    if (!(row.qty > 0) || /shown as printed/i.test(row.unsure || '')) {
+      var pn = C.el('div', 'list-item sw-cut-row sw-cut-unsure sw-cut-printed');
+      var pm = C.button('item-text sw-cut-text', null, 'Edit ' + row.piece);
+      pm.appendChild(C.el('span', 'sw-cut-name', '? ' + row.piece));
+      pm.appendChild(C.el('span', 'sw-cut-unsure-note', '? Not sure · ' + (row.unsure || 'Not read, shown as printed: check the booklet.')));
+      C.on(pm, 'click', function () { openCutEditor(proj.id, index, function () { rerender(body); }); });
+      pn.appendChild(pm);
+      return pn;
+    }
     var node = C.el('div', 'list-item sw-cut-row' + (row.cutCount >= row.qty ? ' done' : ''));
     var big = row.qty > CUT_TAP_MAX;
     var counter = C.el('div', 'sw-cut-counter');
@@ -3455,6 +3659,11 @@
     // '(on the fold)' printed as a note is already the pill and the hint.
     if (row.note && !(row.onFold && /^(?:place\s+|cut\s+)?on\s+(?:the\s+)?fold$/i.test(row.note))) sub.push(row.note);
     if (sub.length) mid.appendChild(C.el('span', 'sw-cut-sub', sub.join(' · ')));
+    // Wave M round 6: which block(s) the piece is for, without a tap ("3 for Block 6 · 3 for Block 12").
+    var bw = blockWords(row);
+    if (bw) mid.appendChild(C.el('span', 'sw-cut-blocks' + (/^\?/.test(bw) ? ' sw-cut-unsure-note' : ''), bw));
+    var cbn = brandNote(row.piece + ' ' + (row.product || ''));
+    if (cbn) mid.appendChild(C.el('span', 'sw-brand-note', cbn));
     // tester #51: a line the engine could not read for sure says so, never a confident row
     if (row.unsure) {
       node.classList.add('sw-cut-unsure');
@@ -3463,6 +3672,10 @@
     // '2 mirrored = 1 pair', 'on the fold: one whole piece per cut'.
     var hint = S.cutHint(row);
     if (hint) mid.appendChild(C.el('span', 'sw-cut-hint', hint));
+    // Wave M (Quick Sew bag walk): "22" x WOF strip" stopped a first-time sewist
+    if (/\bWOF\b|width of (?:the )?fabric/i.test(row.piece + ' ' + (row.dims || ''))) {
+      mid.appendChild(C.el('span', 'sw-cut-hint', 'WOF: the full width of the fabric, selvedge to selvedge.'));
+    }
     C.on(mid, 'click', function () { openCutEditor(proj.id, index, function () { rerender(body); }); });
 
     node.appendChild(counter);
@@ -3494,6 +3707,9 @@
         bar.appendChild(fill);
         b.appendChild(bar);
         var hint = S.cutHint(row);
+        // Wave M round 6: the block(s) this count is for, as on the row
+        var cbw = blockWords(row);
+        if (cbw) b.appendChild(C.el('p', 'sw-cut-blocks' + (/^\?/.test(cbw) ? ' sw-cut-unsure-note' : ''), cbw));
         if (hint) b.appendChild(C.el('p', 'field-hint', hint));
         var pad = C.el('div', 'sw-cutcount-pad');
         [[-10, '−10'], [-1, '−1'], [1, '+1'], [10, '+10']].forEach(function (k) {
@@ -3705,6 +3921,28 @@
       : { fabric: true, notions: true, thread: true };
   }
 
+  /** Wave M round 5: brand names patterns use without saying what they are ("Timtex"). The app's
+   *  own one-line words, only for names whose meaning is certain; never a guess. */
+  var BRAND_WORDS = [
+    { re: /\btimtex\b/i, name: 'Timtex', say: 'a brand of very stiff, heavy sew-in interfacing that makes bags and brims hold their shape' },
+    { re: /\bpeltex\b/i, name: 'Peltex', say: 'Pellon’s very stiff interfacing (70 is sew-in; 71F and 72F are fusible)' },
+    { re: /\bshape-?\s?flex\b|\bsf\s?-?101\b/i, name: 'Shape-Flex (SF101)', say: 'Pellon’s woven fusible interfacing, made for cotton' },
+    { re: /\bdecor-?\s?bond\b/i, name: 'Decor-Bond', say: 'Pellon’s heavyweight fusible interfacing' },
+    { re: /\bsoft\s*(?:and|&|n)\s*stable\b/i, name: 'Soft and Stable', say: 'a foam stabilizer (by Annie) that gives bags body' },
+    { re: /\binsul-?\s?bright\b/i, name: 'Insul-Bright', say: 'a heat-resistant insulated batting, for pot holders and oven mitts' },
+    { re: /\bwarm\s*(?:and|&)\s*natural\b/i, name: 'Warm & Natural', say: 'a brand of cotton batting' },
+    { re: /\bwonder[\s-]?under\b|\bheat\s*['’]?n['’]?\s*bond\b|\bsteam[\s-]a[\s-]seam\b/i, name: null, say: 'paper-backed fusible web: a layer of glue that irons one fabric onto another (for appliqué)' },
+    { re: /\bfray[\s-]?check\b/i, name: 'Fray Check', say: 'a liquid that stops cut edges fraying' },
+    { re: /\bwonder\s?clips?\b/i, name: 'Wonder Clips', say: 'small clips used in place of pins' }
+  ];
+  function brandNote(text) {
+    var s = String(text || ''), out = [];
+    BRAND_WORDS.forEach(function (b) {
+      var m = b.re.exec(s);
+      if (m) out.push((b.name || m[0]) + ': ' + b.say);
+    });
+    return out.length ? 'ⓘ The app’s note, not the pattern’s: ' + out.join('. ') + '.' : '';
+  }
   function notionRow(proj, row, index, body, rerender) {
     var node = C.el('div', 'list-item' + (row.have ? ' done' : ''));
     var check = C.button('check', '✓', (row.have ? 'Mark ' : 'Mark ') + row.text + (row.have ? ' not bought' : ' bought'));
@@ -3717,6 +3955,13 @@
       paint(Store.project(proj.id));
     });
     var text = C.el('span', 'item-text', row.text);
+    // sew-engine wave M §4: fabric advice listed with the notions, or a line cut off in the PDF
+    if (row.unsure) {
+      node.classList.add('sw-cut-unsure');
+      text.appendChild(C.el('span', 'sw-cut-unsure-note', '? Not sure · ' + row.unsure));
+    }
+    var bn = brandNote(row.text);
+    if (bn) text.appendChild(C.el('span', 'sw-brand-note', bn));
     var del = C.button('item-del', '✕', 'Remove ' + row.text);
     C.on(del, 'click', function () {
       edit(proj.id, function (dd) { dd.notions.splice(index, 1); });
@@ -3939,11 +4184,12 @@
             '. This is a suggestion; the pattern pieces decide.'));
         }
         if (adv.ease && adv.ease.length) {
-          card.appendChild(C.el('p', 'sw-advice-ease', 'Ease at ' + sug.size + ': ' + adv.ease.map(function (e) {
+          // Wave M: said plainly that this is the finished garment against the sewist's own
+          // numbers (Rozelle F: +1.8 cm over a 96 cm bust), not the chart's built-in ease.
+          card.appendChild(C.el('p', 'sw-advice-ease', 'Ease at ' + sug.size + ', finished garment against your measurements: ' + adv.ease.map(function (e) {
             var v = units === 'imperial' ? Math.round(e.mm / 25.4 * 4) / 4 + '"' : Math.round(e.mm / 10 * 10) / 10 + ' cm';
             return e.label + ' ' + (e.mm > 0 ? '+' : '') + v;
-          }).join(' · ') + (adv.ease.some(function (e) { return e.negative; })
-            ? ' (less than you: this is cut to stretch)' : '')));
+          }).join(' · ') + easeRemark(adv.ease, d)));
         }
         if (d.size.chosen === sug.size) {
           card.appendChild(C.el('p', 'sw-advice-using', '✓ You are using size ' + sug.size));
@@ -3988,6 +4234,8 @@
         chips.appendChild(chip);
       });
       body.appendChild(C.field('Your size', chips, d.size.chosen ? '' : 'Pick one, or type your measurements for a suggestion.'));
+      var sNote = sizesNote(d);
+      if (sNote) body.appendChild(C.el('p', 'sw-size-note', sNote));
       if (answerFirst) body.appendChild(measBox);
 
       // --- the chart, as read, with its own check ---
@@ -4002,6 +4250,8 @@
       }
       var want = hasBody && hasFin ? which : (hasBody ? 'body' : 'finished');
       body.appendChild(chartTable(chart, chart.rows.filter(function (r) { return r.kind === want; }), d.size.chosen, units));
+      var layN = layoutNote(projectId, d, 'chart');
+      if (layN) body.appendChild(layN);
       if (chart.check && C.check && C.check.line) {
         body.appendChild(C.check.line(chart.check, {
           onOpen: function () {
@@ -4032,6 +4282,8 @@
           chips.appendChild(chip);
         });
         body.appendChild(C.field('Your size', chips));
+        var lNote = sizesNote(d);
+        if (lNote) body.appendChild(C.el('p', 'sw-size-note', lNote));
       } else {
         var free = C.textInput(d.size.chosen, 'M, 12, 38…');
         C.on(free, 'change', function () {
@@ -4110,6 +4362,77 @@
     }
   }
 
+  /**
+   * Wave M (sew-engine §1): which tables of this project's text were read from the page layout
+   * (Sewing.withPdfTables marks each with "[read from the page layout]"): [{ kind, page }],
+   * kind 'chart' (body or finished measurements) or 'fabric'.
+   */
+  function layoutTables(src) {
+    var out = [];
+    src = String(src || '');
+    if (src.indexOf('[read from the page layout]') < 0) return out;
+    var page = null, inTag = false;
+    src.split('\n').forEach(function (line) {
+      var t = line.replace(/^\s+|\s+$/g, '');
+      var m = /^===\s*PAGE\s+(\d+)\s*===$/i.exec(t);
+      if (m) { page = parseInt(m[1], 10); inTag = false; return; }
+      if (t === '[read from the page layout]') { inTag = true; return; }
+      if (!inTag) return;
+      var kind = /^(SIZE CHART|FINISHED MEASUREMENTS)\b/i.test(t) ? 'chart' : (/^FABRIC REQUIREMENTS\b/i.test(t) ? 'fabric' : '');
+      if (kind && !out.some(function (o) { return o.kind === kind && o.page === page; })) out.push({ kind: kind, page: page });
+    });
+    return out;
+  }
+
+  /** "📐 Read from where each number sits on page 5 …", with the page one tap away when kept. */
+  function layoutNote(projectId, d, kind) {
+    var list = layoutTables(d.sourceText).filter(function (o) { return o.kind === kind; });
+    if (!list.length) return null;
+    var pages = list.map(function (o) { return o.page; }).filter(function (n, i, a) { return typeof n === 'number' && a.indexOf(n) === i; });
+    var box = C.el('div', 'sw-layout-note');
+    box.appendChild(C.el('span', null, '📐 ' + (kind === 'fabric' ? 'This fabric table' : 'This chart') +
+      ' was read from where each number sits on ' + (pages.length ? (pages.length > 1 ? 'pages ' : 'page ') + listJoin(pages.map(String)) : 'the page') +
+      ': the PDF’s own text has it out of order. ' + (kind === 'fabric' ? 'Check your size against the page before you buy.' : 'Check your size’s column against the page.')));
+    pages.forEach(function (n) {
+      if (!pageRow(d, n)) return;
+      var pg = C.button('chip sw-rule-page', 'page ' + n, 'Show page ' + n);
+      C.on(pg, 'click', function () { openPageViewer(projectId, n); });
+      box.appendChild(document.createTextNode(' '));
+      box.appendChild(pg);
+    });
+    return box;
+  }
+
+  /**
+   * sew-engine wave M §5: "One pattern size fits S, M, L; Curvy is the booklet's adaptation …"
+   * (Shannon robe). toCraftData does not keep it yet, so it is read again from the source text
+   * (one parse per text, remembered).
+   */
+  var sizeNoteMemo = { src: null, note: '' };
+  function sizesNote(d) {
+    if (d.size && d.size.note) return String(d.size.note);
+    var src = d.sourceText || '';
+    if (!src || !/fits/i.test(src)) return '';
+    if (sizeNoteMemo.src !== src) {
+      var note = '';
+      try { var pr = S.parse(src); note = pr && pr.sizes && pr.sizes.note ? String(pr.sizes.note) : ''; } catch (e) { note = ''; }
+      sizeNoteMemo = { src: src, note: note };
+    }
+    return sizeNoteMemo.note;
+  }
+
+  /**
+   * Wave M (sewist #9): "cut to stretch" only for a pattern made for stretch fabric. Rozelle (a
+   * woven slip cut on the bias) read "Hip -0.1 cm (less than you: this is cut to stretch)".
+   * Under 1 cm either way is rounding: nothing is said.
+   */
+  function easeRemark(ease, d) {
+    var tight = (ease || []).filter(function (e) { return e.mm <= -10; });
+    if (!tight.length) return '';
+    var stretchy = /\b(?:knits?|jersey|spandex|lycra|elastane|ribbing|negative ease|(?:two|four|2|4)[\s-]way stretch|stretch (?:fabric|knit)s?)\b/i.test(String(d.sourceText || ''));
+    return stretchy ? ' (less than you: this is made for stretch fabric)' : ' (smaller than you: check the fit before you cut)';
+  }
+
   /** The size sheet's "Use 42" and chips: one undo step. */
   function chooseSize(projectId, size) {
     edit(projectId, function (dd) { dd.size.chosen = size || ''; }, 'size');
@@ -4130,6 +4453,7 @@
     thead.appendChild(hr);
     table.appendChild(thead);
     var tbody = C.el('tbody');
+    var doubts = [];
     rows.forEach(function (r) {
       var tr = C.el('tr');
       tr.appendChild(C.el('th', null, r.label));
@@ -4137,7 +4461,14 @@
         var c = r.cells[i] || null;
         var text = '—', unsure = false;
         if (c) {
-          if (c.ok === false || (c.mm === null && c.text)) { unsure = true; text = (c.text || '') + ' ?'; }
+          if (c.ok === false || (c.mm === null && c.text)) {
+            unsure = true;
+            // Wave M: the number in the unit shown, then "?"; what the page prints is said under the table
+            // (Rozelle's hip B "93cm/36"": 93 cm and 36" do not agree).
+            var part = String(c.text || '').match(units === 'imperial' ? /(\d+(?:\.\d+)?)\s*(?:"|”|in\b)/ : /(\d+(?:\.\d+)?)\s*cm\b/);
+            text = (part ? part[1] : (c.text || '')) + ' ?';
+            doubts.push({ label: r.label + ', ' + chart.labels[i], text: c.text || '', why: c.why || '' });
+          }
           else if (typeof c.mm === 'number') {
             text = units === 'imperial'
               ? (c.inch !== null && c.inch !== undefined ? String(c.inch) : '≈' + Math.round(c.mm / 25.4 * 4) / 4)
@@ -4155,9 +4486,33 @@
     });
     table.appendChild(tbody);
     wrap.appendChild(table);
-    wrap.appendChild(C.el('p', 'field-hint sw-table-unit', (units === 'imperial' ? 'Inches' : 'Centimetres') +
+    var outer = C.el('div', 'sw-table-outer');
+    outer.appendChild(wrap);
+    // Wave M: the key sits outside the sideways scroll, so it never scrolls away with the columns.
+    outer.appendChild(C.el('p', 'field-hint sw-table-unit', (units === 'imperial' ? 'Inches' : 'Centimetres') +
       '. ≈ = converted by the app; ? = could not be read for certain, check the page.'));
-    return wrap;
+    // Wave M: each "?" cell said in words, with what the page prints, outside the sideways scroll.
+    if (doubts.length) {
+      var ul = C.el('ul', 'sw-table-doubts');
+      doubts.slice(0, 8).forEach(function (q) {
+        var shown = String(q.text).replace(/(\d)\s*cm\s*\/\s*/i, '$1 cm / ');
+        ul.appendChild(C.el('li', null, '? ' + q.label + ': ' + shown + (q.why ? ' (' + q.why + ')' : ' (not certain)') + '. Check the page.'));
+      });
+      outer.appendChild(ul);
+    }
+    // Wave M: the chosen size's column in view (Rozelle F sat off the right edge at 375 px).
+    if (chosen && chart.labels.indexOf(chosen) > 2) {
+      var bring = function () {
+        var th = table.querySelector('thead th.on');
+        if (!th || !wrap.clientWidth) return;
+        var first = table.querySelector('thead th');
+        var want = th.offsetLeft - (first ? first.offsetWidth : 0) - th.offsetWidth;
+        if (th.offsetLeft + th.offsetWidth > wrap.clientWidth) wrap.scrollLeft = Math.max(0, want);
+      };
+      window.setTimeout(bring, 0);
+      if (window.requestAnimationFrame) window.requestAnimationFrame(bring);
+    }
+    return outer;
   }
 
   /** "At size 42": every per-size number the booklet prints, once. Unsure ones say so. */
@@ -4271,6 +4626,23 @@
     if (!p) return;
     var d = dataOf(p);
     var b = host;
+    // Wave M (sew-engine §8): the booklet's fabric advice (Belle's suitable fabrics and check list),
+    // read apart from the notions: shown as advice, never with a "have it" tick.
+    var advice = Array.isArray(d.fabricAdvice) ? d.fabricAdvice.filter(function (t) { return t && String(t).replace(/\s/g, ''); }) : [];
+    if (advice.length) {
+      var adv = C.el('div', 'sw-fabric-advice');
+      adv.appendChild(C.el('div', 'sw-fabric-advice-head', 'Fabrics that suit this pattern'));
+      var ul = C.el('ul', 'sw-fabric-advice-list');
+      advice.slice(0, 30).forEach(function (t) { ul.appendChild(C.el('li', null, String(t))); });
+      adv.appendChild(ul);
+      adv.appendChild(C.el('p', 'field-hint', 'The booklet’s advice for choosing your fabric: nothing here to buy.'));
+      host.appendChild(adv);
+    }
+    // Wave M: a fabric table read from the page layout says so where the amounts are.
+    if (d.fabric.length) {
+      var lay = layoutNote(projectId, d, 'fabric');
+      if (lay) host.appendChild(lay);
+    }
     if (opts.embedded && d.fabric.length) {
       var det = document.createElement('details');
       det.className = 'sw-fabric-printed';
@@ -4338,6 +4710,11 @@
               card.appendChild(gline);
             } else if (row.line) {
               card.appendChild(C.el('div', 'muted sw-fabric-raw', row.line));
+            }
+            // sew-engine wave M §4: a fabric row the engine doubts says why
+            if (row.unsure) {
+              card.classList.add('sw-cut-unsure');
+              card.appendChild(C.el('div', 'sw-cut-unsure-note', '? Not sure · ' + row.unsure));
             }
             b.appendChild(card);
           });
@@ -4973,7 +5350,10 @@
       try { var sc = S.stepCount({ steps: steps }); if (sc && typeof sc.steps === 'number' && sc.steps) total = sc.steps; } catch (e) { /* ours */ }
     }
     var s = plural(total, 'step');
-    if (split) s += ' (' + (split === 1 ? '1 long one' : split + ' long ones') + ' split over two cards or more)';
+    // sew-engine wave M §6: "1 (A) … (B) … (C)" — parts the booklet letters, not long steps split
+    var lettered = steps.filter(function (st) { return !!stepLetter(st); }).length;
+    if (lettered) s += ', in ' + steps.length + ' parts lettered (A), (B), (C)… as printed';
+    else if (split) s += ' (' + (split === 1 ? '1 long one' : split + ' long ones') + ' split over two cards or more)';
     if (typeof extras === 'number' && extras) s += ' · + ' + plural(extras, 'optional extra') + ', not counted';
     else if (extras && extras.length) s += ' · + ' + tipExtraWords(extras) + ', not counted';
     return s;
@@ -5025,7 +5405,11 @@
       MATERIAL_ORDER.forEach(function (m) { if (by[m]) bits.push(MATERIAL_NAMES[m].toLowerCase() + ' ' + by[m]); });
       return bits.length ? '(' + bits.join(' · ') + ')' : '';
     } },
-    { id: 'notions', label: 'Notions', count: function (pr) { return pr.notions.length; }, note: function () { return ''; } },
+    { id: 'notions', label: 'Notions', count: function (pr) { return pr.notions.length; }, note: function (pr) {
+      // sew-engine wave M §4: lines that read like fabric advice, or cut off in the PDF
+      var nu = pr.notions.filter(function (r) { return r.unsure; }).length;
+      return nu ? '(' + nu + ' not sure: ▸ to see why)' : '';
+    } },
     { id: 'sizes', label: 'Sizes', count: function (pr) { return pr.sizes ? pr.sizes.labels.length : 0; }, note: function (pr) {
       if (!pr.sizes) return '';
       var l = pr.sizes.labels;
@@ -5182,6 +5566,17 @@
     }).then(null, function () { return done(null); });
   }
 
+  var importHook = null;   // the open import sheet's test hook (sewing-app.test only)
+  /**
+   * Wave M: a block-of-the-month booklet's per-block cutting rows (rows with `blocks`, sew-engine's
+   * bomCutting) are still being checked by sew-engine. Until the engine says they are verified
+   * (`Sewing.bomCuttingVerified === true`), the review never imports them: a confident wrong cutting
+   * number is the worst thing this screen could show.
+   */
+  function bomPending(pr) {
+    if (S.bomCuttingVerified === true) return false;
+    return !!(pr && pr.cuttingList && pr.cuttingList.some(function (r) { return r && Array.isArray(r.blocks); }));
+  }
   function openImportSheet(projectId) {
     var p = Store.project(projectId);
     if (!p) return;
@@ -5208,6 +5603,17 @@
     var emptyPages = [];
     var lastCheck = null;
     var demoter = null;
+    // Wave M (sew-engine §1): a size chart printed on its side, or a fabric table whose header the
+    // text lost, is read from where each number sits on the page, a moment after the text. The
+    // review is redrawn then: what the sewist ticked, opened, focused or scrolled to is kept.
+    var userTicks = {};        // group id -> the sewist's own tick
+    var textSeq = 0;           // bumped by every new text, so a late layout read for old text is dropped
+    var stepsByHand = false;   // steps made from paragraphs / picture pages: kept over a redraw
+    var layoutRead = null;     // [{ kind, page }] the tables the layout read added
+    var tablesWait = null;     // the layout read still running (Import waits for it, briefly)
+    var imported = false;
+    var readSumOpen = false;
+    var handsOn = false, lastScrollAt = 0, pendingRedraw = null;
 
     var api = C.openSheet({
       title: 'Add your pattern',
@@ -5232,9 +5638,7 @@
           },
           onText: function (res) {
             dropZone.showResult(res);
-            pdfPages = res.pages || 0;
-            emptyPages = res.emptyPages || [];
-            takeText(res.text, res.columnsDetected);
+            tookPdfText(res);
           },
           onError: function () {
             C.toast('Couldn’t read that PDF (its pages may be pictures, with no text to read)', { ms: 4200 });
@@ -5264,17 +5668,29 @@
 
         reviewWrap = C.el('div', 'sw-review');
         body.appendChild(reviewWrap);
+        // Wave M: a finger on the review (a tap or a scroll) holds the layout redraw until it lifts.
+        var down = function () { handsOn = true; };
+        var up = function () { handsOn = false; lastScrollAt = Date.now(); };
+        ['pointerdown', 'touchstart'].forEach(function (t) { reviewWrap.addEventListener(t, down, { passive: true }); });
+        ['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(function (t) { reviewWrap.addEventListener(t, up, { passive: true }); });
+        body.addEventListener('scroll', function () { lastScrollAt = Date.now(); }, { passive: true });
       },
       footer: [
-        { text: 'Just keep the text', cls: 'btn ghost', onClick: function (a) { applyImport(true, a); a.close(); } },
+        { text: 'Just keep the text', cls: 'btn ghost', onClick: function (a) {
+          afterTables(function () { applyImport(true, a); a.close(); });
+        } },
         { text: 'Import', cls: 'btn primary', onClick: function (a) {
-          // A check that says "off" asks first; it never blocks (BUILD.md).
-          var g = lastCheck && C.check && C.check.guard ? C.check.guard(lastCheck) : Promise.resolve(true);
-          g.then(function (ok) { if (ok && applyImport(false, a)) a.close(); });
+          // Wave M: the size chart read from the page layout lands first (well under a second).
+          afterTables(function () {
+            // A check that says "off" asks first; it never blocks (BUILD.md).
+            var g = lastCheck && C.check && C.check.guard ? C.check.guard(lastCheck) : Promise.resolve(true);
+            g.then(function (ok) { if (ok && applyImport(false, a)) a.close(); });
+          });
         } }
       ],
       onClose: function () {
         cancelled = true;
+        importHook = null;
         if (dropZone && dropZone.destroy) dropZone.destroy();
         if (pageHandle && pageHandle.destroy) {
           try { pageHandle.destroy(); } catch (e) { /* ignore */ }
@@ -5298,6 +5714,20 @@
       }
     }
 
+    /** A PDF's text from the drop zone: the review at once, then the layout read on top. */
+    function tookPdfText(res) {
+      pdfPages = res.pages || 0;
+      emptyPages = res.emptyPages || [];
+      takeText(res.text, res.columnsDetected);
+      readLayoutTables(zoneHandle, res.text);
+    }
+    // Test hook (sewing-app.test): a PDF's text and a stand-in handle, as the drop zone gives them.
+    importHook = {
+      pdfText: function (res, handle, file) { pdfFile = file === undefined ? { name: 'test.pdf' } : file; zoneHandle = handle; tookPdfText(res); },
+      pending: function () { return !!(tablesWait || pendingRedraw); },
+      layoutRead: function () { return layoutRead; }
+    };
+
     function takeText(text, columns) {
       if (!text || !text.replace(/\s/g, '')) {
         C.toast('There was no text in that file');
@@ -5308,6 +5738,11 @@
         return;
       }
       lastColumns = columns || 0;
+      textSeq++;
+      userTicks = {};
+      stepsByHand = false;
+      layoutRead = null;
+      pendingRedraw = null;
       try {
         parsed = S.parse(text, { columns: lastColumns });
       } catch (e) {
@@ -5315,14 +5750,165 @@
         C.toast('That pattern could not be read');
         return;
       }
+      deriveChecks();
+      renderReview();
+      syncFooter();
+    }
+
+    /** The ticks and the import check for `parsed`; a tick the sewist changed stays theirs. */
+    function deriveChecks() {
       checks = {};
-      GROUPS.forEach(function (g) { checks[g.id] = g.count(parsed) > 0; });
+      GROUPS.forEach(function (g) {
+        var n = g.count(parsed) > 0 && !(g.id === 'cutting' && bomPending(parsed));
+        checks[g.id] = n && (Object.prototype.hasOwnProperty.call(userTicks, g.id) ? !!userTicks[g.id] : true);
+      });
       lastCheck = null;
       if (S.importCheck) {
         try { lastCheck = S.importCheck(parsed, { emptyPages: pdfFile ? emptyPages : [], pages: pdfFile ? pdfPages : 0 }); } catch (e) { lastCheck = null; }
       }
-      renderReview();
+    }
+
+    /**
+     * Wave M (sew-engine §1): read the pages' layout for tables the text scrambled or lost
+     * (Peppermint's turned size charts, Belle's fabric widths). Never blocks the review: it shows
+     * at once from the text and is redrawn when (and only if) tables were found.
+     */
+    function readLayoutTables(h, text) {
+      if (!h || !parsed || !S.readPdfTables || !S.withPdfTables) return;
+      var seq = textSeq;
+      var t = Promise.resolve().then(function () { return S.readPdfTables(h, {}); }).then(function (tables) {
+        if (cancelled || imported || h !== zoneHandle || seq !== textSeq || !tables || !tables.found) return;
+        var nt = S.withPdfTables(text, tables);
+        if (nt === text) return;
+        whenHandsFree(function () {
+          if (!cancelled && !imported && seq === textSeq) takeLayoutText(nt, tables);
+        });
+      }).then(null, function () { /* the text as read stays */ });
+      tablesWait = t;
+      t.then(function () { if (tablesWait === t) tablesWait = null; });
+    }
+
+    /** Run `fn` once no finger is on the review and it has not scrolled for a moment. */
+    function whenHandsFree(fn) {
+      pendingRedraw = fn;
+      (function tryNow() {
+        if (!pendingRedraw || cancelled) return;
+        if (handsOn || Date.now() - lastScrollAt < 350) { window.setTimeout(tryNow, 150); return; }
+        flushRedraw();
+      })();
+    }
+    function flushRedraw() {
+      var fn = pendingRedraw;
+      pendingRedraw = null;
+      if (fn) fn();
+    }
+
+    /** Import / Just keep the text: wait for a layout read still running (at most 4 s), then go. */
+    function afterTables(fn) {
+      var t = tablesWait;
+      if (!t) { flushRedraw(); fn(); return; }
+      var gone = false;
+      var slow = window.setTimeout(function () { if (!gone) C.toast('Reading the tables on the page…', { ms: 2000 }); }, 400);
+      var go = function () {
+        if (gone) return;
+        gone = true;
+        window.clearTimeout(slow);
+        flushRedraw();
+        fn();
+      };
+      t.then(go, go);
+      window.setTimeout(go, 4000);
+    }
+
+    /** Which rebuilt tables really landed in the text (a page the engine skipped is not named). */
+    function landedTables(nt, tables) {
+      var out = [];
+      Object.keys(tables.pages || {}).map(Number).sort(function (a, b) { return a - b; }).forEach(function (pn) {
+        var mark = '=== PAGE ' + pn + ' ===';
+        var at = nt.indexOf(mark);
+        if (at < 0) return;
+        var nx = nt.indexOf('=== PAGE ', at + mark.length);
+        if (nt.slice(at, nx < 0 ? nt.length : nx).indexOf('[read from the page layout]') < 0) return;
+        (tables.pages[pn].blocks || []).forEach(function (b) { out.push({ kind: b.kind, page: pn }); });
+      });
+      return out;
+    }
+
+    /** The review again, from the text with the tables in it, keeping the sewist's place. */
+    function takeLayoutText(nt, tables) {
+      var next;
+      try { next = S.parse(nt, { columns: lastColumns }); } catch (e) { return; }
+      if (!next) return;
+      if (stepsByHand && parsed) {
+        next.steps = parsed.steps;
+        next.variations = parsed.variations;
+        next.warnings = (next.warnings || []).filter(function (w) { return String(w).indexOf('No numbered steps found') < 0; });
+      }
+      parsed = next;
+      layoutRead = landedTables(nt, tables);
+      deriveChecks();
+      keepPlace(renderReview);
       syncFooter();
+      if (layoutRead.length && C.announce) C.announce(layoutLine(layoutRead));
+    }
+
+    /** "The size chart (page 5) and the fabric table (page 4) were read from the page layout …" */
+    function layoutLine(list) {
+      var names = { 'size chart': 'the size chart', 'finished chart': 'the finished measurements', 'fabric': 'the fabric table' };
+      // one page named once: "the size chart and the finished measurements (page 7)"
+      var byPage = [];
+      list.forEach(function (b) {
+        var last = byPage[byPage.length - 1];
+        if (last && last.page === b.page) last.names.push(names[b.kind] || 'a table');
+        else byPage.push({ page: b.page, names: [names[b.kind] || 'a table'] });
+      });
+      var what = listJoin(byPage.map(function (g) { return listJoin(g.names) + ' (page ' + g.page + ')'; }));
+      return what.charAt(0).toUpperCase() + what.slice(1) + (list.length > 1 ? ' were' : ' was') +
+        ' read from where each number sits on the page: this PDF’s own text has ' + (list.length > 1 ? 'them' : 'it') +
+        ' out of order. Check against the printed page before you cut.';
+    }
+
+    /**
+     * Redraw without moving what is under the sewist's eye: the row nearest the middle of the
+     * view stays where it was, and focus goes back to the same control.
+     */
+    function keepPlace(draw) {
+      var sc = reviewWrap && reviewWrap.parentNode;
+      var anchor = null, top0 = 0, focus = null;
+      if (sc && sc.getBoundingClientRect) {
+        var box = sc.getBoundingClientRect();
+        var mid = box.top + Math.min(box.height, window.innerHeight || box.height) / 2;
+        var best = Infinity;
+        Array.prototype.forEach.call(reviewWrap.querySelectorAll('[data-sw-key]'), function (n) {
+          var r = n.getBoundingClientRect();
+          if (!r.height || r.bottom < box.top || r.top > box.bottom) return;
+          var dist = Math.abs(r.top - mid);
+          if (dist < best) { best = dist; anchor = n.getAttribute('data-sw-key'); top0 = r.top; }
+        });
+      }
+      var ae = document.activeElement;
+      if (ae && ae !== document.body && reviewWrap.contains(ae)) {
+        var holder = ae.closest ? ae.closest('[data-sw-key]') : null;
+        if (holder) {
+          var ctl = holder.querySelectorAll('button, summary, a, input');
+          focus = { key: holder.getAttribute('data-sw-key'), i: Array.prototype.indexOf.call(ctl, ae) };
+        }
+      }
+      draw();
+      var find = function (k) {
+        var all = reviewWrap.querySelectorAll('[data-sw-key]');
+        for (var i = 0; i < all.length; i++) if (all[i].getAttribute('data-sw-key') === k) return all[i];
+        return null;
+      };
+      if (anchor) {
+        var n2 = find(anchor);
+        if (n2) sc.scrollTop += n2.getBoundingClientRect().top - top0;
+      }
+      if (focus) {
+        var h2 = find(focus.key);
+        var c2 = h2 ? h2.querySelectorAll('button, summary, a, input')[focus.i] : null;
+        if (c2 && c2.focus) { try { c2.focus({ preventScroll: true }); } catch (e) { c2.focus(); } }
+      }
     }
 
     function renderReview() {
@@ -5383,6 +5969,22 @@
         // "Block counters: none found" (they were never going to be there).
         if (!n && ((g.id === 'sizes' && (parsed.kind === 'bag' || parsed.kind === 'quilt')) ||
             (g.id === 'units' && parsed.kind !== 'quilt'))) return;
+        // Wave M: block cutting charts still being checked are named but never imported (bomPending).
+        var held = g.id === 'cutting' && n && bomPending(parsed);
+        if (held) {
+          var hRow = C.el('div', 'list-item sw-review-row sw-empty-row');
+          var hCheck = C.button('check', '✓', 'Cutting list, not imported yet');
+          hCheck.setAttribute('role', 'checkbox');
+          hCheck.setAttribute('aria-checked', 'false');
+          hCheck.disabled = true;
+          var hText = C.el('span', 'item-text');
+          hText.appendChild(C.el('span', 'sw-review-label', g.label));
+          hText.appendChild(C.el('span', 'sw-review-count', 'The booklet’s block cutting charts are not imported yet: the app is still checking how it reads them. Cut from the booklet’s own pages for now.'));
+          hRow.appendChild(hCheck);
+          hRow.appendChild(hText);
+          list.appendChild(hRow);
+          return;
+        }
         var row = C.el('div', 'list-item sw-review-row' + (n ? '' : ' sw-empty-row'));
         var check = C.button('check', '✓', g.label + ', ' + n + ' found');
         check.setAttribute('role', 'checkbox');
@@ -5390,11 +5992,17 @@
         check.disabled = !n;
         C.on(check, 'click', function () {
           checks[g.id] = !checks[g.id];
+          userTicks[g.id] = checks[g.id];
           check.setAttribute('aria-checked', checks[g.id] ? 'true' : 'false');
         });
         var text = C.el('span', 'item-text');
         text.appendChild(C.el('span', 'sw-review-label', g.label));
-        text.appendChild(C.el('span', 'sw-review-count', n ? (g.words ? g.words(parsed) : n + ' found ' + (g.note(parsed) || '')) : 'none found'));
+        // Wave M: a table read from the page layout says so on its own row.
+        var fromLayout = n && layoutRead && layoutRead.some(function (b) {
+          return g.id === 'sizes' ? /chart/.test(b.kind) : (g.id === 'fabric' && b.kind === 'fabric');
+        });
+        text.appendChild(C.el('span', 'sw-review-count', (n ? (g.words ? g.words(parsed) : n + ' found ' + (g.note(parsed) || '')) : 'none found') +
+          (fromLayout ? ' · read from the page layout' : '')));
         var expand = C.button('item-del', '▸', 'Show the ' + g.label.toLowerCase());
         expand.disabled = !n;
         C.on(expand, 'click', function () { openGroupPreview(g); });
@@ -5467,11 +6075,17 @@
       }
 
       reviewWrap.appendChild(list);
+      // Wave M: tables read from where the numbers sit (sew-engine §1) say so, and ask for a look.
+      if (layoutRead && layoutRead.length) {
+        reviewWrap.appendChild(C.el('p', 'sw-layout-note', '📐 ' + layoutLine(layoutRead)));
+      }
       // Wave L (sew-engine §5): page by page, how sure, and what was not read
       var rsNode = readSummaryNode(parsed, { emptyPages: pdfFile ? emptyPages : [] });
       if (rsNode) {
         var rsDet = document.createElement('details');
         rsDet.className = 'sw-readsum-det';
+        rsDet.open = readSumOpen;
+        rsDet.addEventListener('toggle', function () { readSumOpen = rsDet.open; });
         var rsSum = document.createElement('summary');
         rsSum.textContent = 'How sure, page by page';
         rsDet.appendChild(rsSum);
@@ -5483,6 +6097,21 @@
         parsed.warnings.forEach(function (w) { warn.appendChild(C.el('div', 'sw-warning', '⚠ ' + w)); });
         reviewWrap.appendChild(warn);
       }
+      keyReview();
+    }
+
+    /** Stable names for the review's blocks and rows, so a redraw can find the same place again. */
+    function keyReview() {
+      var seen = {};
+      var mark = function (n, k) { seen[k] = (seen[k] || 0) + 1; n.setAttribute('data-sw-key', k + '#' + seen[k]); };
+      Array.prototype.forEach.call(reviewWrap.children, function (n) {
+        if (n.classList.contains('sw-review-list')) {
+          Array.prototype.forEach.call(n.children, function (r) {
+            var l = r.querySelector('.sw-review-label');
+            mark(r, 'row:' + (l ? l.textContent : r.className));
+          });
+        } else mark(n, n.tagName + '.' + n.className);
+      });
     }
 
     /** Read the picture pages with the opt-in reader and show every line as "check it". */
@@ -5525,6 +6154,8 @@
                 if (!parsed) return;
                 parsed.steps = (parsed.steps || []).concat(steps);
                 checks.steps = true;
+                stepsByHand = true;
+                userTicks.steps = true;
                 renderReview();
                 syncFooter();
               }
@@ -5546,8 +6177,14 @@
       openParagraphPicker({
         text: src,
         onUse: function (steps) {
+          // Wave M: the tables read from the page layout may have landed while the picker was open.
+          if (parsed && parsed.sourceText !== src) {
+            try { refreshed = S.parse(parsed.sourceText, { fallbackSteps: true, columns: lastColumns }); } catch (e) { /* keep the first read */ }
+          }
           if (refreshed) parsed = refreshed;
           parsed.steps = steps;
+          stepsByHand = true;
+          userTicks.steps = true;
           parsed.warnings = (parsed.warnings || []).filter(function (w) {
             return String(w).indexOf('No numbered steps found') < 0;
           });
@@ -5567,13 +6204,13 @@
             return 'Optional' + (s.section ? ' (' + s.section + ')' : '') + ': ' + clip(s.text, 80);
           }));
       }
-      else if (g.id === 'cutting') rows = parsed.cuttingList.map(function (r) { return r.piece + ' × ' + r.qty + ' · ' + MATERIAL_NAMES[r.material]; });
-      else if (g.id === 'notions') rows = parsed.notions.map(function (r) { return r.text; });
+      else if (g.id === 'cutting') rows = parsed.cuttingList.map(function (r) { return r.qty > 0 ? r.piece + ' × ' + r.qty + ' · ' + MATERIAL_NAMES[r.material] : '? ' + r.piece + ' (not sure: shown as printed)'; });
+      else if (g.id === 'notions') rows = parsed.notions.map(function (r) { return (r.unsure ? '? ' : '') + r.text + (r.unsure ? ' (not sure: ' + r.unsure + ')' : ''); });
       else if (g.id === 'sizes' && parsed.sizes) {
         rows = [parsed.sizes.labels.join('  ')].concat(
           parsed.sizes.chart.concat(parsed.sizes.finished).map(function (r) { return r.label + ': ' + r.values.join('  '); })
         );
-      } else if (g.id === 'fabric') rows = parsed.fabric.map(function (r) { return r.line || (r.name + ' ' + r.width); });
+      } else if (g.id === 'fabric') rows = parsed.fabric.map(function (r) { return (r.unsure ? '? ' : '') + (r.line || (r.name + ' ' + r.width)) + (r.unsure ? ' (not sure: ' + r.unsure + ')' : ''); });
       else if (g.id === 'seamAllowance' && parsed.seamAllowance) {
         rows = [parsed.seamAllowance.text].concat((parsed.seamAllowance.exceptions || []).map(function (e) { return '— ' + e.text; }));
       } else if (g.id === 'units') rows = parsed.units.map(function (u) { return u.name + ': ' + u.target; });
@@ -5623,6 +6260,8 @@
       }
 
       Store.updateCraftData(projectId, function () { return next; });
+      imported = true;
+      pendingRedraw = null;
       emitChange(projectId, 'import');
 
       if (textOnly) {
@@ -6833,6 +7472,10 @@
     },
     /** { rowId: true } for cutting rows of an alternative the sewist did not choose (the board leaves them out). */
     cutSkipped: function (p) { p = projOf(p); return p ? cutSkipped(p, dataOf(p)) : {}; },
+    /** Wave M round 5: the app's one line for a brand-name notion ("Timtex"), or ''. */
+    brandNote: brandNote,
+    /** Wave M round 6: "for Block 18" / "3 for Block 6 · 3 for Block 12" for a block-of-the-month cut, or ''. */
+    blockWords: blockWords,
     /** S.cutTotals over the rows this make needs. */
     cutTotals: function (p) { p = projOf(p); return p ? cutTotalsMine(p, dataOf(p)) : null; },
     /** Photo keys of the sewist's own photos on a step (after loadPhotos). */
@@ -6843,6 +7486,8 @@
     },
     summaryLine: function (p) { p = projOf(p); return p ? summaryLine(p) : ''; },
     __test: {
+      figurePages: figurePages, stepFigRefs: stepFigRefs, brandNote: brandNote,
+      blockWords: blockWords, blockCharts: blockCharts, openBlockSheet: openBlockSheet,
       ready: function (id) { var p = projOf(id); return p ? readySteps(p, dataOf(p)) : []; },
       history: function (body, id) { var p = projOf(id); return p ? renderHistory(body, p, C) : false; },
       readyCardShown: function (id) { var p = projOf(id); return p ? showReadyCard(p, dataOf(p)) : false; },
@@ -6884,7 +7529,10 @@
       captureFigures: captureFigures,
       renameFromPattern: renameFromPattern,
       patternName: patternNameOf,
-      saLabel: function (id) { var p = projOf(id); return p ? saLabel(dataOf(p)) : ''; }
+      saLabel: function (id) { var p = projOf(id); return p ? saLabel(dataOf(p)) : ''; },
+      importSheet: function () { return importHook; },
+      layoutTables: layoutTables,
+      easeRemark: easeRemark
     }
   };
 

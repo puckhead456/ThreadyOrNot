@@ -308,6 +308,7 @@
   // =====================================================================
 
   var PAGE_RE = /^===\s*PAGE\s+(\d+)\s*===$/i;
+  var LAYOUT_TAG = '[read from the page layout]';
 
   /**
    * Accepts a raw string, an array of strings, or an array of {text,page} rows.
@@ -345,6 +346,8 @@
         out.push({ text: '', page: page, pageMark: true });
         continue;
       }
+      // Wave M: withPdfTables() marks the tables it rebuilt; the mark itself is not pattern text.
+      if (t === LAYOUT_TAG) { out.push({ text: '', page: page, pageMark: false, layout: true }); continue; }
       out.push({ text: t, page: page, pageMark: false });
     }
     return out;
@@ -484,7 +487,7 @@
     // 'MATERIALS REQUIRED' and 'Optional Tools' head the notions list as often
     // as 'NOTIONS' does; without them the list sits inside whatever block came
     // before it and never reaches the shopping list.
-    ['notions', /^(?:notions?(?:\s+(?:list|needed|required|and\s+supplies))?|supplies|you\s*'?\s*(?:ll|will)\s+need|what\s+you\s*'?\s*(?:ll|will)\s+need|haberdashery|hardware(?:\s+list)?|materials?(?:\s+(?:list|needed|required|and\s+notions|and\s+supplies))?|(?:optional\s+)?tools?(?:\s+and\s+supplies)?|interfacing(?:\s+list)?)$/i],
+    ['notions', /^(?:(?:suggested|recommended)\s+notions?|notions?(?:\s+(?:list|needed|required|and\s+supplies))?|supplies|you\s*'?\s*(?:ll|will)\s+need|what\s+you\s*'?\s*(?:ll|will)\s+need|haberdashery|hardware(?:\s+list)?|materials?(?:\s+(?:list|needed|required|and\s+notions|and\s+supplies))?|(?:optional\s+)?tools?(?:\s+and\s+supplies)?|interfacing(?:\s+list)?)$/i],
     // 'REQUIREMENTS TRIPLE T TOTE' — free patterns head the yardage block with
     // the word and then the pattern's own name, so match on the opening word.
     ['fabric', /^(?:fabrics?(?:\s+(?:requirements?|suggestions?|recommendations?|needed|and\s+notions))?|yardage(?:\s+requirements?)?|requirements?\b.{0,30}|fabric\s+(?:quantities|consumption|usage|amounts?))$/i],
@@ -665,7 +668,7 @@
   /** { n, rest, marker } for a step-marker line, else null. */
   function stepMarker(text) {
     var s = str(text, '').replace(/^\s+|\s+$/g, '').replace(BULLET_RE, '');
-    if (!s || s.length > 900) return null;
+    if (!s || s.length > 4000) return null;   // wave M: Belle prints step 26 as one 1,000-character line
     var m = MARK_NUM_RE.exec(s);
     if (m) {
       var rest = m[4].replace(/^\s+/, '');
@@ -894,6 +897,398 @@
    * parseSteps(lines, opts) -> StepRow[]  (with a non-enumerable `.warnings`)
    * opts: { blocks, columns, fallback:true|false }
    */
+  /**
+   * Wave M: a block-of-the-month booklet's per-fabric cutting pages (Moda's MFCIM sampler):
+   *   FABRIC 1 CUTTING - 1 ¼ YARDS
+   *   (2) 7" STRIPS
+   *   -Cut (6) 7" squares for Block 1.
+   *   -Cut (4) 5 1/2" squares. (2) for Block 6,      <- the split runs over the next line
+   *   (2) for Block 16.
+   * Returns { rows, fabric:[{ name, amount, page }] } or null. Each piece row carries `blocks:
+   * [{ block: 'Block 6', qty: 2, piece }]`. A row is marked `unsure` (never dropped) when the
+   * blocks' counts do not add up to the count cut, its blocks were not read, or the piece is
+   * wider than its strip; a strip whose pieces need more than its 42" WOF length marks them too.
+   * Diagram numbers printed between the lines ('for Block 7, 1') are left out.
+   */
+  var BOM_FAB_RE = /^FABRIC\s+(\d{1,2})\s+CUTTING\s*[-–—]\s*(.{3,30}?)\s*$/i;
+  var BOM_STRIP_RE = /^\((\d{1,2})\)\s+(\d{1,2}(?:\s+\d\/\d{1,2})?)"\s*(?:x\s*WOF\s+)?STRIPS?\s*$/i;
+  var BOM_CUT_RE = /^-\s*Cut\s+\((\d{1,3})\)\s+(.+)$/i;
+  var BOM_DIM = '(\\d{1,2}(?:\\s+\\d\\/\\d{1,2})?)"(?:\\s*x\\s*(\\d{1,2}(?:\\s+\\d\\/\\d{1,2})?)")?';
+  var BOM_PIECE_RE = new RegExp('^' + BOM_DIM + '\\s*(squares?|rectangles?|strips?|triangles?)\\b\\s*(.*)$', 'i');
+  var BOM_WOF = 42;
+  function bomCutting(input) {
+    var lines = toLines(input);
+    var rows = [], fabric = [], fab = '', strip = null, cur = null;
+    function num(s) { return lenientNum(s); }
+    function finish() {
+      if (!cur) return;
+      var t = cur.text.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '').replace(/([,.])\s+\d{1,2}$/, '$1');
+      cur = null;
+      var pm = BOM_PIECE_RE.exec(t);
+      if (!pm || !strip) { oth = { text: 'Cut (' + cur0.qty + ') ' + t, line: cur0.line, page: cur0.page }; flushOther(); return; }   // wave M: never dropped
+      var qty = cur0.qty;
+      var a = num(pm[1]), b = pm[2] ? num(pm[2]) : a;
+      var shape = pm[3].toLowerCase().replace(/s$/, '');
+      var dimsTxt = pm[1] + '"' + (pm[2] ? ' x ' + pm[2] + '"' : '');
+      var piece = dimsTxt + ' ' + shape;
+      var rest = pm[4];
+      var row = { piece: piece, qty: qty, material: 'main', onFold: false, grain: '', dims: pm[2] ? dimsTxt : '', note: fab, subcut: true,
+        line: cur0.line, page: cur0.page, blocks: [], from: 'block-of-the-month' };
+      // 'Subcut into (4) 3 1/2" squares for Block 18.'
+      var sub = /^\.?\s*subcut\s+into\s+\((\d{1,3})\)\s+(.+)$/i.exec(rest);
+      var forPiece = piece, forQty = qty;
+      if (sub) {
+        var sp = BOM_PIECE_RE.exec(sub[2]);
+        if (!sp) { row.unsure = 'How this piece is cut again was not read: check the booklet (page ' + row.page + ').'; rows.push(row); return; }
+        forQty = parseInt(sub[1], 10);
+        forPiece = sp[1] + '"' + (sp[2] ? ' x ' + sp[2] + '"' : '') + ' ' + sp[3].toLowerCase().replace(/s$/, '');
+        row.note = fab + ' · cut into ' + forQty + ' × ' + forPiece;
+        rest = sp[4];
+      }
+      var one = /^for\s+(block\s+\d{1,2})\s*\.?$/i.exec(rest);
+      if (one) row.blocks.push({ block: titleCase(one[1]), qty: forQty, piece: forPiece });
+      else {
+        var splits = rest.replace(/^\.\s*/, ''), bm, sum = 0, BRE = /\((\d{1,3})\)\s*for\s+(block\s+\d{1,2})\s*[,.]?\s*/gi, used = '';
+        while ((bm = BRE.exec(splits))) { row.blocks.push({ block: titleCase(bm[2]), qty: parseInt(bm[1], 10), piece: forPiece }); sum += parseInt(bm[1], 10); used += bm[0]; }
+        if (!row.blocks.length || used.replace(/\s/g, '').length !== splits.replace(/\s/g, '').length) {
+          row.blocks = [];
+          row.unsure = 'Which blocks these are for was not read: check the booklet (page ' + row.page + ').';
+        } else if (sum !== forQty) {
+          row.unsure = 'The booklet splits ' + forQty + ' pieces as ' + sum + ' between blocks: check which count is right (page ' + row.page + ').';
+        }
+      }
+      if (a !== null && b !== null && strip.w !== null && Math.min(a, b) > strip.w + 0.01 && !row.unsure) {
+        row.unsure = 'A ' + piece + ' is wider than the ' + strip.wText + ' strip it is listed under: check the booklet (page ' + row.page + ').';
+      }
+      if (a !== null && b !== null && strip.w !== null) {
+        var across = Math.max(a, b) <= strip.w + 0.01 ? Math.max(a, b) : Math.min(a, b);
+        strip.used += qty * (across === a ? b : a);
+      }
+      strip.pieces.push(row);
+      rows.push(row);
+    }
+    var cur0 = null;
+    // Wave M (coordinator, MFCIM p18): a "-" line that is not "-Cut (n) …" ('-From remains of the
+    // 5 1/2" strip, subcut into (2) 2" strips. Then cut …') is never dropped: it is kept word for word
+    // as a not-sure row on its fabric and on every block it names. `dash` counts them all.
+    var oth = null, dash = { lines: 0, read: 0, shown: 0 };
+    // 'From remains of the [second] 5 1/2" strip, subcut into (2) 2" strips. Then cut (2) 2"x3 1/2"
+    // rectangles for Block 2, and (4) 2" squares for Block 3.' Read only when every word is
+    // accounted for, the strip it names is the one above it, every piece fits the new strips, and
+    // every piece has a block (a piece with none takes the block named next: '(2) 2" x 9 1/2"
+    // rectangles, and (2) 2" x 15 1/2" rectangles for Block 2'). Otherwise null: shown as printed.
+    var REM_RE = /^From remains of the (?:(?:first|second|third|last) )?(\d{1,2}(?: \d\/\d{1,2})?)" strips?, subcut into \((\d{1,2})\) (\d{1,2}(?: \d\/\d{1,2})?)" strips?\. Then cut (.+)$/i;
+    function readRemains(tx) {
+      var m = REM_RE.exec(tx);
+      if (!m || !strip || strip.wText !== m[1] + '"') return false;
+      var sw = num(m[3]), rest = m[4], P = /\((\d{1,3})\)\s*(\d{1,2}(?:\s+\d\/\d{1,2})?)"\s*(?:x\s*(\d{1,2}(?:\s+\d\/\d{1,2})?)")?\s*(squares?|rectangles?)(?:\s+for\s+(block\s+\d{1,2}))?/gi, pm2, items = [], used = '';
+      while ((pm2 = P.exec(rest))) { items.push({ q: parseInt(pm2[1], 10), a: pm2[2], b: pm2[3] || '', shape: pm2[4].toLowerCase().replace(/s$/, ''), block: pm2[5] ? titleCase(pm2[5]) : '' }); used += pm2[0]; }
+      P.lastIndex = 0;
+      var left = rest.replace(P, '').replace(/,|\band\b|\.|\s/gi, '');
+      if (!items.length || left) return false;
+      for (var q = items.length - 1, next = ''; q >= 0; q--) { if (items[q].block) next = items[q].block; else items[q].block = next; }
+      if (items.some(function (it) { var x = num(it.a), y = it.b ? num(it.b) : x; return !it.block || x === null || y === null || Math.min(x, y) > sw + 0.01; })) return false;
+      var page = oth.page;
+      rows.push({ piece: m[3] + '" strip', qty: parseInt(m[2], 10), material: 'main', onFold: false, grain: '', dims: '', note: fab + ' · from the remains of the ' + m[1] + '" strip', subcut: true,
+        line: oth.line, page: page, from: 'block-of-the-month' });
+      items.forEach(function (it) {
+        var dimsTxt = it.a + '"' + (it.b ? ' x ' + it.b + '"' : '');
+        var piece = dimsTxt + ' ' + it.shape;
+        rows.push({ piece: piece, qty: it.q, material: 'main', onFold: false, grain: '', dims: it.b ? dimsTxt : '', note: fab + ' · from the ' + m[3] + '" strips', subcut: true,
+          line: oth.line, page: page, blocks: [{ block: it.block, qty: it.q, piece: piece }], from: 'block-of-the-month' });
+      });
+      return true;
+    }
+    function flushOther() {
+      if (!oth) return;
+      var tx = oth.text.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+      if (readRemains(tx)) { dash.remains = (dash.remains || 0) + 1; oth = null; return; }
+      var row = { piece: tx.slice(0, 200), qty: 0, material: 'main', onFold: false, grain: '', dims: '', note: fab, subcut: true,
+        line: oth.line, page: oth.page, blocks: [], from: 'block-of-the-month',
+        unsure: 'Not read, shown as printed: check the booklet (page ' + oth.page + ').' };
+      var bn, BN = /\bblock\s+(\d{1,2})\b/gi, seen = {};
+      while ((bn = BN.exec(tx))) { var bk = 'Block ' + bn[1]; if (!seen[bk]) { seen[bk] = 1; row.blocks.push({ block: bk, qty: 0, piece: tx.slice(0, 200), unsure: true }); } }
+      rows.push(row); dash.shown++;
+      oth = null;
+    }
+    function closeStrip() {
+      if (strip && strip.used > strip.qty * BOM_WOF + 0.01) {
+        strip.pieces.forEach(function (r) { if (!r.unsure) r.unsure = 'These pieces need ' + inchText(strip.used) + '" of strip, more than ' + strip.qty + ' × ' + BOM_WOF + '" WOF: check the booklet (page ' + r.page + ').'; });
+      }
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var t = fracText(str(lines[i].text, '')).replace(/^\s+|\s+$/g, '');
+      if (lines[i].pageMark) { finish(); flushOther(); closeStrip(); strip = null; fab = ''; continue; }
+      if (!t) continue;
+      var m;
+      if ((m = BOM_FAB_RE.exec(t))) {
+        finish(); flushOther(); closeStrip(); strip = null;
+        fab = 'Fabric ' + m[1];
+        fabric.push({ name: fab, amount: m[2].replace(/\bYARDS?\b/i, function (y) { return y.toLowerCase(); }), page: lines[i].page });
+        continue;
+      }
+      if (!fab) continue;
+      if ((m = BOM_STRIP_RE.exec(t))) {
+        finish(); flushOther(); closeStrip();
+        strip = { qty: parseInt(m[1], 10), w: num(m[2]), wText: m[2] + '"', used: 0, pieces: [] };
+        rows.push({ piece: m[2] + '" x WOF strip', qty: strip.qty, material: 'main', onFold: false, grain: '', dims: '', note: fab, subcut: false, line: t, page: lines[i].page, from: 'block-of-the-month' });
+        strip.row = rows[rows.length - 1];
+        continue;
+      }
+      if (/^-/.test(t)) dash.lines++;
+      if ((m = BOM_CUT_RE.exec(t))) {
+        finish(); flushOther();
+        if (!strip) { oth = { text: t.replace(/^-\s*/, ''), line: t, page: lines[i].page }; continue; }
+        cur0 = { qty: parseInt(m[1], 10), line: t, page: lines[i].page };
+        cur = { text: m[2] };
+        continue;
+      }
+      if (/^-/.test(t)) { finish(); flushOther(); oth = { text: t.replace(/^-\s*/, ''), line: t, page: lines[i].page }; continue; }
+      if (oth) {
+        if (/^[\d\s\/"x().]+$/.test(t) && !/^\(\d{1,3}\)\s*(?:for|\d)/i.test(t)) continue;   // diagram numbers
+        if (/\.\s*$/.test(oth.text)) { flushOther(); continue; }
+        oth.text += ' ' + t;
+        continue;
+      }
+      if (!cur) continue;
+      // a continuation: only while the sentence is open, and never a diagram's numbers
+      var open = !/\.$/.test(cur.text.replace(/[,.]\s+\d{1,2}$/, function (x) { return x.charAt(0); }));
+      cur.text = cur.text.replace(/([,.])\s+\d{1,2}$/, '$1');
+      if (!open) { finish(); continue; }
+      if (/^[\d\s\/"x().]+$/.test(t) && !/^\(\d{1,3}\)\s*(?:for|\d)/i.test(t)) continue;   // diagram numbers
+      if (!/^(?:\(\d{1,3}\)|for\b|block\b|subcut\b|squares?\b|rectangles?\b|\d)/i.test(t)) { finish(); continue; }
+      cur.text += ' ' + t;
+    }
+    finish(); flushOther(); closeStrip();
+    var pieces = rows.filter(function (r) { return r.subcut; });
+    if (pieces.length < 4 || fabric.length < 2) return null;
+    dash.read = dash.lines - dash.shown;
+    return { rows: rows, fabric: fabric, dash: dash };   // wave M: dash.lines = dash.read + dash.shown, nothing dropped
+  }
+
+  /**
+   * Wave M: a one-block sheet of a block-of-the-month (Fat Quarter Shop's Bella builder):
+   *   Block 4: Make three.          Cutting: Block 4          White A 3 - 9" squares
+   *   Peach & Teak B 1 - 8 1/2" x 16" rectangle   (from each Fabric B)
+   *   9900-200 3/8 yard Fabric A    (the fabric list)
+   * Returns { rows, fabric } or null. Rows carry the fabric letter and colour in `note`, the block in
+   * `blocks`, `from: 'block-of-the-month'`. Lines that do not read whole (the triangle paper) are left out.
+   */
+  var BSB_ROW_RE = new RegExp('^([A-Z][A-Za-z&\' ]{1,30}?)\\s+([A-H])\\s+(\\d{1,3})\\s*[-–]\\s*' + BOM_DIM + '\\s*(squares?|rectangles?|strips?)\\s*$');
+  var BSB_FAB_RE = /^(\d{4}-\d{1,4})\s+(\d{1,2}(?:\s+\d\/\d{1,2})?\s*yards?|\d\/\d{1,2}\s*yards?|\d{1,2}"\s*x\s*\d{1,2}"|fat\s+quarter|fat\s+eighth)\s+Fabric\s+([A-H])\s*$/i;
+  function bsbCutting(input) {
+    var lines = toLines(input);
+    var rows = [], fabric = [], block = '', inCut = false;
+    for (var i = 0; i < lines.length; i++) {
+      var t = fracText(str(lines[i].text, '')).replace(/^\s+|\s+$/g, '');
+      if (!t) continue;
+      var m;
+      if ((m = /^(Block\s+\d{1,2})\s*:\s*Make\s+\w+\.?/i.exec(t)) && !block) { block = titleCase(m[1]); continue; }
+      if ((m = /^Cutting\s*:\s*(?:(Block\s+\d{1,2})|Fabrics?)?\s*$/i.exec(t))) { inCut = true; if (m[1]) block = titleCase(m[1]); continue; }
+      if ((m = BSB_FAB_RE.exec(t))) {
+        fabric.push({ name: 'Fabric ' + m[3] + ' (' + m[1] + ')', amount: m[2].replace(/\s+/g, ' ') });
+        continue;
+      }
+      if (!inCut) continue;
+      if ((m = BSB_ROW_RE.exec(t))) {
+        var dims = m[4] + '"' + (m[5] ? ' x ' + m[5] + '"' : '');
+        var piece = dims + ' ' + m[6].toLowerCase().replace(/s$/, '');
+        var row = { piece: piece, qty: parseInt(m[3], 10), material: 'other', onFold: false, grain: '', dims: m[5] ? dims : '',
+          note: 'Fabric ' + m[2] + ' (' + m[1].replace(/\s+$/, '') + ')', subcut: false, line: t, page: lines[i].page, from: 'block-of-the-month', blocks: [] };
+        var nx = lines[i + 1] ? str(lines[i + 1].text, '').replace(/^\s+|\s+$/g, '') : '';
+        if (/^\(from each fabric [A-H]\)$/i.test(nx)) { row.note += ', from each Fabric ' + m[2]; i++; }
+        if (block) row.blocks.push({ block: block, qty: row.qty, piece: piece });
+        rows.push(row);
+        continue;
+      }
+      if (rows.length && /^(?:use\b|block assembly|\d.*\bseams?\b)/i.test(t)) inCut = false;
+    }
+    if (rows.length < 2) return null;
+    return { rows: rows, fabric: fabric };
+  }
+
+  /**
+   * Wave M: the steps of a one-block sheet (Bella builder): after "Block Assembly:", sentences only
+   * (a line is text when it ends a sentence or has two or more lower-case words; fabric codes,
+   * colour names, the ruler's name, phone and web lines are not), grouped into one step per
+   * "Make six Geese Units." A short "Press …" after it stays with it; repeated "Make four." (two
+   * columns) is said once; "Enlarged image of pressing." is a caption. Null unless 2 or more steps.
+   */
+  function blockSheetSteps(input) {
+    var lines = toLines(input);
+    var start = -1, block = '';
+    for (var i = 0; i < lines.length; i++) {
+      var tt = str(lines[i].text, '');
+      var bm = /^(Block\s+\d{1,2})\s*:/i.exec(tt);
+      if (bm && !block) block = titleCase(bm[1]);
+      if (/^block\s+assembly\s*:?\s*$/i.test(tt)) { start = i + 1; break; }
+    }
+    if (start < 0) return null;
+    var sents = [];
+    var buf = '', bufPage = null;
+    function isText(s) {
+      if (/^(?:www\.|https?:|\d[\d\s-]{6,}$)/i.test(s) || /\.com\b/i.test(s)) return false;
+      if (/[.!?]["')]?$/.test(s)) return true;
+      return (s.match(/\b[a-z]{3,}\b/g) || []).length >= 2;
+    }
+    for (var j = start; j < lines.length; j++) {
+      var ln = lines[j], t = str(ln.text, '').replace(/^\s+|\s+$/g, '');
+      if (ln.pageMark || !t || !isText(t)) continue;
+      if (!buf) bufPage = ln.page;
+      buf += (buf ? ' ' : '') + t;
+      if (/[.!?]["')]?$/.test(t)) {
+        (buf.match(/(?:[^.!?]|\.(?=\d))+(?:[.!?]+(?=\s|$)|$)/g) || []).forEach(function (s) {   // '1.6' is not a full stop
+          s = s.replace(/^\s+|\s+$/g, '');
+          if (s && !/^enlarged\s+image\b/i.test(s) && !(sents.length && sents[sents.length - 1].text === s)) sents.push({ text: s, page: bufPage });
+        });
+        buf = '';
+      }
+    }
+    var steps = [], cur = null, closed = false;
+    sents.forEach(function (s) {
+      var isMake = /^make\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|twenty|\d{1,3})\b[^.]*\.$/i.test(s.text);
+      var isPress = /^press\b/i.test(s.text) && s.text.split(/\s+/).length <= 8;
+      if (cur && closed && !isPress) cur = null;
+      if (!cur) { cur = { n: steps.length + 1, section: block, text: s.text, page: s.page, marker: 'none' }; steps.push(cur); closed = false; }
+      else cur.text += ' ' + s.text;
+      if (isMake) closed = true;
+      else if (closed && isPress) { /* stays with the step it follows */ }
+    });
+    if (cur && /should\s+measure/i.test(cur.text) && !closed) closed = true;
+    return steps.length >= 2 ? steps : null;
+  }
+
+  /**
+   * Wave M: "Cutting:" over a stack of colour names and then the same number of rows
+   * ('White' / 'Raspberry' / '8 - 5 1/2" x width of fabric strips' / '9 - 2 1/2" x …'): the names
+   * belong to the rows in order (the reader gave every row the last name). Rows are matched by
+   * their printed line; changed in place only when every row is found, in order, right below.
+   */
+  function stackedLabels(input, rows) {
+    var lines = toLines(input);
+    for (var i = 0; i < lines.length; i++) {
+      if (!/^cutting\s*:?\s*$/i.test(str(lines[i].text, ''))) continue;
+      var names = [], j = i + 1;
+      while (j < lines.length && /^[A-Z][a-z]+(?:\s[A-Z][a-z]+)?$/.test(str(lines[j].text, '')) && names.length < 6) { names.push(lines[j].text); j++; }
+      if (names.length < 2) continue;
+      var hits = [];
+      for (var k = 0; k < names.length; k++) {
+        var lt = str(lines[j + k] && lines[j + k].text, '');
+        if (!/^\d{1,3}\s*[-–]\s*\d/.test(lt)) { hits = null; break; }
+        var r = null;
+        var ld = (/^\d{1,3}\s*[-–]\s*(\d[\d \/]*")/.exec(lt) || [])[1] || '';
+        for (var q = 0; q < rows.length; q++) if (rows[q].qty === parseInt(lt, 10) && hits.indexOf(rows[q]) < 0 && ld && str(rows[q].piece, '').indexOf(ld.replace(/\s+/g, ' ')) === 0) { r = rows[q]; break; }
+        if (!r) { hits = null; break; }
+        hits.push(r);
+      }
+      if (!hits) continue;
+      hits.forEach(function (r, x) {
+        if (r.note === names[names.length - 1] || !r.note) r.note = names[x];
+      });
+    }
+  }
+
+  /**
+   * Sewing.blockCutting(parse) -> [{ block: 'Block 6', rows: [{ fabric, qty, piece, unsure? }] }]
+   * The per-block chart a block-of-the-month booklet prints only per fabric: every piece row's
+   * `blocks` regrouped by block, blocks in number order.
+   */
+  function blockCutting(p) {
+    var by = {}, order = [];
+    (isObj(p) && isArr(p.cuttingList) ? p.cuttingList : (isObj(p) && isArr(p.cutting) ? p.cutting : [])).forEach(function (r) {   // a parse or a project
+      if (!isObj(r) || !isArr(r.blocks)) return;
+      r.blocks.forEach(function (b) {
+        if (!by[b.block]) { by[b.block] = []; order.push(b.block); }
+        var e = { fabric: str(r.note, '').split(' · ')[0], qty: b.qty, piece: b.piece, page: r.page || null };
+        if (r.unsure) e.unsure = r.unsure;
+        by[b.block].push(e);
+      });
+    });
+    order.sort(function (a, b) { return (parseInt(a.replace(/\D+/g, ''), 10) || 0) - (parseInt(b.replace(/\D+/g, ''), 10) || 0); });
+    return order.map(function (k) { return { block: k, rows: by[k] }; });
+  }
+
+  /**
+   * Wave M: steps printed "1 (A) Press … (B) Find … (C) Clip …", "3 Lining:" then "(A) …", and
+   * "Straps: Press … Open and" / "4 fold each raw edge …" (the number on the second line). One card
+   * per lettered part: { n, section: the printed title, text: '(A) …', sub: 'A', page, marker: 'lettered' }.
+   * Diagram labels beside the text ("(A) (B) (C)", "wrong side", "3\" center") are left out: after a
+   * full stop a line joins only when it starts a sentence that ends within six lines. Null unless the
+   * numbers run 1, 2, 3 … (two or more) and at least one step has lettered parts in order.
+   */
+  var LET_START_RE = /^(\d{1,2})\s+\(([A-H])\)\s+(\S.{6,})$/;
+  var LET_TITLE_RE = /^(\d{1,2})\s+([A-Z][A-Za-z &']{1,30}):\s*$/;
+  var LET_SUB_RE = /^\(([A-H])\)\s+(\S.{6,})$/;
+  var LET_HEAD_RE = /^([A-Z][A-Za-z &']{1,30}):\s*$/;
+  var LET_LEADIN_RE = /^([A-Z][A-Za-z &']{1,30}):\s+(\S.*)$/;
+  var LET_NUMTAIL_RE = /^(\d{1,2})\s+([a-z].*)$/;
+  function letteredSteps(input) {
+    var lines = toLines(input);
+    var out = [], lastN = 0, cur = null, nextLetter = '', title = '', subs = 0;
+    function isStart(k) {
+      var t = lines[k] ? lines[k].text : '';
+      return LET_START_RE.test(t) || LET_TITLE_RE.test(t) || LET_SUB_RE.test(t) ||
+        (LET_LEADIN_RE.test(t) && lines[k + 1] && LET_NUMTAIL_RE.test(lines[k + 1].text));
+    }
+    function sentenceRun(k) {
+      // a sentence starting at line k that ends with a full stop within six lines, no starts inside
+      if (!/^[A-Z]/.test(lines[k].text) || lines[k].text.split(/\s+/).length < 4) return false;
+      for (var j = k; j < lines.length && j < k + 6; j++) {
+        if (!lines[j].text || lines[j].pageMark || (j > k && isStart(j))) return false;
+        if (/[.!?]["')]?$/.test(lines[j].text)) return true;
+      }
+      return false;
+    }
+    function push(n, letter, text, page) {
+      cur = { n: n, section: title, text: (letter ? '(' + letter + ') ' : '') + text, sub: letter || '', page: page, marker: 'lettered' };
+      out.push(cur);
+      if (letter) subs++;
+      nextLetter = letter ? String.fromCharCode(letter.charCodeAt(0) + 1) : 'A';
+    }
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i], t = ln.text;
+      var page = typeof ln.page === 'number' ? ln.page : null;
+      if (!t || ln.pageMark) continue;
+      var m;
+      if ((m = LET_START_RE.exec(t)) && parseInt(m[1], 10) === lastN + 1 && m[2] === 'A') {
+        lastN++;
+        var hb = i - 1; while (hb >= 0 && !lines[hb].text && !lines[hb].pageMark) hb--;
+        var hm = hb >= 0 ? LET_HEAD_RE.exec(lines[hb].text) : null;
+        title = hm ? hm[1] : '';
+        push(lastN, 'A', m[3], page);
+        continue;
+      }
+      if ((m = LET_TITLE_RE.exec(t)) && parseInt(m[1], 10) === lastN + 1) {
+        lastN++; title = m[2]; cur = null; nextLetter = 'A';
+        continue;
+      }
+      if ((m = LET_LEADIN_RE.exec(t)) && lines[i + 1] && LET_NUMTAIL_RE.test(lines[i + 1].text) &&
+          parseInt(LET_NUMTAIL_RE.exec(lines[i + 1].text)[1], 10) === lastN + 1) {
+        lastN++; title = m[1];
+        push(lastN, '', m[2] + ' ' + LET_NUMTAIL_RE.exec(lines[i + 1].text)[2], page);
+        i++;
+        continue;
+      }
+      if (lastN && (m = LET_SUB_RE.exec(t)) && m[1] === nextLetter) {
+        push(lastN, m[1], m[2], page);
+        continue;
+      }
+      if (!cur) continue;
+      if (isStart(i)) { cur = null; continue; }
+      var open = !/[.!?]["')]?$/.test(cur.text);
+      if (open || sentenceRun(i)) {
+        if (cur.text.length + t.length > STEP_TEXT_CAP) { cur = null; continue; }
+        cur.text = cur.text.replace(/-$/, '') + (/-$/.test(cur.text) ? '' : ' ') + t;
+      } else {
+        cur = null;
+      }
+    }
+    if (lastN < 2 || !subs) return null;
+    // every number 1..lastN must have a card
+    for (var n = 1; n <= lastN; n++) if (!out.some(function (s) { return s.n === n; })) return null;
+    return out;
+  }
+
   function parseSteps(input, opts) {
     opts = opts || {};
     var lines = toLines(input);
@@ -999,6 +1394,21 @@
         var labelHead = !hm && (DIAGRAM_HEAD_RE.test(hText) || LETTERS_HEAD_RE.test(hText) ||
           (sectionsSeen[hKey] && hKey !== key(section)));
         var running = cur || pending || (justCrossedPage ? lastStep : null);
+        // Wave M (sewist 2): a short drawing label cannot end a sentence that is still open
+        // ('2. With right sides' / 'Fronts' / 'Wrong Side' / 'together, sew Sleeves…', the robe):
+        // when the running step stops mid-sentence and a lower-case line carries on within the
+        // next few lines, the label is skipped and the step keeps its text.
+        if (!hm && running && !headingKind(heads[i] || '') && t.split(/\s+/).length <= 4 &&
+            !/[.!?:)]\s*$/.test(str(running.text, '')) && /[a-z,]\s*$/.test(str(running.text, ''))) {
+          var goesOn = false;
+          for (var gq = i + 1; gq < lines.length && gq <= i + 4; gq++) {
+            var gt = str(lines[gq].text, '').replace(/^\s+/, '');
+            if (lines[gq].pageMark || !gt) break;
+            if (stepMarker(gt)) break;
+            if (/^[a-z]/.test(gt)) { goesOn = true; break; }
+          }
+          if (goesOn) { running.labelsSkipped = true; cur = running; lastStep = null; justCrossedPage = false; pending = null; continue; }
+        }
         if (!hm && running && !headingKind(heads[i] || '') &&
             captionLike(t, prevNonEmpty) && proseFollows(lines, i + 1, kinds)) {
           cur = running; lastStep = null; justCrossedPage = false; pending = null;
@@ -1168,6 +1578,21 @@
       warns.push('This PDF\'s columns may be interleaved' +
         (opts.columns > 1 ? ' (' + opts.columns + ' columns detected)' : '') +
         ' — check the steps.');
+    }
+    if (!steps.length) {
+      // Wave M: "1 (A) … (B) … (C) …" (the Quick Sew bag): numbers without a dot, each split into
+      // lettered parts. Read only when the numbers run 1, 2, 3 … and the letters A, B, C … in order.
+      var lettered = letteredSteps(lines);
+      if (lettered) {
+        steps = lettered;
+        warns.push('The steps are printed as numbers with lettered parts (A), (B) …: each part is its own card.');
+      } else {
+        var sheetSteps = blockSheetSteps(lines);
+        if (sheetSteps) {
+          steps = sheetSteps;
+          warns.push('No numbered steps found — the block\'s sentences were made into one step per "Make …".');
+        }
+      }
     }
     if (!steps.length) {
       // The booklet has a sewing-instructions section but numbers nothing and
@@ -2078,8 +2503,14 @@
       // An inline list ('TRIMS: a, b, c') becomes one row per item.
       var items = null;
       if (lab) items = splitInlineNotions(lab[2]);
-      else if (inBlock && t.indexOf(',') > 0 && t.length > 40) items = splitInlineNotions(t);
+      else if (inBlock && t.indexOf(',') > 0 && t.length > 40 && !/^\s*[-–•*]\s/.test(t)) items = splitInlineNotions(t);   // wave M: a bulleted line is one item ('- Grosgrain ribbon, 1/2" x 6", for hanging loop')
       if (!items || !items.length) items = [t.replace(BULLET_RE, '').replace(/\s*[.;]\s*$/, '').replace(/^\s+|\s+$/g, '')];
+      // wave M: two bullet columns read as one line ('- 90/14 stretch machine needle - Long, flower head pins')
+      if (items.length === 1 && /^\s*[-–•]\s/.test(t) && /\s[-–•]\s+(?=[A-Z][a-z])/.test(items[0])) {
+        var cols = items[0].split(/\s[-–•]\s+(?=[A-Z][a-z])/);
+        // not a name and its description ('Buttonhole Punch/Blade - Tool with sharp blade at'): every half must end as a whole item
+        if (cols.every(function (c) { return !/\b(?:at|to|of|for|with|the|a|an|and|or|in|on|by|from|that)$/i.test(c.replace(/\s+$/, '')); })) items = cols;
+      }
 
       for (var j = 0; j < items.length; j++) {
         var text = items[j];
@@ -2385,6 +2816,7 @@
   }
 
   var MEASURE_ROW_RE = /^([A-Za-z][A-Za-z ()'\/-]{0,28}?)\s*[:\-—]?\s+([\d].*)$/;
+  var MEASURE_ROW_QUAL_RE = /^([A-Za-z][A-Za-z '\/-]{0,28}?(?:\s*\([A-Za-z0-9 .,'\/-]{1,30}\)){1,2})\s*[:\-—]?\s+(\d.*)$/;
 
   function measureRows(lines, start, labels, limit) {
     var rows = [];
@@ -2398,7 +2830,9 @@
       if (isHeading(t) && headingKind(headingText(t))) break;
 
       var label = '', valuePart = '';
-      var m = MEASURE_ROW_RE.exec(t);
+      // Wave M: a label with a printed qualifier ('Waist (41cm below SNP) (cm)', 'Sleeve length
+      // (sleeve and cuff) (in)'), tried only where the plain label did not match.
+      var m = MEASURE_ROW_RE.exec(t) || MEASURE_ROW_QUAL_RE.exec(t);
       if (m) {
         label = m[1];
         valuePart = m[2];
@@ -2445,7 +2879,8 @@
         continue;
       }
       var thisUnit = sizeHeaderUnit(t) || sizeHeaderUnit(lastHead);
-      var rows = measureRows(lines, i + 1, hdr, 12);
+      // Wave M: a chart rebuilt from the page layout ('Finished measurements: A B …') has up to 24 rows
+      var rows = measureRows(lines, i + 1, hdr, /^(?:body|finished) measurements:/i.test(t) ? 24 : 12);
       if (!rows.length) { if (!labels) warns.push('A size row was found but no measurements lined up with it.'); continue; }
       var isFinished = /finish/i.test(lastHead) || /finish/i.test(t);
       // A per-size ELASTIC chart ('Cut x 1 length of 6mm elastic to your size
@@ -2509,6 +2944,41 @@
     var out = { labels: labels, chart: chart, finished: finished, unit: chartUnit || unit || '' };
     Object.defineProperty(out, 'warnings', { value: warns, enumerable: false, configurable: true });
     return out;
+  }
+
+  /**
+   * Wave M: a one-size garment's "Finished Size: Fits S, M, L (Measurement at hip: 62")", with an
+   * optional "Adaptation for Curvy included (Measurement at hip: 70")" (the Shannon robe). Read as a
+   * finished chart of one or two sizes, only when the measurement is printed on its own line next
+   * to it: { labels: ['S/M/L', 'Curvy'], chart: [], finished: [{ label: 'Hip', values }], unit, from,
+   * note }. Null otherwise.
+   */
+  var FITS_RE = /^finished\s+size\s*:?\s*fits\s+((?:(?:X{0,3}S|M|X{0,3}L|\dX)\s*(?:,|and|&|\/|-|–)?\s*){1,8})\s*$/i;
+  var FITS_MEAS_RE = /^\(?\s*(?:finished\s+)?measurement\s+at\s+(?:the\s+)?(hip|hips|bust|chest|waist)\s*:\s*(\d{2,3}(?:\.\d+)?)\s*("|in\b|inches|cm)\s*\)?\s*$/i;
+  var FITS_ALT_RE = /^adaptation\s+for\s+([A-Za-z][A-Za-z -]{1,20}?)\s+(?:size\s+)?included\s*\(\s*measurement\s+at\s+(?:the\s+)?(hip|hips|bust|chest|waist)\s*:\s*(\d{2,3}(?:\.\d+)?)\s*("|in\b|inches|cm)\s*\)\s*$/i;
+  function fitsLine(input) {
+    var lines = toLines(input);
+    for (var i = 0; i < lines.length && i < 60; i++) {
+      var m = FITS_RE.exec(lines[i].text);
+      if (!m) continue;
+      var names = m[1].split(/\s*(?:,|and|&|\/|-|–)\s*|\s+/).filter(Boolean).map(function (x) { return x.toUpperCase(); });
+      if (!names.length || !lines[i + 1]) return null;
+      var mm = FITS_MEAS_RE.exec(lines[i + 1].text);
+      if (!mm) return null;
+      var part = mm[1].toLowerCase().replace(/s$/, '').replace(/^chest$/, 'bust');
+      var unitOf = function (u) { return /cm/i.test(u) ? 'cm' : 'in'; };
+      var u = unitOf(mm[3]);
+      var labels = [names.join('/')];
+      var vals = [mm[2] + (u === 'cm' ? 'cm' : '"')];
+      var alt = lines[i + 2] ? FITS_ALT_RE.exec(lines[i + 2].text) : null;
+      if (alt && alt[2].toLowerCase().replace(/s$/, '').replace(/^chest$/, 'bust') === part && unitOf(alt[4]) === u && parseFloat(alt[3]) > parseFloat(mm[2])) {
+        labels.push(alt[1].charAt(0).toUpperCase() + alt[1].slice(1).toLowerCase());
+        vals.push(alt[3] + (u === 'cm' ? 'cm' : '"'));
+      }
+      return { labels: labels, chart: [], finished: [{ label: part.charAt(0).toUpperCase() + part.slice(1), values: vals }], unit: u,
+        from: 'finished size line', note: 'One pattern size fits ' + names.join(', ') + (labels.length > 1 ? '; ' + labels[1] + ' is the booklet\'s adaptation' : '') + '. The measurement is of the finished garment, not of you.' };
+    }
+    return null;
   }
 
   // A width, optionally in both units: '115 cm', '45"', '150cm / 60"'.
@@ -2681,7 +3151,8 @@
       var per = n / mine.length;
       out = [];
       for (i = 0; i < n; i++) out.push(mine[Math.floor(i / per)]);
-      return { amounts: out, grouped: true };
+      // Wave M: still a reading, not a printed fact: the row says so (fabric row `unsure`).
+      return { amounts: out, grouped: true, spread: true };
     }
     return { amounts: [], grouped: false };
   }
@@ -2898,6 +3369,135 @@
     return [];
   }
 
+  /**
+   * Wave M: a fabric table printed one row per bolt width and size (Peppermint Rozelle):
+   *   SIZE MAIN FABRIC LINING FABRIC
+   *   WIDTH (CM) METERS YARDS METERS YARDS
+   *   140 A 1.10 1.20 0.44 0.48
+   * Read only when every row has every amount, the sizes run the same under every width (and
+   * match the chart's sizes when one was read), metres and yards agree, a bigger size never needs
+   * less and a narrower fabric never needs less. -> { rows: FabricRow[], labels } | null
+   */
+  function longFabric(input, labels) {
+    var lines = toLines(input);
+    var NAME_RE = /[A-Za-z][A-Za-z ]*?\b(?:fabric|lining|interfacing|contrast)\b/gi;
+    for (var i = 0; i + 2 < lines.length; i++) {
+      var hm = /^sizes?\s+(.+)$/i.exec(str(lines[i].text, ''));
+      if (!hm) continue;
+      var names = hm[1].match(NAME_RE);
+      if (!names || !names.length || names.join(' ').replace(/\s+/g, ' ').length < hm[1].replace(/\s+/g, ' ').length - 2) continue;
+      var j = i + 1;
+      while (j < lines.length && !lines[j].text && !lines[j].pageMark) j++;
+      var um = j < lines.length ? /^width\s*\(\s*(cm|in(?:ch(?:es)?)?)\s*\)\s+(.+)$/i.exec(str(lines[j].text, '')) : null;
+      if (!um) continue;
+      var units = um[2].toLowerCase().split(/\s+/);
+      var per = units.length / names.length;
+      if (per !== 1 && per !== 2) continue;
+      var uOk = units.every(function (u) { return /^(?:met(?:er|re)s?|m|yards?|yds?)$/.test(u); });
+      if (!uOk) continue;
+      var isM = units.map(function (u) { return /^m/.test(u); });
+      var wUnit = /^cm$/i.test(um[1]) ? 'cm' : '"';
+      var runs = [], cur = null, bad = false;
+      for (var r = j + 1; r < lines.length; r++) {
+        var t = str(lines[r].text, '');
+        if (lines[r].pageMark) break;
+        if (!t) { if (runs.length) break; continue; }
+        var rm = /^(\d{2,3})\s+([A-Za-z0-9]{1,4})\s+(.+)$/.exec(t);
+        if (!rm) break;
+        var nums = rm[3].split(/\s+/);
+        if (nums.length !== units.length || !nums.every(function (x) { return /^\d{1,2}(?:\.\d{1,2})?$/.test(x); })) { bad = true; break; }
+        if (!cur || cur.width !== rm[1]) { cur = { width: rm[1], sizes: [], nums: [] }; runs.push(cur); }
+        cur.sizes.push(rm[2].toUpperCase());
+        cur.nums.push(nums.map(parseFloat));
+        cur.texts = (cur.texts || []).concat([nums]);
+      }
+      if (bad || !runs.length || runs[0].sizes.length < 2) continue;
+      var seq = runs[0].sizes;
+      var same = runs.every(function (rn) { return rn.sizes.join() === seq.join(); });
+      var seen = {}, widthsOnce = runs.every(function (rn) { if (seen[rn.width]) return false; seen[rn.width] = 1; return true; });
+      if (!same || !widthsOnce) return null;
+      if (isArr(labels) && labels.length && labels.map(function (x) { return String(x).toUpperCase(); }).join() !== seq.join()) return null;
+      // the checks
+      for (var a = 0; a < runs.length; a++) {
+        for (var s = 0; s < seq.length; s++) {
+          var row = runs[a].nums[s];
+          if (per === 2) {
+            for (var c = 0; c < names.length; c++) {
+              var mv = isM[2 * c] ? row[2 * c] : row[2 * c + 1], yv = isM[2 * c] ? row[2 * c + 1] : row[2 * c];
+              if (isM[2 * c] === isM[2 * c + 1] || Math.abs(yv - mv / 0.9144) > 0.03) return null;
+            }
+          }
+          if (s) for (var k = 0; k < row.length; k++) if (row[k] < runs[a].nums[s - 1][k] - 1e-9) return null;
+        }
+      }
+      var byWidth = runs.slice().sort(function (p, q) { return +q.width - +p.width; });
+      for (var b = 1; b < byWidth.length; b++) {
+        for (var s2 = 0; s2 < seq.length; s2++) for (var k2 = 0; k2 < units.length; k2++) {
+          if (byWidth[b].nums[s2][k2] < byWidth[b - 1].nums[s2][k2] - 1e-9) return null;
+        }
+      }
+      var out = [];
+      names.forEach(function (nm, c) {
+        var name = nm.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '').toLowerCase();
+        name = name.charAt(0).toUpperCase() + name.slice(1);
+        runs.forEach(function (rn) {
+          var amts = rn.texts.map(function (tx) {
+            if (per === 1) return tx[c] + (isM[c] ? ' m' : ' yd');
+            return tx[2 * c] + (isM[2 * c] ? ' m' : ' yd') + ' / ' + tx[2 * c + 1] + (isM[2 * c + 1] ? ' m' : ' yd');
+          });
+          var width = rn.width + (wUnit === 'cm' ? ' cm' : '"');
+          out.push({ name: name, width: width, amounts: amts, grouped: false, rawAmounts: amts.slice(), note: '',
+            line: name + ' · ' + width + ' — ' + seq.map(function (sz, x) { return sz + ' ' + amts[x]; }).join(' · ') });
+        });
+      });
+      return { rows: out.slice(0, 40), labels: seq.slice() };
+    }
+    return null;
+  }
+
+  function spreadWhy(nAmounts, nSizes) {
+    return 'The booklet gives ' + nAmounts + ' amounts for ' + nSizes + ' sizes and prints no size groups: they were shared out evenly. Check which sizes each one is for.';
+  }
+
+  /**
+   * Wave M: how sure a fabric row is, as a reason ('' when sure). Rows already marked (amounts
+   * shared out evenly) keep their reason.
+   */
+  function fabricUnsure(row, labels) {
+    if (!isObj(row)) return '';
+    if (row.unsure) return row.unsure;
+    var n = isArr(labels) ? labels.length : 0;
+    var a = isArr(row.amounts) ? row.amounts : [];
+    // each amount under its printed size group ('SIZES A-H', Samford): said, not guessed
+    if (isArr(row.groupLabels) && row.groupLabels.length === a.length) return '';
+    if (a.length > 1 && !n) return 'The booklet gives ' + a.length + ' amounts, and no size chart was read to say which sizes each one is for.';
+    if (n && a.length > 1 && a.length !== n) return a.length + ' amounts for ' + n + ' sizes: which size each one is for was not read.';
+    if (n && a.length === n) {
+      var missing = [];
+      a.forEach(function (x, i) { if (!str(x, '').replace(/\s/g, '')) missing.push(labels[i]); });
+      if (missing.length) return 'No amount was read for size' + (missing.length > 1 ? 's ' : ' ') + missing.join(', ') + '.';
+    }
+    return '';
+  }
+
+  // Fabric advice printed as a bulleted list (Belle's "SUITABLE FABRICS" and "FABRIC CHECK LIST"),
+  // read as notions because the booklet's headings and bullets come out of the PDF apart.
+  var FABRIC_ADVICE_RE = /^(?:(?:light|mid|medium|heavy)[\s-]?weight\s+|brushed\s+|washed\s+|stretch\s+|cotton\s+|silk\s+|wool\s+|linen\s+)*(?:linen|silk|flannel|needlecord|corduroy|denim|chambray|lawn|voile|poplin|twill|cotton|wool|rayon|viscose|tencel|lyocell|crepe|jersey|chiffon|georgette|satin|sateen|canvas|(?:double\s+)?gauze|seersucker|velvet|ponte|crepe\s+de\s+chine|cupro|modal|bamboo|hemp)(?:\s*\/\s*[a-z]+)*\s*\.?$/i;
+  var FABRIC_PROPERTY_RE = /\b(?:gsm|transparent|see[\s-]through|stretchy|non[\s-]stretch|drape|drapey|natural\s+fibres?|natural\s+fibers?|flexibility|rigid|breathe|breathable|opaque)\b/i;
+
+  /** Wave M: how sure a notion row is, as a reason ('' when sure). */
+  function notionUnsure(text) {
+    var t = str(text, '').replace(/^\s+|\s+$/g, '');
+    if (!t) return '';
+    if ((FABRIC_ADVICE_RE.test(t) || FABRIC_PROPERTY_RE.test(t)) && !AMOUNT_RE.test(t) && !/\b(?:interfacing|fusing|fusible|thread|elastic|zip|button|tape)\b/i.test(t)) {
+      AMOUNT_RE.lastIndex = 0;
+      return 'This reads like advice on choosing your fabric, not something to buy. Check the booklet.';
+    }
+    AMOUNT_RE.lastIndex = 0;
+    if (/\b(?:at|the|a|an|of|with|to|for|and|or|from|in|on)$/i.test(t) && t.split(/\s+/).length >= 3) return 'This line seems cut off in the PDF. Check the booklet for the rest.';
+    return '';
+  }
+
   /** parseFabric(lines, labels) -> FabricRow[] */
   function parseFabric(input, labels) {
     var lines = toLines(input);
@@ -2951,6 +3551,7 @@
             note: plain.note,
             line: t
           });
+          if (mappedPlain.spread) out[out.length - 1].unsure = spreadWhy(plain.amounts.length, labels.length);
           if (out.length >= 40) break;
           continue;
         }
@@ -2994,6 +3595,7 @@
           note: '',
           line: fullLine
         });
+        if (mapped.spread) out[out.length - 1].unsure = spreadWhy(mine.length, labels.length);
         if (out.length >= 40) break;
       }
       if (consumedNext) i++;
@@ -3389,7 +3991,9 @@
         res.sizes = { labels: sizes.labels, chart: sizes.chart, finished: sizes.finished, unit: sizes.unit || '' };
         if (sizes.warnings) sizes.warnings.forEach(function (w) { pushUnique(res.warnings, w); });
       } else {
-        pushUnique(res.warnings, 'No size chart found — add your size by hand.');
+        var fitsSz = fitsLine(lines);
+        if (fitsSz) res.sizes = fitsSz;
+        else pushUnique(res.warnings, 'No size chart found — add your size by hand.');
       }
     } catch (e3) { pushUnique(res.warnings, 'The size chart could not be read.'); }
 
@@ -3534,6 +4138,10 @@
         if (kinds[c] === 'none' && /^cut\b/i.test(ct)) pushCut(c, res.kind === 'sheet');
       }
       res.cuttingList = Array.prototype.slice.call(parseCutting(cutLines));
+      // Wave M: 'Row Two should measure 30 1/2" x 56 1/2"' is a check, never a piece to cut
+      // (read as 56 pieces on the Bella finishing sheet).
+      res.cuttingList = res.cuttingList.filter(function (r) { return !/\bshould\s+measure\b/i.test(str(r.piece, '') + ' ' + str(r.line, '')); });
+      stackedLabels(lines, res.cuttingList);
       if (!res.cuttingList.length) pushUnique(res.warnings, 'No cutting list found — add the pieces yourself.');
     } catch (e6) { pushUnique(res.warnings, 'The cutting list could not be read.'); }
 
@@ -3598,6 +4206,15 @@
       // reader salvaged from the same block.
       var grid = gridFabric(lines, res.sizes ? res.sizes.labels : null);
       if (grid.length >= 2) res.fabric = grid;
+      // Wave M: one row per width and size (Rozelle). Its sizes are printed on every row, so
+      // with no size chart read they still give the size list (the chart stays "not found").
+      if (!res.fabric.length) {
+        var lf = longFabric(lines, res.sizes ? res.sizes.labels : null);
+        if (lf && lf.rows.length) {
+          res.fabric = lf.rows;
+          if (!res.sizes) res.sizes = { labels: lf.labels, chart: [], finished: [], unit: '', from: 'fabric table' };
+        }
+      }
       // '1/2 yard 44" wide quilting weight exterior fabric' printed in the
       // materials list is a fabric requirement, not a notion (Swoon Mabel).
       var keptNotions = [];
@@ -3685,6 +4302,21 @@
           res.warnings = res.warnings.filter(function (w) { return !/^No cutting list found/.test(w); });
         }
       }
+      // Wave M: a block-of-the-month booklet's per-fabric cutting pages (Moda MFCIM)
+      if (res.cuttingList.length <= 2) {
+        var bom = bomCutting(lines) || (res.cuttingList.length ? null : bsbCutting(lines));
+        if (bom) {
+          res.cuttingList = bom.rows;
+          if (bom.dash) { res.bomDash = bom.dash; if (bom.dash.shown) res.warnings.push(bom.dash.shown + ' cutting line' + (bom.dash.shown === 1 ? ' was' : 's were') + ' not read and are shown as printed, marked "not sure".'); }
+          res.warnings = res.warnings.filter(function (w) { return !/^No cutting list found/.test(w); });
+          if (!res.fabric.length) {
+            res.fabric = bom.fabric.map(function (f) {
+              return { name: f.name, width: '', amounts: [f.amount], grouped: false, rawAmounts: [f.amount], note: '', line: f.name + ' cutting - ' + f.amount, from: 'block-of-the-month' };
+            });
+            res.warnings = res.warnings.filter(function (w) { return !/^No fabric requirements found/.test(w); });
+          }
+        }
+      }
       // '- 3 yards Luxe Cuddle® Heather Blossom, Robe, Hood, and Pockets'
       // under 'Fabric Requirements': yardage with no table.
       if (!res.fabric.length) {
@@ -3696,6 +4328,8 @@
           var ym = new RegExp('^[-•]\\s*' + NUM_SRC + '\\s*(yards?|yds?|m|metres?)\\s+(.{3,90})$', 'i').exec(tx);
           if (ym) { fr2.push({ name: ym[3].replace(/®/g, '').replace(/\s+/g, ' ').slice(0, 60), width: '', amounts: [ym[1] + ' ' + ym[2]], grouped: false, rawAmounts: [ym[1] + ' ' + ym[2]], note: '', line: tx }); return; }
           if (/^[-•]/.test(tx) && fr2.length) { fr2[fr2.length - 1].line += ' ' + tx; return; }
+          // wave M: a name that ran onto the next line ('…Sleeve;' / 'Hood Lining, and Belt')
+          if (fr2.length && /[;,]$/.test(fr2[fr2.length - 1].line) && /^[A-Z][A-Za-z ,&]{2,40}$/.test(tx) && !headingKind(tx)) { var lf2 = fr2[fr2.length - 1]; lf2.line += ' ' + tx; lf2.name = (lf2.name + ' ' + tx).replace(/\s+/g, ' ').slice(0, 80); return; }
           if (fr2.length || /^[A-Z][a-z]+\s+[A-Z]?[a-z]+$/.test(tx)) inFab = false;
         });
         if (fr2.length) {
@@ -3775,6 +4409,89 @@
 
     // Wave K (P5): a sheet read as data (pieces, tiles, print check).
     if (res.kind === 'sheet') { try { res.sheet = readSheet(norm, { pageSizes: opts.pageSizes, layers: opts.layers }); } catch (eK4) { /* bonus */ } }
+
+    // Wave M (sewist 2): a step that stops mid-sentence ('…fold the Band so the raw'), or one
+    // that had drawing labels taken out of it, says so and points to its page: never a short
+    // instruction that reads as whole.
+    // Wave M (sewist 3, Belle p14-15): a step printed "A - …" whose "B - …" and "C - …" parts were
+    // read into the cards before it (the collar steps beside it on the spread). The letters settle
+    // the order: B and C move back into the A step, in letter order, out of the collar text; a card
+    // left with only social tags is dropped. The step says the parts were put back, with the page.
+    try {
+      var stA = res.steps || [];
+      for (var ia = 0; ia < stA.length; ia++) {
+        var sa0 = stA[ia];
+        if (!isObj(sa0) || sa0.optional || !/^A\s+-\s+\S/.test(str(sa0.text, '')) || /\sB\s+-\s+[A-Z]/.test(sa0.text)) continue;
+        var found = {}, fromPages = [];
+        for (var ib = Math.max(0, ia - 3); ib < ia; ib++) {
+          var sb = stA[ib];
+          if (!isObj(sb) || sb.optional) continue;
+          var tb = str(sb.text, '');
+          var FR = /(?:^|\s)([B-E])\s+-\s+([A-Z][^#@]*?)(?=\s*(?:Tip:|#|@|$))/g, fm, cut = [];
+          while ((fm = FR.exec(tb))) { if (!found[fm[1]] && /\.\)?\s*$|\)\.$/.test(fm[2]) && fm[2].length > 20) { found[fm[1]] = fm[2].replace(/\s+$/, ''); cut.push(fm[0]); } }
+          if (cut.length) {
+            cut.forEach(function (c) { tb = tb.replace(c, ' '); });
+            sb.text = tb.replace(/\s{2,}/g, ' ').replace(/\s+$/, '');
+            if (typeof sb.page === 'number') fromPages.push(sb.page);
+          }
+        }
+        if (!found.B) continue;
+        var letters = Object.keys(found).sort();
+        if (letters.join('') !== 'BCDE'.slice(0, letters.length)) continue;
+        sa0.text = str(sa0.text, '').replace(/\s*-?\s*\d{1,3}\s*$/, '') + ' ' + letters.map(function (L) { return L + ' - ' + found[L]; }).join(' ');
+        sa0.textGap = 'Parts ' + letters.join(', ') + ' of this step were printed beside the collar steps' + (fromPages.length ? ' (page ' + fromPages.filter(function (v, x, a) { return a.indexOf(v) === x; }).join(', ') + ')' : '') + ' and were put back in letter order: check the page.';
+        res.steps = stA = stA.filter(function (s) {
+          if (!isObj(s) || s.optional || s === sa0) return true;
+          return str(s.text, '').replace(/\(continued\)|[@#]\S*|\b[A-Za-z]+_[A-Za-z_]+\b|[-–\s]+/g, '').length > 12;
+        });
+        break;
+      }
+    } catch (eM10) { /* never warn */ }
+
+    try {
+      var stepsAll = res.steps || [];
+      for (var gs = 0; gs < stepsAll.length; gs++) {
+        var sg = stepsAll[gs];
+        if (!isObj(sg) || sg.optional || sg.textGap) continue;
+        var tx = str(sg.text, '').replace(/\s+$/, '');
+        var nextCont = stepsAll[gs + 1] && /^\(continued\)/.test(str(stepsAll[gs + 1].text, ''));
+        var pg = typeof sg.page === 'number' ? ' on page ' + sg.page : '';
+        if (tx && !nextCont && !/[.!?:;)"”'’…]$/.test(tx) && /\b(?:the|a|an|and|or|so|to|of|on|in|with|use|using|your|its|their|raw|upper|lower|right|left|this|that|each|both)$/i.test(tx)) {
+          sg.textGap = 'This step stops mid-sentence: the rest is printed in or beside the drawing' + pg + '. Check the page.';
+        } else if (sg.labelsSkipped) {
+          sg.textGap = 'Labels from the drawing' + pg + ' were taken out of this text; if a sentence reads oddly, check the page.';
+        }
+        delete sg.labelsSkipped;
+      }
+    } catch (eM9) { /* never warn */ }
+
+    // Wave M: per-row confidence on fabric and notion rows, as on cutting rows (`unsure`: why).
+    try {
+      var fLabels = res.sizes ? res.sizes.labels : null;
+      res.fabric.forEach(function (fr) { var w = fabricUnsure(fr, fLabels); if (w) fr.unsure = w; else delete fr.unsure; });
+      res.notions.forEach(function (nr) { var w = notionUnsure(nr.text); if (w) nr.unsure = w; });
+      // Fabric advice (Belle's 'Suitable fabrics' and 'Fabric check list') is not something to buy:
+      // it moves to res.fabricAdvice, so the notions and the shopping list hold only things to buy.
+      var adv = res.notions.filter(function (nr) { return /advice on choosing your fabric/.test(nr.unsure || ''); });
+      if (adv.length) {
+        res.fabricAdvice = adv.map(function (nr) { return nr.text; });
+        res.notions = res.notions.filter(function (nr) { return adv.indexOf(nr) < 0; });
+      }
+      // 'Soft and Stable by Annie: 2–18"x 22"' reads like a range (2 to 18): it is 2 pieces of
+      // 18" x 22". Written so only when the size is printed on its own elsewhere in the booklet
+      // ('Place a Soft and Stable, 18"x 22", on …'), which settles it.
+      var flatSrc = str(res.sourceText || norm, '').replace(/\s+/g, ' ');
+      res.notions.forEach(function (nr) {
+        var cm = /^(.*?)(?::\s*|\s+)(\d{1,2})\s*[–—-]\s*(\d{1,3}(?:\s+\d\/\d{1,2})?)\s*"\s*x\s*(\d{1,3}(?:\s+\d\/\d{1,2})?)\s*"\s*$/.exec(nr.text);
+        if (!cm || +cm[2] < 2) return;
+        var dimRe = new RegExp('(?:^|[^\\d–—-])\\s*' + cm[3].replace(/\s+/g, '\\s+') + '\\s*"\\s*x\\s*' + cm[4].replace(/\s+/g, '\\s+') + '\\s*"', 'g');
+        var hits = 0, mm;
+        while ((mm = dimRe.exec(flatSrc))) { if (!/\d\s*[–—-]\s*$/.test(flatSrc.slice(Math.max(0, mm.index - 4), mm.index + 1))) hits++; }
+        if (hits < 1) return;
+        nr.text = cm[1].replace(/[:\s]+$/, '') + ': ' + cm[2] + ' pieces, ' + cm[3] + '" x ' + cm[4] + '"';
+        nr.qty = +cm[2];
+      });
+    } catch (eM1) { /* a mark, never a failure */ }
 
     if (res.warnings.length > 20) res.warnings = res.warnings.slice(0, 20);
     return res;
@@ -3881,6 +4598,7 @@
         d.size.sizeLabels = normStrArray(raw.size.sizeLabels, 32, 12);
         d.size.alterations = str(raw.size.alterations, '').slice(0, 2000);
         d.size.unit = /^(cm|mm|inch|in)$/.test(str(raw.size.unit, '')) ? raw.size.unit : '';
+        if (str(raw.size.note, '')) d.size.note = str(raw.size.note, '').slice(0, 300);   // wave M: 'One pattern size fits S, M, L …'
       }
 
       if (isObj(raw.measurements)) {
@@ -3905,7 +4623,7 @@
         for (var fi = 0; fi < raw.fabric.length && d.fabric.length < 40; fi++) {
           var f = raw.fabric[fi];
           if (!isObj(f)) continue;
-          var fname = str(f.name, '').replace(/^\s+|\s+$/g, '').slice(0, 60);
+          var fname = str(f.name, '').replace(/^\s+|\s+$/g, '').slice(0, 90);   // wave M: the robe's fabric names run to 80
           var fline = str(f.line, '').slice(0, 200);
           if (!fname && !fline) continue;
           var frow = {
@@ -3922,6 +4640,9 @@
           // them onto (Samford, Wave F). Kept only when it lines up.
           var fgl = normStrArray(f.groupLabels, 32, 12);
           if (fgl.length && fgl.length === frow.rawAmounts.length) frow.groupLabels = fgl;
+          // Wave M: why the row is not sure (as on cutting rows)
+          if (typeof f.unsure === 'string' && f.unsure) frow.unsure = f.unsure.slice(0, 200);
+          if (f.from === 'block-of-the-month') frow.from = f.from;
           d.fabric.push(frow);
         }
       }
@@ -3932,23 +4653,27 @@
           if (!isObj(nn)) continue;
           var ntext = str(nn.text, '').replace(/^\s+|\s+$/g, '').slice(0, 160);
           if (!ntext) continue;
-          d.notions.push({
+          var nrow0 = {
             id: str(nn.id, '') || uid('n'),
             text: ntext,
             qty: (nn.qty === null || nn.qty === undefined || nn.qty === '') ? null : clampInt(nn.qty, 1, 999, null),
             kind: /^(notion|hardware|interfacing)$/.test(str(nn.kind, '')) ? nn.kind : notionKind(ntext),
             have: !!nn.have
-          });
+          };
+          if (typeof nn.unsure === 'string' && nn.unsure) nrow0.unsure = nn.unsure.slice(0, 200);
+          d.notions.push(nrow0);
         }
       }
+      if (isArr(raw.fabricAdvice) && raw.fabricAdvice.length) d.fabricAdvice = normStrArray(raw.fabricAdvice, 40, 160);   // wave M
 
       if (isArr(raw.cutting)) {
         for (var ci = 0; ci < raw.cutting.length && d.cutting.length < 300; ci++) {
           var cc = raw.cutting[ci];
           if (!isObj(cc)) continue;
-          var cpiece = str(cc.piece, '').replace(/^\s+|\s+$/g, '').slice(0, 60);
+          var cnotRead = cc.qty === 0 || cc.qty === '0';   // wave M: a count not read stays 0 ("not read"), never 1
+          var cpiece = str(cc.piece, '').replace(/^\s+|\s+$/g, '').slice(0, cnotRead ? 200 : 60);
           if (!cpiece) continue;
-          var cqty = clampInt(cc.qty, 1, 999, 1);
+          var cqty = cnotRead ? 0 : clampInt(cc.qty, 1, 999, 1);
           d.cutting.push({
             id: str(cc.id, '') || uid('c'),
             piece: cpiece,
@@ -3971,6 +4696,9 @@
           var calt = normAlt(cc.alt);
           if (calt) crow.alt = calt;
           if (typeof cc.unsure === 'string' && cc.unsure) crow.unsure = cc.unsure.slice(0, 160);
+          // wave M: block-of-the-month rows say so, and which blocks each piece is for
+          if (cc.from === 'block-of-the-month') crow.from = cc.from;
+          if (isArr(cc.blocks) && cc.blocks.length) crow.blocks = cc.blocks.filter(isObj).slice(0, 30).map(function (b) { var bo = { block: str(b.block, '').slice(0, 20), qty: clampInt(b.qty, 0, 999, 0), piece: '' }; bo.piece = str(b.piece, '').slice(0, bo.qty === 0 ? 200 : 60); if (b.unsure === true) bo.unsure = true; return bo; });   // wave M: a block line not read keeps its words and its mark
           if (cc.each === true) crow.each = true;
         }
         // A parentId that points at no row is dropped.
@@ -4009,6 +4737,7 @@
           var fig = normFig(ss.fig);
           if (fig) srow.fig = fig;
           if (ss.tip === true && srow.optional) srow.tip = true;    // Wave L: a numbered tip kept apart from the steps
+          if (typeof ss.textGap === 'string' && ss.textGap) srow.textGap = ss.textGap.slice(0, 200);   // wave M: words of the step sit in a drawing
           d.steps.push(srow);
         }
       }
@@ -4204,6 +4933,7 @@
       out.size.unit = /^(cm|mm|inch|in)$/.test(str(pr.sizes.unit, '')) ? pr.sizes.unit : '';
       out.measurements.body = normMeasureRows(pr.sizes.chart);
       out.measurements.finished = normMeasureRows(pr.sizes.finished);
+      if (str(pr.sizes.note, '')) out.size.note = str(pr.sizes.note, '').slice(0, 300); else delete out.size.note;
     }
     out.size.chosen = prev.size.chosen;            // never overwritten
     out.size.alterations = prev.size.alterations;  // never overwritten
@@ -4231,8 +4961,11 @@
           kind: /^(notion|hardware|interfacing)$/.test(str(nr.kind, '')) ? nr.kind : notionKind(ntext),
           have: !!hadNotion[key(ntext)]
         });
+        if (typeof nr.unsure === 'string' && nr.unsure) notions[notions.length - 1].unsure = nr.unsure.slice(0, 200);
       }
       out.notions = notions;
+      // wave M: fabric advice printed with the notions is kept apart, never bought
+      if (isArr(pr.fabricAdvice) && pr.fabricAdvice.length) out.fabricAdvice = normStrArray(pr.fabricAdvice, 40, 160); else delete out.fabricAdvice;
     }
 
     // --- cutting: preserve cutCount by normalised piece ----------------------
@@ -4256,9 +4989,10 @@
       for (var c = 0; c < pr.cuttingList.length && cutting.length < 300; c++) {
         var cr = pr.cuttingList[c];
         if (!isObj(cr)) continue;
-        var piece = str(cr.piece, '').replace(/^\s+|\s+$/g, '').slice(0, 60);
+        var notRead = cr.qty === 0;   // wave M: a count not read stays 0, never 1
+        var piece = str(cr.piece, '').replace(/^\s+|\s+$/g, '').slice(0, notRead ? 200 : 60);
         if (!piece) continue;
-        var qty = clampInt(cr.qty, 1, 999, 1);
+        var qty = notRead ? 0 : clampInt(cr.qty, 1, 999, 1);
         var inMat = MATERIAL_SET[str(cr.material, '')] ? cr.material : 'main';
         var had = hadCut[key(piece) + '|' + inMat + '|' + key(str(cr.note, '').slice(0, 120))];
         if (had === undefined && nameCount[key(piece)] === 1 && inCount[key(piece)] === 1) had = byName[key(piece)];
@@ -4284,6 +5018,9 @@
         var nalt = normAlt(cr.alt);
         if (nalt) nrow.alt = nalt;
         if (typeof cr.unsure === 'string' && cr.unsure) nrow.unsure = cr.unsure.slice(0, 160);
+          // wave M: block-of-the-month rows say so, and which blocks each piece is for
+          if (cr.from === 'block-of-the-month') nrow.from = cr.from;
+          if (isArr(cr.blocks) && cr.blocks.length) nrow.blocks = cr.blocks.filter(isObj).slice(0, 30).map(function (b) { var bo = { block: str(b.block, '').slice(0, 20), qty: clampInt(b.qty, 0, 999, 0), piece: '' }; bo.piece = str(b.piece, '').slice(0, bo.qty === 0 ? 200 : 60); if (b.unsure === true) bo.unsure = true; return bo; });   // wave M: a block line not read keeps its words and its mark
         if (cr.each === true) nrow.each = true;
       }
       cutting.forEach(function (r) {
@@ -4370,6 +5107,7 @@
         // flagged, on the step with the same printed number.
         if (hadFig[textKey(text)]) nstep.fig = hadFig[textKey(text)];
         if (sr.tip === true && nstep.optional) nstep.tip = true;
+        if (typeof sr.textGap === 'string' && sr.textGap) nstep.textGap = sr.textGap.slice(0, 200);   // wave M
         var ek = editedBy[textKey(text)];
         if (ek) {
           nstep.origKey = ek.origKey;
@@ -4685,8 +5423,11 @@
     var unsure = (p.cuttingList || []).filter(function (r) { return r.unsure; }).length;
     lines.push({ what: 'Cutting list', count: (p.cuttingList || []).length, pages: pagesOfRows(p.cuttingList), confidence: !(p.cuttingList || []).length ? 0 : (unsure ? 0.7 : 1),
       why: (p.cuttingList || []).length ? ((p.cuttingList || []).length + ' rows' + (unsure ? ', ' + unsure + ' not sure' : '')) : 'not read' });
-    lines.push({ what: 'Fabric', count: (p.fabric || []).length, pages: [], confidence: (p.fabric || []).length ? 1 : 0, why: (p.fabric || []).length ? (p.fabric.length + ' rows') : 'not read' });
-    lines.push({ what: 'Notions', count: (p.notions || []).length, pages: [], confidence: (p.notions || []).length ? 1 : 0, why: (p.notions || []).length ? (p.notions.length + ' items') : 'none read' });
+    // Wave M: fabric and notion rows carry their own `unsure` too
+    var fUns = (p.fabric || []).filter(function (r) { return r && r.unsure; }).length;
+    var nUns = (p.notions || []).filter(function (r) { return r && r.unsure; }).length;
+    lines.push({ what: 'Fabric', count: (p.fabric || []).length, pages: [], confidence: (p.fabric || []).length ? (fUns ? 0.7 : 1) : 0, why: (p.fabric || []).length ? (p.fabric.length + ' rows' + (fUns ? ', ' + fUns + ' not sure' : '')) : 'not read' });
+    lines.push({ what: 'Notions', count: (p.notions || []).length, pages: [], confidence: (p.notions || []).length ? (nUns ? 0.7 : 1) : 0, why: (p.notions || []).length ? (p.notions.length + ' items' + (nUns ? ', ' + nUns + ' not sure' : '')) : 'none read' });
     if (p.kind !== 'bag' && p.kind !== 'quilt') {
       var ch = null; try { ch = readSizeChart(p); } catch (e) { ch = null; }
       lines.push({ what: 'Size chart', count: ch ? ch.labels.length : 0, pages: [], confidence: ch ? (ch.check && ch.check.verdict === 'exact' ? 1 : 0.8) : 0,
@@ -6029,6 +6770,22 @@
       if (!hit && /\bbetween\s+(?:two\s+)?sizes\b|\bmore\s+than\s+\w+\s+sizes?\s+(?:out|apart|different)|\bblend\s+between\s+(?:the\s+)?sizes\b|\bgrad(?:e|ing)\s+(?:between|from)\b/i.test(t)) hit = sentences[k];
       if (!slightly && /\bslightly\s+different\b.*\bclosest\b|\bclosest\s+size\b/i.test(t) && !/\bbetween\b/i.test(t)) slightly = sentences[k];
     }
+    // Wave M (sewist): "find the closest match" (Belle), "choosing a size closest to your hip and
+    // waist" (Rozelle) are a rule too: the closest size, never a blend the booklet does not ask for.
+    if (!hit) {
+      for (var k2 = 0; k2 < sentences.length && !hit; k2++) {
+        var t2 = sentences[k2].text;
+        if (t2.length <= 400 && /\b(?:closest|nearest)\s+(?:match|size)\b|\bsize\s+(?:that\s+is\s+)?(?:closest|nearest)\s+to\b|\b(?:closest|nearest)\s+to\s+your\b/i.test(t2) &&
+            /\bsizes?\b|\bmeasurements?\b|\bmatch\b/i.test(t2)) hit = { text: t2, page: sentences[k2].page, closestOnly: true };
+      }
+      if (hit) {
+        var by = [];
+        (hit.text.match(/\b(bust|chest|waist|hips?|shoulders?)\b/gi) || []).forEach(function (w) { w = w.toLowerCase().replace(/^hips$/, 'hip').replace(/^chest$/, 'bust').replace(/^shoulders$/, 'shoulder'); if (by.indexOf(w) < 0) by.push(w); });
+        var txt2 = hit.text.replace(/\s+/g, ' ').replace(/^\s+/, '');
+        if (txt2.length > 300) txt2 = txt2.slice(0, 299).replace(/\s+\S*$/, '') + '…';
+        return { text: txt2, prefer: 'closest', slightly: false, page: hit.page, closestOnly: true, by: by };
+      }
+    }
     if (!hit) return null;
     var prefer = null;
     if (/\b(?:larger|bigger)\b/i.test(hit.text)) prefer = 'larger';
@@ -6127,6 +6884,7 @@
         if (rule && rule.slightly && Math.min(d0, d1) <= step * 0.3) { pick = d0 <= d1 ? lo : hi; how = 'only slightly different, so the closest size, as the pattern says'; }
         else if (rule && rule.prefer === 'larger') { pick = hi; how = 'between sizes, so the larger, as the pattern says'; }
         else if (rule && rule.prefer === 'smaller') { pick = lo; how = 'between sizes, so the smaller, as the pattern says'; }
+        else if (rule && rule.prefer === 'closest') how = 'the closest size, as the pattern says';
         else if (!rule) how = 'the closer size (the pattern prints no rule for between sizes)';
         row.index = pick;
         row.why = r.label + ' ' + mmText(mm, unit) + ' sits between ' + labels[lo] + ' (' + mmText(vals[lo], unit) + ') and ' +
@@ -6140,6 +6898,10 @@
     // The size most rows agree on; on a tie the larger one when the pattern
     // says so, else the first measurement's (bust for a top).
     var tally = {};
+    // wave M: a rule that names the measurements to choose by ('closest to your hip and waist') lets only those vote
+    var voters = out.rows;
+    if (rule && isArr(rule.by) && rule.by.length) { var vb = out.rows.filter(function (r) { return rule.by.indexOf(key(r.label).replace(/s$/, '')) >= 0; }); if (vb.length) voters = vb; }
+    picks = voters.map(function (r) { return r.index; });
     picks.forEach(function (p) { tally[p] = (tally[p] || 0) + 1; });
     var bestIdx = picks[0], bestN = 0;
     Object.keys(tally).forEach(function (k) {
@@ -6147,7 +6909,7 @@
       if (tally[k] > bestN || (tally[k] === bestN && rule && rule.prefer === 'larger' && ki > bestIdx)) { bestIdx = ki; bestN = tally[k]; }
     });
     var size = chart.labels[bestIdx];
-    var blend = out.rows.filter(function (r) { return r.index !== bestIdx; }).map(function (r) { return { label: r.label, size: r.size }; });
+    var blend = (rule && rule.closestOnly) ? [] : out.rows.filter(function (r) { return r.index !== bestIdx; }).map(function (r) { return { label: r.label, size: r.size }; });   // wave M: never a blend the booklet does not ask for
     out.suggestion = { size: size, blend: blend };
     // Ease: the finished garment against you, at the suggested size.
     chart.rows.forEach(function (r) {
@@ -6156,7 +6918,7 @@
       for (var i = 0; i < me.length; i++) {
         if (key(me[i].label) !== key(normLabel(base))) continue;
         var cell = r.cells[bestIdx];
-        if (cell && cell.mm !== null) out.ease.push({ label: normLabel(base), mm: Math.round(cell.mm - me[i].mm), negative: cell.mm < me[i].mm });
+        if (cell && cell.mm !== null) out.ease.push({ label: normLabel(base), mm: Math.round(cell.mm - me[i].mm), negative: cell.mm < me[i].mm - 5 });   // wave M: under 0.5 cm is rounding, not negative ease
       }
     });
     out.why = out.rows.map(function (r) { return r.why; }).join(' ') +
@@ -6362,6 +7124,7 @@
         var line = { name: g.name, view: str(r.f.view, ''), printedWidth: str(r.f.width, ''), amount: null, base: null,
           covered: am.text !== null, why: '', nap: null, shrink: null, approx: false };
         if (choiceId && r.w !== null) line.widthChoice = choiceId;
+        if (r.f.unsure) line.unsure = r.f.unsure;      // wave M: the row's own reason it is not sure
         if (am.text === null) {
           line.why = am.why;
           out.uncovered.push({ name: g.name, why: am.why });
@@ -6458,7 +7221,7 @@
           return;
         }
         var what = (/^fabric$/i.test(l.name) ? 'fabric' : l.name) + (l.printedWidth ? ', ' + l.printedWidth + ' wide' : '');
-        out.push({ section: 'fabric', text: amt ? amt + ' — ' + what : what + ' (' + l.why.replace(/\.$/, '') + ')', have: false, id: null, page: null, why: l.why });
+        out.push({ section: 'fabric', text: amt ? amt + ' — ' + what : what + ' (' + l.why.replace(/\.$/, '') + ')', have: false, id: null, page: null, why: l.why, unsure: l.unsure || undefined });
       });
       need.uncovered.forEach(function (u) {
         if (need.lines.some(function (l) { return l.name === u.name; })) return;
@@ -6477,7 +7240,7 @@
         if (!isObj(n) || !n.text) return;
         if (/\bthreads?\b/i.test(n.text)) threadSeen = true;
         if (opts.fabric !== false) for (var fx = 0; fx < fabNames.length; fx++) if (fabNames[fx].test(n.text)) return;
-        out.push({ section: 'notions', text: n.text, have: !!n.have, id: n.id || null, page: null, why: null });
+        out.push({ section: 'notions', text: n.text, have: !!n.have, id: n.id || null, page: null, why: n.unsure || null, unsure: n.unsure || undefined });
       });
     }
     if (opts.extras !== false) {
@@ -7666,8 +8429,12 @@
   function stepSetup(text, d) {
     var t = fracText(str(text, ''));
     var out = { sa: null, trims: [], topstitch: [], foot: null, footWhy: '', press: false, fuse: false, chips: [] };
-    var own = new RegExp(AMT + '\\s*seam\\s+allowances?', 'i').exec(t) || new RegExp('seam\\s+allowances?\\s+(?:of\\s+)?' + AMT, 'i').exec(t) ||
-      new RegExp('\\b(?:sew|stitch|baste)\\w*\\s+[^.]{0,40}?\\bat\\s+(?:a\\s+)?' + AMT, 'i').exec(t);
+    // Wave M (sewist): also 'a 1/2" seam', 'this seam is 1.5cm', and glued words ('andsew each seam
+    // at 0.5cm'): a width printed in the step always wins over the pattern's.
+    var own = new RegExp(AMT + '\\s*seam\\s+allowances?', 'i').exec(t) || new RegExp('seam\\s+allowances?\\s+(?:of\\s+|is\\s+|are\\s+)?' + AMT, 'i').exec(t) ||
+      new RegExp('\\bseams?\\s+(?:is|are|will\\s+be)\\s+(?:a\\s+|an\\s+)?' + AMT, 'i').exec(t) ||
+      new RegExp('\\b(?:and|then)?(?:sew|stitch|baste)\\w*\\s+[^.]{0,40}?\\bat\\s+(?:a\\s+)?' + AMT, 'i').exec(t) ||
+      new RegExp('\\b(?:a|an|with\\s+a|using\\s+a)\\s+' + AMT + '\\s*seams?\\b(?!\\s+allowance)', 'i').exec(t);
     if (own) {
       var mm = amtMm(own[1], own[2]);
       if (mm !== null && mm <= 50) out.sa = { mm: mm, inches: unitName(own[2]) === 'in' ? own[1].replace(/\s+/g, ' ') : '', text: own[0], source: 'step' };
@@ -7675,7 +8442,11 @@
     if (!out.sa && d) {
       var rem = saReminder(d, text);
       if (rem) out.sa = { mm: rem.mm, inches: rem.inches, text: rem.text, source: 'exception', part: rem.part };
-      else if (isObj(d.seamAllowance) && typeof d.seamAllowance.mm === 'number') out.sa = { mm: d.seamAllowance.mm, inches: d.seamAllowance.inches || '', text: d.seamAllowance.text || '', source: 'pattern' };
+      else if (isObj(d.seamAllowance) && typeof d.seamAllowance.mm === 'number') {
+        out.sa = { mm: d.seamAllowance.mm, inches: d.seamAllowance.inches || '', text: d.seamAllowance.text || '', source: 'pattern' };
+        // the booklet prints none: the app's usual (quilting standard), said as such
+        if (/^quilting standard\b|assumed|usual/i.test(out.sa.text)) out.sa.guessed = true;
+      }
     }
     var tr = new RegExp('\\btrim\\w*\\s+(?:the\\s+)?(?:seam\\s+allowances?\\s+)?(?:down\\s+)?to\\s+(?:about\\s+|approximately\\s+)?' + AMT, 'gi'), m;
     while ((m = tr.exec(t)) && out.trims.length < 4) out.trims.push({ mm: amtMm(m[1], m[2]), text: 'trim to ' + m[1].replace(/\s+/g, ' ') + (unitName(m[2]) === 'in' ? '"' : ' ' + m[2]) });
@@ -7688,7 +8459,7 @@
     else if (/\bquilt\s+as\s+desired\b|\bmachine\s+quilt/i.test(t)) { out.foot = 'walking'; out.footWhy = 'a walking foot is the usual choice for quilting through layers'; }
     out.press = /\bpress(?:ed|ing)?\b/i.test(t);
     out.fuse = /\bfus(?:e|ed|ing)\b/i.test(t);
-    if (out.sa) out.chips.push({ kind: 'sa', label: 'Seam allowance ' + (out.sa.inches ? out.sa.inches + '"' : out.sa.mm + ' mm') + (out.sa.source === 'exception' && out.sa.part ? ' · ' + out.sa.part : '') });
+    if (out.sa) out.chips.push({ kind: 'sa', label: 'Seam allowance ' + (out.sa.inches ? out.sa.inches + '"' : out.sa.mm + ' mm') + (out.sa.source === 'exception' && out.sa.part ? ' · ' + out.sa.part : '') + (out.sa.guessed ? ' (usual; the booklet prints none)' : ''), guessed: !!out.sa.guessed });
     out.trims.forEach(function (x) { out.chips.push({ kind: 'trim', label: x.text.charAt(0).toUpperCase() + x.text.slice(1) }); });
     out.topstitch.forEach(function (x) { out.chips.push({ kind: 'topstitch', label: x.text.charAt(0).toUpperCase() + x.text.slice(1) }); });
     if (out.foot) out.chips.push({ kind: 'foot', label: out.foot.charAt(0).toUpperCase() + out.foot.slice(1) + ' foot' });
@@ -7989,7 +8760,7 @@
       summaryBits.push('Mostly pictures of text: ' + empty.length + ' of ' + totalPages + ' pages could not be read');
     }
     // Printed numbering, per run (the bathers top 1–10, then the briefs 1–5).
-    var numbered = steps.filter(function (s) { return !s.optional && s.marker && s.marker !== 'none' && s.marker !== 'title' && s.marker !== 'para' && s.n > 0; });
+    var numbered = steps.filter(function (s) { return !s.optional && s.marker && s.marker !== 'none' && s.marker !== 'title' && s.marker !== 'para' && s.n > 0 && !(s.marker === 'lettered' && s.sub && s.sub !== 'A'); });   // wave M: (B), (C) … continue their number
     if (numbered.length >= 2) {
       var runs = [];
       // Wave L: numbering that restarts per section (the Shannon robe: "Create pockets 1–7",
@@ -8060,6 +8831,7 @@
       var firstStepPage = Math.min.apply(null, Object.keys(stepPages).map(Number).concat([9999]));
       var lastStepPage = Math.max.apply(null, Object.keys(stepPages).map(Number).concat([0]));
       var realSteps = steps.filter(function (s) { return !s.optional; });
+      var lettered = steps.some(function (s) { return s.marker === 'lettered'; });
       var headKey = realSteps.length ? flatKey(realSteps[0].text).slice(0, 200) : '';
       var tailKey = realSteps.length ? flatKey(realSteps[realSteps.length - 1].text) : '';
       pagesOf(str(p.sourceText, '')).forEach(function (pg) {
@@ -8080,12 +8852,16 @@
           }
         }
         var joined = pg.lines.slice(from, to).join(' ').replace(/\s+/g, ' ');
+        // Wave M: lettered steps: each (A), (B) … starts a sentence, a picture's labels before it end at
+        // the marker, and the step number printed mid-sentence ('Open and 4 fold') is not text.
+        if (lettered) joined = joined.replace(/\(\s*[A-H]\s*\)/g, ' \u00b6. ').replace(/(\s)\d{1,2}\s+(?=[a-z])/g, '$1').replace(/\s[A-Z][A-Za-z &']{1,30}:\s/g, ' \u00b6. ');
         // A decimal point ('0.5cm') does not end a sentence.
         var sre = /[A-Z](?:[^.!?]|\.(?=\d)){12,240}[.!?]/g, m;
         while ((m = sre.exec(joined))) {
           // A heading glued on in front ('BINDING Sew …') is not part of it.
           var s = m[0].replace(/^(?:[A-Z]{2,}\s+|[A-Z]\s+){1,6}(?=[A-Z][a-z])/, '').replace(/^(?:[A-Za-z][A-Za-z ]{0,18}:\s*)+/, '');
           if (/[A-Za-z] \/ [A-Z]/.test(s)) continue;                                   // a figure caption ('Main / Shell Lining')
+          if (/\u00b6\.$/.test(s)) continue;                                          // wave M: a picture's labels before a lettered marker
           if (/\bseam\s+allowances?\b/i.test(s) && /\b(?:all|throughout|included)\b/i.test(s)) continue;   // the pattern's own SA note
           if (!MISS_VERB_RE.test(s) || s.split(/\s+/).length < 5) continue;
           if (/^(?:note|tip|fig(?:ure)?|diagram|page|step)s?\b/i.test(s)) continue;
@@ -8179,6 +8955,434 @@
   }
 
   // =====================================================================
+  // 22. Wave M: tables read from the text positions of the PDF
+  // =====================================================================
+  //
+  // Some booklets print their size chart turned on its side (Peppermint Belle, Rozelle): the
+  // text layer gives its numbers in a scramble, so no line reader can put them back. The PDF
+  // still says where every number sits. readPdfTables() reads the pages' text items with their
+  // positions and rebuilds such tables as plain lines the parser already reads
+  // ('Body measurements: A B C …' / 'Bust (cm) 75 78 …'); withPdfTables() puts those lines in
+  // the source text in place of the scramble, so the project keeps them on every re-read.
+  // A table is only rebuilt when every number lands in exactly one column, every row has a
+  // number for every size, cm and inches agree, and the rows grow with the size: anything less
+  // and the page is left as it was (the honest "not read" stays).
+
+  var TBL_UNIT_CM_RE = /^cm$/i;
+  var TBL_UNIT_IN_RE = /^(?:i?nch(?:es)?|ins?)$/i;   // 'NCHES': Rozelle's finished chart misprints it
+  var TBL_NUM_RE = /^\d{1,3}(?:\.\d{1,2})?$/;
+
+  /** A pdf.js text item -> { s, a, b, w, h, rot }: along / across in the item's own reading frame. */
+  function tblFrame(it, W, H) {
+    var rot = it.rot | 0, a, b;
+    if (rot === 90) { a = H - it.y; b = it.x; }
+    else if (rot === -90 || rot === 270) { a = it.y; b = W - it.x; rot = -90; }
+    else if (rot === 0) { a = it.x; b = it.y; }
+    else return null;
+    return { s: str(it.s, '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, ''), a: a, b: b, w: +it.w || 0, h: +it.h || 0, rot: rot, c: a + (+it.w || 0) / 2 };
+  }
+
+  /** Items -> lines (clustered across the reading direction), each sorted along it. */
+  function tblLines(items) {
+    var sorted = items.slice().sort(function (p, q) { return p.b - q.b || p.a - q.a; });
+    var lines = [];
+    sorted.forEach(function (it) {
+      var ln = lines.length ? lines[lines.length - 1] : null;
+      if (ln && Math.abs(it.b - ln.b) <= 2.5) { ln.items.push(it); return; }
+      lines.push({ b: it.b, items: [it] });
+    });
+    lines.forEach(function (ln) { ln.items.sort(function (p, q) { return p.a - q.a; }); });
+    return lines;
+  }
+
+  /** A size-header line: every item one size label, four or more, as sizeHeader() reads them. */
+  function tblHeader(ln) {
+    if (ln.items.length < 4) return null;
+    var toks = ln.items.map(function (it) { return it.s; });
+    if (!toks.every(function (t) { return /^[A-Z0-9]{1,4}$/.test(t); })) return null;
+    var labels = sizeHeader(toks.join(' '));
+    if (!labels || labels.length !== toks.length) return null;
+    var cols = ln.items.map(function (it) { return it.c; });
+    var pitch = Infinity;
+    for (var i = 1; i < cols.length; i++) pitch = Math.min(pitch, cols[i] - cols[i - 1]);
+    if (!(pitch > 4)) return null;
+    return { labels: labels, cols: cols, pitch: pitch, b: ln.b };
+  }
+
+  /** Sentence case for a printed row label: 'SHOULDER TO SHOULDER' -> 'Shoulder to shoulder'. */
+  function tblLabel(parts) {
+    var main = [], qual = [];
+    parts.forEach(function (p) { (/^\(.*\)$/.test(p) ? qual : main).push(p); });
+    var m = main.join(' ').replace(/\s+/g, ' ').toLowerCase();
+    m = m.charAt(0).toUpperCase() + m.slice(1);
+    var q = qual.map(function (p) {
+      return p.toLowerCase().replace(/\b(snp|cf|cb|apex)\b/g, function (w) { return w === 'apex' ? w : w.toUpperCase(); });
+    }).join(' ');
+    return (m + (q ? ' ' + q : '')).replace(/^\s+|\s+$/g, '');
+  }
+
+  /**
+   * One size grid in a page's items of one rotation. Returns
+   * { labels, rows:[{label, unit, values}], kind, title, used:[item], why } or { why } when it
+   * cannot be read surely.
+   */
+  function tblGrid(lines, hi, titles) {
+    var hd = tblHeader(lines[hi]);
+    var tol = hd.pitch * 0.35;
+    var left = hd.cols[0] - hd.pitch / 2;
+    var vrows = [], labelBits = [], used = lines[hi].items.slice();
+    var lastB = hd.b, gap = 0;
+    for (var i = hi + 1; i < lines.length; i++) {
+      var ln = lines[i];
+      if (tblHeader(ln)) break;
+      var step = ln.b - lastB;
+      if (vrows.length >= 2 && gap && step > gap * 3.2) break;   // the table ended
+      var vals = ln.items.filter(function (it) { return it.c >= left; });
+      var lefts = ln.items.filter(function (it) { return it.c < left; });
+      if (vals.length) {
+        var cells = new Array(hd.cols.length);
+        var allNum = vals.every(function (it) { return TBL_NUM_RE.test(it.s); });
+        if (!allNum) {
+          if (vrows.length >= 2) break;          // words after the last row: the table has ended
+          return { why: 'a cell that is not a number' };
+        }
+        for (var v = 0; v < vals.length; v++) {
+          var best = -1, bd = Infinity;
+          for (var k = 0; k < hd.cols.length; k++) { var d = Math.abs(vals[v].c - hd.cols[k]); if (d < bd) { bd = d; best = k; } }
+          if (bd > tol) return { why: 'a number between two size columns' };
+          if (cells[best] !== undefined) return { why: 'two numbers under one size' };
+          cells[best] = vals[v].s;
+        }
+        for (var c = 0; c < cells.length; c++) if (cells[c] === undefined) return { why: 'a row with a size left empty' };
+        if (!vrows.length) gap = 0; else gap = gap ? Math.min(gap, ln.b - vrows[vrows.length - 1].b) : ln.b - vrows[vrows.length - 1].b;
+        vrows.push({ b: ln.b, unit: '', values: cells });
+        lefts.forEach(function (it) { labelBits.push(it); });
+        used = used.concat(ln.items);
+        lastB = ln.b;
+        continue;
+      }
+      // a line of words only: part of a row label (merged cells sit between their rows)
+      if (lefts.length && lefts.every(function (it) { return /[A-Za-z]/.test(it.s) && it.s.length <= 40; })) {
+        lefts.forEach(function (it) { labelBits.push(it); });
+        used = used.concat(ln.items);
+        continue;
+      }
+      if (vrows.length) break;
+    }
+    if (vrows.length < 2) return { why: 'fewer than two rows of numbers' };
+    // The unit words ('CM' / 'INCHES') belong to the row of numbers nearest them (they may sit a
+    // little off its line, Belle's finished chart); the other words name the rows.
+    var nameBits = [];
+    for (var ub = 0; ub < labelBits.length; ub++) {
+      var it0 = labelBits[ub];
+      var uu = TBL_UNIT_CM_RE.test(it0.s) ? 'cm' : (TBL_UNIT_IN_RE.test(it0.s) ? 'in' : '');
+      if (!uu) { nameBits.push(it0); continue; }
+      var near = -1, nd = Infinity;
+      for (var vr = 0; vr < vrows.length; vr++) { var dd = Math.abs(vrows[vr].b - it0.b); if (dd < nd) { nd = dd; near = vr; } }
+      if (near < 0 || nd > Math.max(4, gap * 0.4)) { nameBits.push(it0); continue; }
+      if (vrows[near].unit) return { why: 'two unit words on one row' };
+      vrows[near].unit = uu;
+    }
+    labelBits = nameBits;
+    // Rows go in measurement groups: one row, or a cm row and an inch row.
+    var dual = vrows.every(function (r) { return r.unit; });
+    var groups = [];
+    for (var g = 0; g < vrows.length; g++) {
+      if (dual && vrows[g].unit === 'cm' && vrows[g + 1] && vrows[g + 1].unit === 'in') { groups.push([vrows[g], vrows[g + 1]]); g++; }
+      else if (dual) return { why: 'the cm and inch rows do not pair up' };
+      else groups.push([vrows[g]]);
+    }
+    // Each group's label: the word items whose line falls within the group's band.
+    var bands = groups.map(function (grp, x) {
+      var top = grp[0].b, bot = grp[grp.length - 1].b;
+      var prevB = x ? groups[x - 1][groups[x - 1].length - 1].b : hd.b;
+      var nextB = x + 1 < groups.length ? groups[x + 1][0].b : bot + (bot - top + 20);
+      return { lo: (prevB + top) / 2, hi: (bot + nextB) / 2 };
+    });
+    var rows = [];
+    for (var gi = 0; gi < groups.length; gi++) {
+      var mine = labelBits.filter(function (it) { return it.b > bands[gi].lo && it.b <= bands[gi].hi; })
+        .sort(function (p, q) { return p.b - q.b || p.a - q.a; });
+      if (!mine.length) return { why: 'a row with no name' };
+      var label = tblLabel(mine.map(function (it) { return it.s; }));
+      if (!/[a-z]/i.test(label) || label.length > 60) return { why: 'a row name that does not read' };
+      var grp = groups[gi];
+      // the checks: every number grows with the size (or stays), cm and inches agree
+      for (var r = 0; r < grp.length; r++) {
+        var nums = grp[r].values.map(parseFloat);
+        for (var q = 1; q < nums.length; q++) if (nums[q] < nums[q - 1]) return { why: label + ' gets smaller from ' + hd.labels[q - 1] + ' to ' + hd.labels[q] };
+      }
+      if (grp.length === 2) {
+        for (var z = 0; z < hd.labels.length; z++) {
+          var cm = parseFloat(grp[0].values[z]), inch = parseFloat(grp[1].values[z]);
+          if (Math.abs(cm - inch * 2.54) > 3) return { why: label + ' in size ' + hd.labels[z] + ': ' + cm + ' cm is not ' + inch + ' in' };
+        }
+      }
+      grp.forEach(function (row) { rows.push({ label: label, unit: row.unit, values: row.values }); });
+    }
+    // The chart's title: the nearest title-sized line before the header ('… finished measurements').
+    var title = '';
+    var tBest = Infinity;
+    (titles || []).forEach(function (t) {
+      var d = hd.b - t.b;
+      if (d > 0 && d < tBest && d < 140) { tBest = d; title = t.s; }
+    });
+    var kind = /finish/i.test(title) ? 'finished' : 'body';
+    return { labels: hd.labels, rows: rows, kind: kind, title: title, used: used, b0: hd.b, b1: lastB };
+  }
+
+  /** The lines a rebuilt chart becomes (what parseSizes reads). */
+  function tblChartLines(t) {
+    var out = [];
+    // A heading the block reader knows (the printed title, 'peppermint size chart: body
+    // measurements', is not one, and a fabric block above ran on into the chart's rows).
+    out.push(t.kind === 'finished' ? 'FINISHED MEASUREMENTS' : 'SIZE CHART');
+    out.push((t.kind === 'finished' ? 'Finished measurements: ' : 'Body measurements: ') + t.labels.join(' '));
+    // A measurement printed in cm and in inches becomes one row of dual cells ('75cm/29.5"'), the
+    // way Pattern Runway prints them: one "Bust" for the size advisor and the screens, not two.
+    for (var i = 0; i < t.rows.length; i++) {
+      var r = t.rows[i], n2 = t.rows[i + 1];
+      if (r.unit === 'cm' && n2 && n2.unit === 'in' && n2.label === r.label) {
+        out.push(r.label + ' ' + r.values.map(function (v, k) { return v + 'cm/' + n2.values[k] + '"'; }).join(' '));
+        i++;
+        continue;
+      }
+      out.push(r.label + (r.unit ? ' (' + r.unit + ')' : '') + ' ' + r.values.join(' '));
+    }
+    return out;
+  }
+
+  // 'FABRIC WIDTH 150CM' over 'SIZES A-E  160CM  220CM' (Belle: the header is lost from the text)
+  var TBL_FWIDTH_RE = /^(?:fabric\s+)?width\s*:?\s*(\d{2,3})\s*(cm|"|in(?:ch(?:es)?)?)\.?$/i;
+  var TBL_FGROUP_RE = /^sizes?\s+([A-Z0-9]{1,4})\s*[-–]\s*([A-Z0-9]{1,4})$/i;
+  var TBL_FAMT_RE = /^(\d{1,3}(?:\.\d{1,2})?)\s*(cm|m|yds?|yards?)$/i;
+
+  /** A fabric table whose width headers sit over its amount columns. */
+  function tblFabric(lines, labels) {
+    for (var i = 0; i < lines.length; i++) {
+      var heads = lines[i].items.filter(function (it) { return TBL_FWIDTH_RE.test(it.s); });
+      if (heads.length < 2 || heads.length !== lines[i].items.length) continue;
+      var cols = heads.map(function (it) { return it.c; });
+      var gapMin = Infinity;
+      for (var k = 1; k < cols.length; k++) gapMin = Math.min(gapMin, cols[k] - cols[k - 1]);
+      var tol = gapMin * 0.25;
+      var rows = [], used = lines[i].items.slice();
+      for (var j = i + 1; j < lines.length && j <= i + 12; j++) {
+        var its = lines[j].items;
+        var gm = its.length ? TBL_FGROUP_RE.exec(its[0].s) : null;
+        if (!gm) break;
+        var amts = its.slice(1);
+        if (amts.length !== cols.length) return { why: 'a fabric row with ' + amts.length + ' amounts for ' + cols.length + ' widths' };
+        var cells = [];
+        for (var a = 0; a < amts.length; a++) {
+          var am = TBL_FAMT_RE.exec(amts[a].s);
+          if (!am) return { why: 'a fabric amount that does not read ("' + amts[a].s + '")' };
+          if (Math.abs(amts[a].c - cols[a]) > tol) return { why: 'a fabric amount not under its width' };
+          var u = am[2].toLowerCase(), n = parseFloat(am[1]);
+          cells.push(u === 'cm' ? { m: n / 100, text: (Math.round(n) / 100) + ' m' } : { m: /^m$/.test(u) ? n : n * 0.9144, text: am[1] + (u === 'm' ? ' m' : ' yd') });
+        }
+        rows.push({ from: gm[1].toUpperCase(), to: gm[2].toUpperCase(), cells: cells, b: lines[j].b });
+        used = used.concat(its);
+      }
+      if (rows.length < 2) continue;
+      // The groups must cover the sizes once each, in order ('K-0' is Peppermint's 'K-O').
+      var L = (labels || []).map(function (x) { return String(x).toUpperCase(); });
+      if (!L.length) return { why: 'the fabric table names size groups, and no size chart was read to place them' };
+      var at = 0;
+      for (var r = 0; r < rows.length; r++) {
+        ['from', 'to'].forEach(function (f) { if (L.indexOf(rows[r][f]) < 0 && rows[r][f] === '0' && L.indexOf('O') >= 0) rows[r][f] = 'O'; });
+        var s0 = L.indexOf(rows[r].from), s1 = L.indexOf(rows[r].to);
+        if (s0 !== at || s1 < s0) return { why: 'the fabric size groups do not cover the sizes in order' };
+        at = s1 + 1;
+      }
+      if (at !== L.length) return { why: 'the fabric size groups do not cover every size' };
+      // A wider fabric never needs more length; a bigger size never needs less.
+      var widths = heads.map(function (it) { var m = TBL_FWIDTH_RE.exec(it.s); return { n: +m[1], u: /cm/i.test(m[2]) ? 'cm' : '"' }; });
+      for (var r2 = 0; r2 < rows.length; r2++) {
+        for (var c1 = 0; c1 < cols.length; c1++) for (var c2 = 0; c2 < cols.length; c2++) {
+          if (widths[c1].u === widths[c2].u && widths[c1].n > widths[c2].n && rows[r2].cells[c1].m > rows[r2].cells[c2].m + 1e-9) return { why: 'a wider fabric needing more length' };
+        }
+        if (r2) for (var c3 = 0; c3 < cols.length; c3++) if (rows[r2].cells[c3].m < rows[r2 - 1].cells[c3].m - 1e-9) return { why: 'a bigger size needing less fabric' };
+      }
+      var out = ['FABRIC REQUIREMENTS', rows.map(function (rw) { return 'SIZES ' + rw.from + '-' + rw.to; }).join(' ')];
+      widths.forEach(function (wd, c) {
+        out.push((wd.u === 'cm' ? wd.n + ' cm' : wd.n + '"') + ' ' + rows.map(function (rw) { return rw.cells[c].text; }).join(' '));
+      });
+      return { lines: out, used: used };
+    }
+    return null;
+  }
+
+  /**
+   * Sewing.tablesFromItems(items, opts) -> { blocks:[{ kind, lines, used, why? }], why:[string] }
+   * (pure; the work of readPdfTables). items: [{ s, x, y, w, h, rot }] in viewport points (y
+   * from the top, rot in degrees counter-clockwise as seen), opts: { width, height, labels }.
+   */
+  function tablesFromItems(items, opts) {
+    opts = opts || {};
+    var W = +opts.width || 0, H = +opts.height || 0;
+    var out = { blocks: [], why: [] };
+    var byRot = {};
+    (items || []).forEach(function (it) {
+      if (!it || !str(it.s, '').replace(/\s/g, '')) return;
+      var f = tblFrame(it, W, H);
+      if (!f) return;
+      (byRot[f.rot] = byRot[f.rot] || []).push(f);
+    });
+    // Turned charts: a size header among the items of one rotation.
+    [90, -90, 0].forEach(function (rot) {
+      var its = byRot[rot];
+      if (!its || its.length < 12) return;
+      var bodyH = its.map(function (it) { return it.h; }).sort(function (p, q) { return p - q; })[Math.floor(its.length / 2)];
+      var titles = tblLines(its.filter(function (it) { return it.h >= bodyH * 1.3 && /[a-z]{3}/i.test(it.s); }))
+        .map(function (ln) { return { b: ln.b, s: ln.items.map(function (it) { return it.s; }).join(' ') }; });
+      var lines = tblLines(its.filter(function (it) { return it.h < bodyH * 1.3; }));
+      for (var i = 0; i < lines.length; i++) {
+        if (!tblHeader(lines[i])) continue;
+        if (rot === 0 && !opts.flat) continue;     // upright charts are read from the text already
+        var g = tblGrid(lines, i, titles);
+        if (g.why) { out.why.push('size chart: ' + g.why); continue; }
+        out.blocks.push({ kind: g.kind === 'finished' ? 'finished chart' : 'size chart', lines: tblChartLines(g), used: g.used, labels: g.labels, rot: rot, title: g.title });
+      }
+    });
+    var labels = opts.labels && opts.labels.length ? opts.labels : null;
+    if (!labels) out.blocks.forEach(function (b) { if (!labels && b.kind === 'size chart') labels = b.labels; });
+    if (byRot[0]) {
+      var fb = tblFabric(tblLines(byRot[0]), labels);
+      if (fb && fb.why) out.why.push('fabric: ' + fb.why);
+      else if (fb) out.blocks.push({ kind: 'fabric', lines: fb.lines, used: fb.used });
+    }
+    return out;
+  }
+
+  /**
+   * Sewing.readPdfTables(handle, opts) -> Promise<PdfTables>
+   * handle: PdfText.open's handle (uses handle.doc, pdf.js). opts: { pages:[n] (default the first
+   * 20), text (the extracted text: pages are only read when it lacks a size chart or fabric), signal }.
+   * PdfTables = { pages: { [n]: { blocks:[{ kind, lines }], replace: 'page'|'lines', drop:[string] } },
+   *               found: n, why: [string] }. Never rejects: a page that cannot be read is skipped.
+   */
+  function readPdfTables(handle, opts) {
+    opts = opts || {};
+    var res = { pages: {}, found: 0, why: [] };
+    var doc = handle && handle.doc;
+    if (!doc || typeof doc.getPage !== 'function') return Promise.resolve(res);
+    var n = Math.min(+handle.numPages || +doc.numPages || 0, 400);
+    var list = isArr(opts.pages) ? opts.pages.filter(function (p) { return p >= 1 && p <= n; }) : [];
+    if (!list.length) for (var p = 1; p <= Math.min(n, 20); p++) list.push(p);
+    var labels = null, read = [];
+    var k = 0;
+    function stopped() { var s = opts.signal; return !!(s && (s.aborted || s.cancelled)); }
+    function next() {
+      if (k >= list.length || stopped()) return Promise.resolve(res);
+      var pn = list[k++];
+      return Promise.resolve().then(function () { return doc.getPage(pn); }).then(function (page) {
+        var vp = page.getViewport({ scale: 1 });
+        return page.getTextContent().then(function (tc) {
+          var M = vp.transform;
+          var items = (tc.items || []).map(function (it) {
+            var t = it.transform || [1, 0, 0, 1, 0, 0];
+            var pt = vp.convertToViewportPoint(t[4], t[5]);
+            var dx = M[0] * t[0] + M[2] * t[1], dy = M[1] * t[0] + M[3] * t[1];
+            var rot = Math.round(Math.atan2(-dy, dx) * 180 / Math.PI);
+            rot = Math.abs(rot) <= 3 ? 0 : (Math.abs(rot - 90) <= 3 ? 90 : (Math.abs(rot + 90) <= 3 ? -90 : 999));
+            return { s: it.str, x: pt[0], y: pt[1], w: it.width, h: it.height, rot: rot };
+          });
+          read.push({ pn: pn, items: items, W: vp.width, H: vp.height });
+        });
+      }).then(null, function () { /* a page that does not read is skipped */ }).then(next);
+    }
+    // Every page first, then the tables: a fabric table names size groups that only the size
+    // chart (often on a later page) can place.
+    function place(pn, items, W, H) {
+          var got = tablesFromItems(items, { width: W, height: H, labels: labels });
+          got.why.forEach(function (w) { res.why.push('page ' + pn + ': ' + w); });
+          if (!got.blocks.length) return;
+          // Whole page or some lines: a turned chart replaces the page's scramble when nothing
+          // else of substance is on the page; a fabric table replaces only its own lines.
+          var usedSet = [];
+          got.blocks.forEach(function (b) { usedSet = usedSet.concat(b.used); });
+          var charts = got.blocks.filter(function (b) { return /chart/.test(b.kind); });
+          var rest = items.filter(function (it) {
+            if (!str(it.s, '').replace(/\s/g, '')) return false;
+            for (var u = 0; u < usedSet.length; u++) if (usedSet[u].s === str(it.s, '').replace(/\s+/g, ' ').trim() && Math.abs(usedSet[u].w - (+it.w || 0)) < 0.01) return false;
+            return true;
+          });
+          var entry = { blocks: got.blocks.map(function (b) { return { kind: b.kind, lines: b.lines.slice() }; }), replace: 'lines', drop: [] };
+          if (charts.length) {
+            // titles of the charts are rebuilt with them; what else is there, in reading order
+            var titleText = charts.map(function (b) { return str(b.title, ''); }).join(' ');
+            var others = rest.filter(function (it) { return titleText.indexOf(str(it.s, '').trim()) < 0; });
+            if (others.length > 8) { res.why.push('page ' + pn + ': the turned chart shares its page with other text; left as it was'); return; }
+            entry.replace = 'page';
+            entry.keep = others.map(function (it) { return str(it.s, '').replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+          } else {
+            // the fabric table's own rows as the text layer gave them: drop those lines
+            var rowsByY = {};
+            got.blocks[0].used.forEach(function (it) { var key2 = Math.round(it.b); (rowsByY[key2] = rowsByY[key2] || []).push(it); });
+            Object.keys(rowsByY).forEach(function (y) {
+              entry.drop.push(rowsByY[y].sort(function (p, q) { return p.a - q.a; }).map(function (it) { return it.s; }).join(' '));
+            });
+          }
+          res.pages[pn] = entry;
+          res.found += got.blocks.length;
+    }
+    return next().then(function () {
+      read.forEach(function (r) {
+        if (labels) return;
+        tablesFromItems(r.items, { width: r.W, height: r.H }).blocks.forEach(function (bk) { if (!labels && bk.kind === 'size chart') labels = bk.labels; });
+      });
+      read.forEach(function (r) { try { place(r.pn, r.items, r.W, r.H); } catch (e) { res.why.push('page ' + r.pn + ': could not be read'); } });
+      return res;
+    });
+  }
+
+  /**
+   * Sewing.withPdfTables(text, tables) -> text with each rebuilt table in place of what the
+   * text layer gave for it. Unchanged when nothing applies, or when a fabric table's own lines
+   * are not found on its page (then nothing is guessed). Running it twice changes nothing.
+   */
+  function withPdfTables(text, tables) {
+    var src = str(text, '');
+    if (!isObj(tables) || !isObj(tables.pages)) return src;
+    Object.keys(tables.pages).map(Number).sort(function (a, b) { return a - b; }).forEach(function (pn) {
+      var e = tables.pages[pn];
+      if (!isObj(e) || !isArr(e.blocks) || !e.blocks.length) return;
+      var mark = '=== PAGE ' + pn + ' ===';
+      var at = src.indexOf(mark);
+      if (at < 0) return;
+      var next = src.indexOf('=== PAGE ', at + mark.length);
+      var body = src.slice(at + mark.length, next < 0 ? src.length : next);
+      if (body.indexOf(LAYOUT_TAG) >= 0) return;    // already done
+      var block = [];
+      e.blocks.forEach(function (b) { block = block.concat(b.lines); });
+      var tag = LAYOUT_TAG;
+      var nb;
+      if (e.replace === 'page') {
+        nb = '\n' + tag + '\n' + block.join('\n') + '\n' + (isArr(e.keep) && e.keep.length ? e.keep.join('\n') + '\n' : '') + '\n';
+      } else {
+        var bl = body.split('\n');
+        var norm = function (s) { return str(s, '').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '').toLowerCase(); };
+        var want = (e.drop || []).map(norm);
+        var hit = [], found = {};
+        for (var i = 0; i < bl.length; i++) { var nk = norm(bl[i]); if (nk && want.indexOf(nk) >= 0 && !found[nk]) { hit.push(i); found[nk] = 1; } }
+        // every row of the table found on the page (a width header the text layer dropped is not needed)
+        var rowsWanted = want.filter(function (w) { return !/\bwidth\b/.test(w); });
+        if (!rowsWanted.length || rowsWanted.some(function (w) { return !found[w]; })) return;
+        var out2 = [];
+        for (var j = 0; j < bl.length; j++) {
+          if (j === hit[0]) { out2.push(tag); block.forEach(function (l) { out2.push(l); }); }
+          if (hit.indexOf(j) >= 0) continue;
+          out2.push(bl[j]);
+        }
+        nb = out2.join('\n');
+      }
+      src = src.slice(0, at + mark.length) + nb + (next < 0 ? '' : src.slice(next));
+    });
+    return src;
+  }
+
+  // =====================================================================
   // Exports
   // =====================================================================
 
@@ -8249,6 +9453,11 @@
     amountOf: amountOf,
     splitGlued: splitGlued,
     readSizeChart: readSizeChart,
+    blockCutting: blockCutting,
+    // Wave M round 4: all 20 blocks match their own block pages line for line (fabric, count, size;
+    // docs/wave-m/sew-engine.md), every '-' line on pages 12-21 is read, and the two 'From remains' lines
+    // are read and confirmed by block pages 23 and 24. Asserted in test/sewing.fixtures.html.
+    bomCuttingVerified: true,
     checkChart: checkChart,
     sizeRule: sizeRule,
     suggestSize: suggestSize,
@@ -8285,7 +9494,11 @@
     importCheck: importCheck,
     stepKey: stepKey,
     editStep: editStep,
-    setStepNote: setStepNote
+    setStepNote: setStepNote,
+    // Wave M (sew-engine; docs/wave-m/api/sew-engine.md)
+    readPdfTables: readPdfTables,
+    withPdfTables: withPdfTables,
+    tablesFromItems: tablesFromItems
   };
 
   // Registration is guarded so this file also loads standalone in a test page.

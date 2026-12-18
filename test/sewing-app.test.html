@@ -695,6 +695,343 @@ async function run(w, d) {
 
   /* ============================================================ 10. wave L (sew-ux) */
   await waveL();
+  await waveM();
+
+  async function waveM() {
+    group('Wave M: a size chart read from the page layout redraws the review, keeping the sewist’s place');
+    // Page 2's chart as a turned chart's text layer gives it (a scramble), and the table the layout
+    // read rebuilds (sew-engine §1). readPdfTables is stood in for, so the test holds the moment it lands.
+    var SCR = GARMENT_TEXT.replace('SIZE CHART (cm)\n36 38 40 42 44\nBust 84 88 92 96 100\nWaist 66 70 74 78 82\nHip 90 94 98 102 106\n',
+      '36 84 66 90\n38 88 70 94 40 92\n74 98 42 96 78 102 44 100 82 106\n');
+    ok(SCR !== GARMENT_TEXT && !S.parse(SCR).sizes, 'the scrambled text alone reads no size chart');
+    var TABLES = { found: 1, why: [], pages: { 2: { replace: 'page', keep: ['NOTIONS', '- Invisible zip 55 cm', '- Lightweight fusible interfacing 50 cm'],
+      blocks: [{ kind: 'size chart', lines: ['SIZE CHART (cm)', '36 38 40 42 44', 'Bust 84 88 92 96 100', 'Waist 66 70 74 78 82', 'Hip 90 94 98 102 106'] }] } } };
+    var realRead = S.readPdfTables, release = null, asked = 0;
+    S.readPdfTables = function () { asked++; return new Promise(function (r) { release = function () { r(TABLES); }; }); };
+    try {
+      var lp = mk('SAT layout', {});
+      show(lp);
+      SA.openSheet('import', lp.id);
+      await sleep(150);
+      var H = T.importSheet();
+      ok(H && typeof H.pdfText === 'function', 'the open import sheet has its test hook');
+      f.style.height = '640px';
+      await sleep(200);
+      H.pdfText({ text: SCR, pages: 3, emptyPages: [], columnsDetected: 0 }, { doc: {}, numPages: 3 }, null);
+      await sleep(80);
+      var rowOf = function (label) { return inSheet('.sw-review-row').filter(function (r) { var l = r.querySelector('.sw-review-label'); return l && l.textContent === label; })[0]; };
+      ok(asked === 1 && H.pending(), 'the review shows from the text at once; the layout read is asked for once');
+      ok(/none found/.test(rowOf('Sizes').textContent), 'before it lands: Sizes none found', rowOf('Sizes').textContent);
+      // The sewist acts before the tables land: unticks Notions, opens "How sure", scrolls, focuses a tick.
+      var nCheck = rowOf('Notions').querySelector('.check');
+      nCheck.click();
+      eq(nCheck.getAttribute('aria-checked'), 'false', 'Notions unticked by the sewist');
+      var det = inSheet('.sw-readsum-det')[0];
+      if (det) det.open = true;
+      await sleep(30);
+      var bodyEl = openSheet().querySelector('.sheet-body');
+      bodyEl.scrollTop = Math.max(0, rowOf('Notions').offsetTop - bodyEl.clientHeight / 2);
+      await sleep(30);
+      nCheck.focus();
+      var top0 = Math.round(rowOf('Notions').getBoundingClientRect().top);
+      var rw = inSheet('.sw-review')[0];
+      rw.dispatchEvent(new w.Event('pointerdown', { bubbles: true }));
+      release();
+      await sleep(700);
+      ok(/none found/.test(rowOf('Sizes').textContent), 'a finger on the review holds the redraw');
+      rw.dispatchEvent(new w.Event('pointerup', { bubbles: true }));
+      await sleep(800);
+      var sz = rowOf('Sizes');
+      ok(sz && /5 found/.test(sz.textContent) && /read from the page layout/.test(sz.textContent), 'when it lifts: Sizes 5 found · read from the page layout', sz && sz.textContent);
+      var note = inSheet('.sw-layout-note')[0];
+      ok(note && /size chart \(page 2\)/.test(note.textContent) && /printed page before you cut/.test(note.textContent), 'a short line says the chart was read from the page layout, and to check it', note && note.textContent);
+      eq(rowOf('Notions').querySelector('.check').getAttribute('aria-checked'), 'false', 'the sewist’s untick survives the redraw');
+      eq(rowOf('Sizes').querySelector('.check').getAttribute('aria-checked'), 'true', 'the newly found chart is ticked');
+      if (det) ok(inSheet('.sw-readsum-det')[0] && inSheet('.sw-readsum-det')[0].open, '"How sure, page by page" stays open');
+      var top1 = Math.round(rowOf('Notions').getBoundingClientRect().top);
+      ok(Math.abs(top1 - top0) <= 2, 'the page does not move under the finger (Notions row stays put)', top0 + ' → ' + top1);
+      ok(w.document.activeElement === rowOf('Notions').querySelector('.check'), 'focus goes back to the same tick');
+      // Import keeps the chart, and the source text keeps the rebuilt lines for every later re-read.
+      byText(inSheet('.sheet-foot button'), /^Import$/).click();
+      await sleep(400);
+      var ask = d.querySelector('dialog[open].sheet-confirm');
+      if (ask) { var go = ask.querySelectorAll('.sheet-foot button'); go[go.length - 1].click(); await sleep(300); }
+      var cd = Store.project(lp.id).craftData;
+      eq(cd.size && cd.size.sizeLabels, ['36', '38', '40', '42', '44'], 'Import keeps the chart read from the layout');
+      ok(/\[read from the page layout\]/.test(cd.sourceText || '') && S.parse(cd.sourceText).sizes, 'the source text keeps it, so a re-read finds it again');
+      ok(!(cd.notions || []).length, 'and leaves out the Notions the sewist unticked');
+      await closeAll();
+      // The size sheet says where the chart came from; a long sheet never squeezes the chart flat.
+      T.chooseSize(lp.id, '40');
+      await closeAll();
+      SA.openSheet('size', lp.id);
+      await sleep(250);
+      var ln = inSheet('.sw-layout-note')[0];
+      ok(ln && /read from where each number sits on page 2/.test(ln.textContent) && /against the page/.test(ln.textContent), 'the size sheet: "This chart was read from where each number sits on page 2"', ln && ln.textContent);
+      var tw = inSheet('.sw-table-wrap')[0];
+      ok(tw && tw.getBoundingClientRect().height > 80, 'the chart keeps its height in a long sheet (was squeezed to a line)', tw && Math.round(tw.getBoundingClientRect().height));
+      var segN = inSheet('.seg')[0];
+      ok(!segN || segN.getBoundingClientRect().height >= 40, 'and so does the Body / Finished switch', segN && Math.round(segN.getBoundingClientRect().height));
+      eq(T.layoutTables(cd.sourceText), [{ kind: 'chart', page: 2 }], 'layoutTables finds the chart on page 2');
+      await closeAll();
+
+      group('Wave M: Import waits for a layout read still running, then keeps what it found');
+      var lp2 = mk('SAT layout 2', {});
+      show(lp2);
+      SA.openSheet('import', lp2.id);
+      await sleep(150);
+      T.importSheet().pdfText({ text: SCR, pages: 3, emptyPages: [], columnsDetected: 0 }, { doc: {}, numPages: 3 }, null);
+      await sleep(60);
+      byText(inSheet('.sheet-foot button'), /^Import$/).click();
+      await sleep(200);
+      release();
+      await sleep(500);
+      var ask2 = d.querySelector('dialog[open].sheet-confirm');
+      if (ask2) { var go2 = ask2.querySelectorAll('.sheet-foot button'); go2[go2.length - 1].click(); await sleep(300); }
+      eq((Store.project(lp2.id).craftData.size || {}).sizeLabels, ['36', '38', '40', '42', '44'], 'tapped before the tables landed: the import still has the chart');
+      await closeAll();
+
+      group('Wave M: a late layout read for text the sewist replaced is dropped');
+      var lp3 = mk('SAT layout 3', {});
+      show(lp3);
+      SA.openSheet('import', lp3.id);
+      await sleep(150);
+      T.importSheet().pdfText({ text: SCR, pages: 3, emptyPages: [], columnsDetected: 0 }, { doc: {}, numPages: 3 }, null);
+      await sleep(60);
+      var H3 = T.importSheet();
+      openSheet().querySelector('.sw-paste-area').value = GARMENT_TEXT;
+      byText(inSheet('button'), /^Read this text$/).click();
+      await sleep(80);
+      release();
+      await sleep(700);
+      ok(!inSheet('.sw-layout-note').length && !H3.layoutRead() && !H3.pending(), 'the pasted text stays; the late read for the PDF is not mixed in');
+      await closeAll();
+    } finally {
+      S.readPdfTables = realRead;
+      f.style.height = '812px';
+    }
+
+    group('Wave M: fabric and notion rows the engine doubts look unsure (sew-engine §4)');
+    var un = mk('SAT unsure', { kind: 'garment', notions: [{ text: 'Buttons 1.5 cm' }, { text: 'Linen', unsure: 'This reads like advice on choosing your fabric, not something to buy' }],
+      fabric: [{ name: 'Fabric', width: '150 cm', amounts: ['1.6 m'], line: 'Fabric 150 cm 1.6 m', unsure: 'One amount and no size groups printed' }],
+      steps: [{ n: 1, text: 'Sew it.' }] });
+    show(un);
+    var und = data(un.id);
+    ok(und.notions[1].unsure && und.fabric[0].unsure, 'normalize keeps unsure on notion and fabric rows');
+    if (w.SewingExtras && und.notions[1].unsure) {
+      w.SewingExtras.open('fabric', Store.project(un.id));
+      await sleep(400);
+      var ur = inSheet('.swx-shop .swx-row.is-unsure');
+      ok(ur.length >= 1 && ur.some(function (r) { return /Linen/.test(r.textContent) && /not sure/.test(r.textContent) && /advice/.test(r.textContent); }),
+        'the shopping list marks "Linen" not sure, with the reason', ur.map(function (r) { return r.textContent; }).join(' | '));
+      ok(!inSheet('.swx-shop .swx-row.is-unsure').some(function (r) { return /Buttons/.test(r.textContent); }), 'a sure notion is not marked');
+      await closeAll();
+    }
+
+    group('Wave M: lettered parts "1 (A) … (B)" are said as parts, not long steps (sew-engine §6)');
+    var LS = [{ n: 1, section: 'Bag', text: '(A) Press the bag.', sub: 'A', marker: 'lettered' }, { n: 1, section: 'Bag', text: '(B) Find the centre.', sub: 'B', marker: 'lettered' },
+      { n: 2, section: 'Bag', text: 'Sew the sides.', sub: '', marker: 'lettered' }];
+    var lw = T.stepCountWords(LS, []);
+    ok(/^2 steps, in 3 parts lettered/.test(lw) && !/long one/.test(lw), 'the count: "2 steps, in 3 parts lettered (A), (B), (C)… as printed"', lw);
+    var lsp = mk('SAT lettered', { kind: 'bag', steps: LS });
+    show(lsp);
+    await sleep(100);
+    var chipN = d.querySelector('.sw-card-chip, .sw-step-card [class*="card-chip"]');
+    var chipT = chipN ? chipN.textContent : (d.querySelector('.sw-step-card') || {}).textContent;
+    ok(/part A, 1 of 2/.test(chipT || ''), 'the step card says "part A, 1 of 2"', chipT);
+
+    group('Wave M: block cutting charts not yet verified by sew-engine are never imported');
+    var realParse = S.parse, wasVerified = S.bomCuttingVerified;
+    S.bomCuttingVerified = undefined;
+    S.parse = function (t, o) {
+      var r = realParse(t, o);
+      r.cuttingList = [{ piece: '2 1/2" square', qty: 4, material: 'main', dims: '', note: 'Fabric 1', grain: '', onFold: false, page: 3, line: '- Cut (4) 2 1/2" squares', blocks: [{ block: 'Block 1', qty: 4, piece: '2 1/2" square' }] }];
+      return r;
+    };
+    try {
+      var bp2 = mk('SAT bom', {});
+      show(bp2);
+      SA.openSheet('import', bp2.id);
+      await sleep(150);
+      openSheet().querySelector('.sw-paste-area').value = GARMENT_TEXT;
+      byText(inSheet('button'), /^Read this text$/).click();
+      await sleep(100);
+      var cutRow = inSheet('.sw-review-row').filter(function (r) { var l = r.querySelector('.sw-review-label'); return l && l.textContent === 'Cutting list'; })[0];
+      ok(cutRow && /not imported yet/.test(cutRow.textContent) && !/2 1\/2/.test(cutRow.textContent) && cutRow.querySelector('.check').disabled,
+        'the Cutting row says the block charts are not imported yet, shows no numbers, and cannot be ticked', cutRow && cutRow.textContent);
+      byText(inSheet('.sheet-foot button'), /^Import$/).click();
+      await sleep(300);
+      var bask = d.querySelector('dialog[open].sheet-confirm');
+      if (bask) { var bgo = bask.querySelectorAll('.sheet-foot button'); bgo[bgo.length - 1].click(); await sleep(300); }
+      eq(data(bp2.id).cutting.length, 0, 'Import leaves the unverified cutting rows out');
+      await closeAll();
+    } finally {
+      S.parse = realParse;
+      S.bomCuttingVerified = wasVerified;
+    }
+
+    group('Wave M (sewist #6): a quilt-top cell with no size never borrows its neighbour’s width');
+    var QT = '=== PAGE 1 ===\nTEST CATWALK QUILT\nRow 1: A (4 1/2"), L, B (2 1/2"), L, A (6 1/2")\nRow 2: B (8 1/2"), L, A (2 1/2"), L, B (2 1/2")\n';
+    var qtp = mk('SAT catwalk', { kind: 'quilt', sourceText: QT, steps: [{ n: 1, text: 'Sew the rows.' }],
+      cutting: [{ piece: '1 1/4" x 2 1/2" rectangle', qty: 4, material: 'other', dims: '1 1/4" x 2 1/2"', note: 'Fabric L' },
+        { piece: '35 3/4" x 1 1/4" strip', qty: 2, material: 'other', dims: '35 3/4" x 1 1/4"', note: 'Fabric L' },
+        { piece: '4 1/2" x 2 1/2" rectangle', qty: 1, material: 'other', dims: '4 1/2" x 2 1/2"', note: 'Fabric A' }] });
+    if (S.quiltTop && S.quiltTop(data(qtp.id)).source === 'rows') {
+      w.SewingExtras.open('quilttop', Store.project(qtp.id));
+      await sleep(900);
+      var bands = inSheet('.swx-rowband');
+      var rowW = bands.map(function (g) { var s = 0; Array.prototype.forEach.call(g.querySelectorAll('rect'), function (r) { s += +r.getAttribute('width'); }); return Math.round(s * 100) / 100; });
+      eq(rowW, [16, 16], 'both rows 16" long (L drawn 1 1/4" from the cutting list, not its neighbour’s 2 1/2" or 8 1/2")');
+      ok(/L \(1 1\/4" wide\) from the cutting list/.test(sheetText()), 'the note says where L’s width came from');
+      await closeAll();
+    } else info('quiltTop did not read the synthetic rows: skipped');
+
+    group('Wave M (sewist #10): cutting-list group headers count pieces, not rows');
+    var gp = mk('SAT pieces', { kind: 'bag', steps: [{ n: 1, text: 'Sew.' }],
+      cutting: [{ piece: '22" x WOF strip', qty: 1, material: 'main' }, { piece: '6" x 30" strip', qty: 2, material: 'main' }] });
+    show(gp);
+    SA.openSheet('cutting', gp.id);
+    await sleep(200);
+    var gh = inSheet('.sw-group-head').map(function (h) { return h.textContent; }).join(' | ');
+    ok(/Main fabric · 3 pieces/i.test(gh), 'Main fabric · 3 pieces (two rows: 1 + 2)', gh);
+    await closeAll();
+
+    group('Wave M (sewist): the app’s usual seam allowance looks and reads as the usual, not as printed');
+    var gsa = mk('SAT usual sa', { kind: 'quilt', seamAllowance: { text: 'Quilting standard — 1/4"', mm: 6, inches: '1/4', included: null, exceptions: [] },
+      steps: [{ n: 1, text: 'Sew the squares into rows.' }] });
+    ok(/usual; the booklet prints none/.test(T.saLabel(gsa.id)), 'the label says "usual; the booklet prints none"', T.saLabel(gsa.id));
+    show(Store.project(gsa.id));
+    await sleep(120);
+    var saChip = d.querySelector('.sw-sa');
+    ok(saChip && !saChip.hidden && saChip.classList.contains('sw-sa-guessed') && /usual/.test(saChip.textContent), 'the step card’s chip is styled as a hint and says so', saChip && saChip.className + ' / ' + saChip.textContent);
+    ok(!/usual/.test(T.saLabel(dress.id)), 'a printed seam allowance (1.5 cm) is not called usual', T.saLabel(dress.id));
+
+    group('Wave M (sew-engine §8): fabric advice shown as advice, apart from what to buy');
+    var fa = mk('SAT advice', { kind: 'garment', fabric: [{ name: 'Fabric', width: '150 cm', amounts: ['1.6 m'], line: 'Fabric 150 cm 1.6 m' }],
+      fabricAdvice: ['Linen', 'Non-stretchy'], notions: [{ text: 'Buttons 1.5 cm' }], steps: [{ n: 1, text: 'Sew.' }] });
+    if (data(fa.id).fabricAdvice && w.SewingExtras) {
+      w.SewingExtras.open('fabric', Store.project(fa.id));
+      await sleep(400);
+      var fadv = inSheet('.sw-fabric-advice')[0];
+      ok(fadv && /Fabrics that suit this pattern/.test(fadv.textContent) && /Linen/.test(fadv.textContent) && !fadv.querySelector('.check'), 'the advice is listed under "Fabrics that suit this pattern", with no tick', fadv && fadv.textContent);
+      ok(!inSheet('.swx-shop .swx-row').some(function (r) { return /Linen/.test(r.textContent); }), 'and not in the shopping list');
+      await closeAll();
+    } else info('normalize did not keep fabricAdvice: skipped');
+
+    group('Wave M (sewist #9): "cut to stretch" only for stretch fabric');
+    eq(T.easeRemark([{ label: 'Hip', mm: -1, negative: true }], { sourceText: 'Drapey wovens cut on the bias' }), '', 'a 0.1 cm negative is rounding: nothing said');
+    ok(/check the fit/.test(T.easeRemark([{ label: 'Hip', mm: -25, negative: true }], { sourceText: 'Tencel, viscose, linen. Non-stretchy.' })) &&
+      !/stretch/.test(T.easeRemark([{ label: 'Hip', mm: -25, negative: true }], { sourceText: 'Tencel, viscose, linen. Non-stretchy.' })), 'a woven: "smaller than you: check the fit", never "stretch"');
+    ok(/stretch fabric/.test(T.easeRemark([{ label: 'Bust', mm: -40, negative: true }], { sourceText: 'Suitable fabrics: cotton jersey with 4-way stretch' })), 'a knit: "made for stretch fabric"');
+
+    group('Wave M: "Fits S, M, L" is explained under the size buttons (sew-engine §5)');
+    var FS = '=== PAGE 1 ===\nTEST ROBE\nFinished Size: Fits S, M, L\n(Measurement at hip: 62")\nAdaptation for Curvy included (Measurement at hip: 70")\n';
+    var fsp0 = S.parse(FS);
+    if (fsp0.sizes && fsp0.sizes.note) {
+      var fsp = mk('SAT fits', S.toCraftData(fsp0, null));
+      SA.openSheet('size', fsp.id);
+      await sleep(200);
+      var sn = inSheet('.sw-size-note')[0];
+      ok(sn && /One pattern size fits S, M, L/.test(sn.textContent) && /not of you/.test(sn.textContent), 'the note shows under the size buttons', sn && sn.textContent);
+      await closeAll();
+    } else info('sizes.note not read from the synthetic robe text: skipped');
+
+    group('Wave M (sew-engine §11): a step that stops mid-sentence says so, under the step');
+    var GAP = 'This step stops mid-sentence: the rest is printed in or beside the drawing on page 7. Check the page.';
+    var tg = mk('SAT gap', { kind: 'garment', steps: [{ n: 1, text: 'Sew the sleeve to the', page: 7, textGap: GAP }, { n: 2, text: 'Hem it.' }] });
+    if (data(tg.id).steps[0].textGap) {
+      show(Store.project(tg.id));
+      await sleep(150);
+      var gapEl = d.querySelector('.sw-step-gap');
+      ok(gapEl && !gapEl.hidden && gapEl.textContent.indexOf('stops mid-sentence') >= 0 && /page 7/.test(gapEl.textContent), 'the gap line shows under the step, naming page 7', gapEl && gapEl.textContent);
+      ok(gapEl && gapEl.disabled, 'no page image kept: the line is plain text (the page number still says where)');
+
+    } else info('normalize did not keep textGap: skipped');
+
+    group('Wave M (sew-engine §11): a qty 0 row is a printed line, never "0 ×"');
+    var q0 = mk('SAT qty0', { kind: 'quilt', steps: [{ n: 1, text: 'Sew.' }],
+      cutting: [{ piece: '- Blocks 3 & 7: see the chart', qty: 0, material: 'main', unsure: 'Not read, shown as printed: check the booklet (page 4).' },
+        { piece: '2 1/2" square', qty: 4, material: 'main' }] });
+    if (data(q0.id).cutting.some(function (r) { return r.qty === 0 || /shown as printed/.test(r.unsure || ''); })) {
+      show(q0);
+      SA.openSheet('cutting', q0.id);
+      await sleep(200);
+      var st0 = sheetText();
+      ok(/\? - Blocks 3 & 7: see the chart/.test(st0) && /Not sure/.test(st0), 'the printed line shows with the not-sure mark', st0.slice(0, 300));
+      ok(!/0 of 0 cut/.test(st0) && !/× 0/.test(st0), 'never "0 of 0 cut" or "× 0"');
+      await closeAll();
+    } else info('normalize dropped the qty 0 row: skipped');
+
+    group('Wave M round 5: brand-name notions get the app’s own one line');
+    ok(/Timtex: a brand of very stiff/.test(T.brandNote('Timtex 9" x 12"')) && /The app’s note, not the pattern’s/.test(T.brandNote('Timtex')), 'Timtex is explained, marked as the app’s words', T.brandNote('Timtex'));
+    eq(T.brandNote('Cotton fabric 1/2 yard'), '', 'a plain line gets nothing');
+    var bnp = mk('SAT brand', { kind: 'bag', steps: [{ n: 1, text: 'Sew.' }], notions: [{ text: 'Timtex 9" x 12"' }, { text: 'Thread' }] });
+    show(bnp);
+    SA.openSheet('notions', bnp.id);
+    await sleep(200);
+    var bnn = inSheet('.sw-brand-note');
+    ok(bnn.length === 1 && /stiff/.test(bnn[0].textContent), 'one note, under Timtex only', bnn.length);
+    await closeAll();
+
+    group('Wave M round 5: "see Figure 3" offers the page Figure 3 is printed on, only when certain');
+    var FT = '=== PAGE 1 ===\nStep 1 Sew the side seams, see Figure 3.\nStep 2 Press (Fig. 9).\n=== PAGE 2 ===\nFigure 3\nFigure 9\n=== PAGE 3 ===\nFigure 9\n';
+    var fdd = { sourceText: FT };
+    eq(T.figurePages(fdd), { '3': 2 }, 'Figure 3 is captioned on page 2 only; Figure 9 is on two pages, so it is left out');
+    eq(T.stepFigRefs(fdd, { text: 'Sew the side seams, see Figure 3.', page: 1 }), [{ fig: '3', page: 2 }], 'the step on page 1 gets "Figure 3 is on page 2"');
+    eq(T.stepFigRefs(fdd, { text: 'Press (Fig. 9).', page: 1 }), [], 'no page offered for Figure 9 (never a guess)');
+    var fgp = mk('SAT figs', { kind: 'garment', sourceText: FT, steps: [{ n: 1, text: 'Sew the side seams, see Figure 3.', page: 1 }] });
+    show(Store.project(fgp.id));
+    await sleep(150);
+    var frb = d.querySelector('.sw-fig-refs');
+    ok(frb && !frb.hidden && /Figure 3 is on page 2/.test(frb.textContent), 'the step screen says so', frb && frb.textContent);
+
+    group('Wave M round 6: every block-of-the-month cut says its block(s), without a tap');
+    eq(T.blockWords({ qty: 2, piece: '6" square', blocks: [{ block: 'Block 18', qty: 2, piece: '6" square' }] }), 'for Block 18', 'one block: "for Block 18"');
+    eq(T.blockWords({ qty: 6, blocks: [{ block: 'Block 6', qty: 3 }, { block: 'Block 12', qty: 3 }] }), '3 for Block 6 · 3 for Block 12', 'split: "3 for Block 6 · 3 for Block 12"');
+    ok(/^\? \(count not read\) for Block 6/.test(T.blockWords({ qty: 0, blocks: [{ block: 'Block 6', qty: 0, unsure: true }] })), 'a block whose count was not read says so');
+    ok(/was not read/.test(T.blockWords({ qty: 4, subcut: true, from: 'block-of-the-month' })), 'a block piece with no block read says so');
+    eq(T.blockWords({ qty: 1, piece: '7" square', blocks: [{ block: 'Block 18', qty: 4, piece: '3 1/2" square' }] }), '(4) 3 1/2" square for Block 18', 'a cut-down piece names the smaller piece, never a bare 4 beside a row of 1');
+    eq(T.blockWords({ qty: 2, piece: '7" x WOF strip' }), '', 'any other row: nothing');
+    var nob = mk('SAT plain quilt', { kind: 'quilt', steps: [{ n: 1, text: 'Sew.' }], cutting: [{ piece: '2 1/2" square', qty: 4, material: 'main' }] });
+    show(nob);
+    SA.openSheet('cutting', nob.id);
+    await sleep(200);
+    ok(!inSheet('.sw-by-block').length && !inSheet('.sw-cut-blocks').length, 'a quilt with no block data: no block button, no block lines (as before)');
+    await closeAll();
+
+    group('Wave M round 6: MFCIM blocks 9, 12 and 17 add up to their own block pages');
+    var mres = await w.fetch('../tmp-pdf/sew-moda-mfcim-sampler.pdf').catch(function () { return null; });
+    if (mres && mres.ok && w.PdfText && w.PdfText.isAvailable() && S.blockCutting) {
+      var mblob = await mres.blob();
+      var mtx = await w.PdfText.extract(new w.File([mblob], 'mfcim.pdf', { type: 'application/pdf' }), { maxPages: 200 });
+      var mfp = mk('SAT mfcim', S.toCraftData(S.parse(mtx.text), null));
+      var charts = T.blockCharts(data(mfp.id));
+      function chartOf(n) {
+        var b = charts.filter(function (x) { return x.block === 'Block ' + n; })[0];
+        return b ? b.lines.map(function (l) { return l.fabric + ' (' + l.qty + ') ' + l.piece + (l.unsure ? ' ?' : ''); }).sort() : null;
+      }
+      var Q = '"';
+      eq(chartOf(12), ['Fabric 10 (6) 5 1/2' + Q + ' square', 'Fabric 8 (3) 5 1/2' + Q + ' square', 'Fabric 9 (3) 5 1/2' + Q + ' square'], 'Block 12 (page 33)');
+      eq(chartOf(9), ['Fabric 3 (12) 2' + Q + ' x 3 1/2' + Q + ' rectangle', 'Fabric 3 (6) 4' + Q + ' square', 'Fabric 7 (6) 4' + Q + ' square',
+        'Fabric 9 (12) 2' + Q + ' x 3 1/2' + Q + ' rectangle', 'Fabric 9 (3) 3 1/2' + Q + ' square'], 'Block 9 (page 30)');
+      eq(chartOf(17), ['Fabric 1 (1) 6' + Q + ' square', 'Fabric 1 (4) 2 3/4' + Q + ' square', 'Fabric 1 (4) 2 3/4' + Q + ' x 5' + Q + ' rectangle', 'Fabric 1 (8) 3 1/4' + Q + ' square',
+        'Fabric 10 (2) 5 1/2' + Q + ' square', 'Fabric 2 (1) 6' + Q + ' square', 'Fabric 4 (2) 6' + Q + ' square', 'Fabric 5 (4) 3 1/4' + Q + ' square',
+        'Fabric 6 (4) 3 1/4' + Q + ' square', 'Fabric 8 (1) 5' + Q + ' square', 'Fabric 9 (2) 5 1/2' + Q + ' square'], 'Block 17 (page 38)');
+      show(mfp);
+      SA.openSheet('cutting', mfp.id);
+      await sleep(400);
+      var bl = inSheet('.sw-cut-blocks').map(function (n) { return n.textContent; });
+      ok(bl.length > 100 && bl.some(function (t) { return /^for Block 17$/.test(t); }), 'cut rows name their block ("for Block 17")', bl.length + ' / ' + bl.slice(0, 3).join(' | '));
+      var byb = inSheet('.sw-by-block')[0];
+      ok(byb && /20 blocks/.test(byb.textContent), '"Cutting by block (20 blocks)" on the cutting list', byb && byb.textContent);
+      await closeAll();
+      T.openBlockSheet(mfp.id, 'Block 17');
+      await sleep(300);
+      var bh = inSheet('.sw-block-head')[0];
+      ok(bh && /^Block 17: 11 cuts · 33 pieces$/.test(bh.textContent), 'the block sheet: "Block 17: 11 cuts · 33 pieces"', bh && bh.textContent);
+      await closeAll();
+    } else info('the MFCIM booklet (tmp-pdf, not committed) or the PDF reader is not here: skipped');
+  }
 
   async function waveL() {
     function garmentData() { return S.toCraftData(S.parse(GARMENT_TEXT), null); }

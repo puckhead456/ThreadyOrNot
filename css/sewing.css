@@ -1238,3 +1238,73 @@ mark.sw-mine {
 .sw-readsum-list { margin: 0; padding-left: 18px; font-size: calc(14px * var(--text-scale, 1)); }
 .sw-readsum-list li { margin: 3px 0; }
 .sw-readsum-sure { color: var(--text-muted); }
+
+/* Wave M: a table read from the page layout (sew-engine §1) says so under the review list. */
+.sw-layout-note { border-left: 3px solid var(--accent-2); padding: 4px 0 4px 12px; margin: 4px 0; font-size: calc(15px * var(--text-scale, 1)); overflow-wrap: anywhere; }
+
+/* Wave M: the sheet body is a scrolling flex column, so a child that clips its own overflow (the
+   size chart's scroll box, the Body / Finished switch) was squeezed to a thin line once the sheet
+   grew long (Belle with all its finished measurements). Nothing in a sewing sheet shrinks. */
+.sheet-sewing .sheet-body > * { flex-shrink: 0; }
+.sw-table-outer { margin: 8px 0; }
+.sw-table-outer > .sw-table-wrap { margin: 0; }
+.sw-table-doubts { margin: 6px 0 0; padding-left: 18px; font-size: calc(14px * var(--text-scale, 1)); color: var(--text-muted); overflow-wrap: anywhere; }
+.sw-table-doubts li { margin: 2px 0; }
+/* Wave M: the row names stay at the left while the chart scrolls to your size's column. */
+.sw-table tbody th, .sw-table thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+.sw-table tbody th { box-shadow: 1px 0 0 var(--border); }
+/* Wave M (sew-engine §4): fabric and notion rows the engine doubts, marked like cutting rows. */
+.list-item.sw-cut-unsure, .card.sw-cut-unsure { border-left: 3px dashed var(--accent-2); }
+.sw-size-note { margin: 0; font-size: calc(15px * var(--text-scale, 1)); color: var(--text-muted); overflow-wrap: anywhere; }
+/* Wave M: "part A, 1 of 3" is longer than "card 1 of 3": the head wraps on a small phone with a
+   wide font instead of clipping the chip (Pixel Wyrm at 320 px). */
+.sw-step-head { flex-wrap: wrap; row-gap: 4px; }
+.sw-card-chip { max-width: 100%; white-space: normal; }
+/* Wave M (sewist): the app's usual seam allowance looks like a hint, not like what the booklet printed. */
+.sw-sa.sw-sa-guessed { font-style: italic; color: var(--text-muted); text-decoration-style: dotted; }
+/* Wave M (sew-engine §8): the booklet's fabric advice, apart from what to buy. */
+.sw-fabric-advice { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.sw-fabric-advice-head { font-weight: 800; margin-bottom: 4px; }
+.sw-fabric-advice-list { margin: 0; padding-left: 18px; font-size: calc(15px * var(--text-scale, 1)); overflow-wrap: anywhere; }
+/* Wave M (sew-engine §11): a step that stops mid-sentence, said under the step, with its page. */
+.sw-step-gap { display: block; width: 100%; text-align: left; min-height: 44px; padding: 8px 12px; margin: 0; border: 0; border-left: 3px dashed var(--accent-2); background: transparent; color: var(--text); font: inherit; font-size: calc(15px * var(--text-scale, 1)); font-weight: 700; overflow-wrap: anywhere; cursor: pointer; }
+.sw-step-gap[hidden] { display: none; }
+.sw-step-gap:disabled { cursor: default; opacity: 1; }
+.sw-work-gap { color: var(--accent-2); font-weight: 700; }
+/* Wave M round 5 (Quick Sew bag, 320 x 568, Pixel Wyrm): the step's words are the point of the
+   screen. On a phone both narrow and short, the figure beside the text left a 6-character column
+   and one line of the step showed; there the text takes the card's full width and four lines,
+   and the figure is one tap away on the page chip (it opens this step's figure). */
+@media (max-width: 360px) and (max-height: 600px) and (orientation: portrait) {
+  .craft-body.sw-main .sw-step-card { max-height: 36vh; }
+  .craft-body.sw-main .sw-step-card.sw-has-fig { display: flex; }
+  /* the room comes from Step done: its words stay, the "tap when you have done it" line goes */
+  .craft-body.sw-main .sw-step-btn { min-height: 96px; }
+  .craft-body.sw-main .sw-step-btn:not(.sw-unit-btn) .stitch-hint { display: none; }
+  .craft-body.sw-main .sw-step-card.sw-has-fig > .sw-fig { display: none; }
+  .craft-body.sw-main .sw-step-card .sw-step-text,
+  .craft-body.sw-main .sw-step-card.sw-has-fig .sw-step-text { max-height: calc(1.45em * 4); }
+}
+/* Wave M round 5: the app's own line for a brand name ("Timtex"): set apart from the pattern's words. */
+.sw-brand-note { display: block; margin-top: 2px; font-size: 13px; font-style: italic; color: var(--text-muted); }
+/* Wave M round 5: "Figure 3 is on page 5 · Show page 5 ›" under the step. */
+.sw-fig-refs { display: flex; flex-wrap: wrap; gap: 6px; }
+.sw-fig-refs[hidden] { display: none; }
+.sw-fig-ref { min-height: 44px; white-space: normal; text-align: left; }
+.sw-fig-ref:disabled { opacity: 1; cursor: default; }
+/* Wave M round 6: block-of-the-month cutting. The block(s) under each piece, the "Cutting by block"
+   sheet, and a cut row that wraps (counter above the words) when a wide font leaves no room. */
+.sw-cut-blocks { font-size: 13px; font-weight: 700; color: var(--text); }
+.sw-by-block { width: 100%; min-height: 44px; margin: 4px 0 8px; }
+.sw-block-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sw-block-chip { min-width: 44px; min-height: 44px; justify-content: center; font-variant-numeric: tabular-nums; }
+.sw-block-chip.is-on { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+.sw-block-head { margin: 12px 0 4px; font-family: var(--font-display); font-size: 20px; }
+.sw-block-list { display: flex; flex-direction: column; }
+.sw-block-fabric { margin-top: 10px; padding-bottom: 2px; font-size: 13px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+.sw-block-line { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; font-size: calc(16px * var(--text-scale, 1)); }
+.sw-block-line.sw-cut-unsure { padding-left: 6px; }
+.sw-block-qty { flex: 0 0 auto; min-width: 3em; font-weight: 800; font-variant-numeric: tabular-nums; }
+.sw-block-piece { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.sheet-sewing .sw-cut-row { flex-wrap: wrap; }
+.sheet-sewing .sw-cut-row .sw-cut-text { flex: 1 1 140px; }

@@ -1358,6 +1358,13 @@
 
     // Side-dependent: "k on RS; p on WS"
     var sd = /^(.+?)\s+on\s+rs\b[\s;,]*(.+?)\s+on\s+ws\b/.exec(low);
+    // (wave M, knit-ux walk) "RS: k; WS: p" / "RS: knit, WS: purl" - the side first
+    // (written out it read "RS: k; WS: p 6 times")
+    if (!sd) {
+      var sf = /^\s*(?:on\s+)?rs\s*[:\-–]\s*(.+?)\s*[;,\/]\s*(?:on\s+)?ws\s*[:\-–]\s*(.+?)\s*\.?\s*$/.exec(low) ||
+        /^\s*(?:on\s+)?right\s+side\s*[:\-–]\s*(.+?)\s*[;,\/]\s*(?:on\s+)?wrong\s+side\s*[:\-–]\s*(.+?)\s*\.?\s*$/.exec(low);
+      if (sf) sd = [sf[0], sf[1], sf[2]];
+    }
     if (sd) {
       out.rs = parseMeaning(sd[1], cells);
       out.ws = parseMeaning(sd[2], cells);

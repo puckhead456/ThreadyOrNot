@@ -97,6 +97,49 @@ if (!card) {
 }
 
 /* ------------------------------------------------------------------ */
+/* wave M (xs-ux): the text to measure. ?measure=1 lists every visible text (any size) as
+   "text|font px|bold|r,g,b,a (opacity folded in)|x,y,w,h" lines joined by "~"; ?measure=bg also
+   makes that text transparent (no glow), so a second picture shows only what is behind it.
+   A pixel sampler (outside the repo) composites each colour over those pixels: the ratio is
+   text against the real background, the glow not counted. */
+function measureContrast(w) {
+  var d = w.document, out = [], hide = [], sel = Q.get('msel') || '#screen-craft, .work-hud, .sheet';
+  var roots = Array.prototype.slice.call(d.querySelectorAll(sel));
+  var seen = [];
+  roots.forEach(function (root) {
+    var it = d.createTreeWalker(root, w.NodeFilter.SHOW_TEXT, null);
+    var n;
+    while ((n = it.nextNode())) {
+      if (!/\S/.test(n.nodeValue)) continue;
+      var e = n.parentElement;
+      if (!e || seen.indexOf(e) >= 0) continue;
+      seen.push(e);
+      var cs = w.getComputedStyle(e);
+      var fs = parseFloat(cs.fontSize);
+      if (cs.visibility === 'hidden') continue;
+      var rg = d.createRange(); rg.selectNodeContents(e);
+      var r = rg.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > w.innerHeight || r.right < 0 || r.left > w.innerWidth) continue;
+      var op = 1, p = e, hidden = false;
+      while (p && p.nodeType === 1) {
+        var pc = w.getComputedStyle(p);
+        if (pc.display === 'none') { hidden = true; break; }
+        op *= parseFloat(pc.opacity);
+        p = p.parentElement;
+      }
+      if (hidden || op < 0.05) continue;
+      var m = cs.color.match(/[\d.]+/g).map(Number);
+      var a = (m.length > 3 ? m[3] : 1) * op;
+      out.push([n.nodeValue.trim().slice(0, 30).replace(/[|~]/g, ' '), Math.round(fs), parseInt(cs.fontWeight, 10) >= 700 ? 1 : 0,
+        m[0] + ',' + m[1] + ',' + m[2] + ',' + a.toFixed(2),
+        Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + ',' + Math.round(r.height)].join('|'));
+      hide.push(e);
+    }
+  });
+  if (Q.get('measure') === 'bg') hide.forEach(function (e) { e.style.setProperty('color', 'transparent', 'important'); e.style.setProperty('text-shadow', 'none', 'important'); });
+  return out.join('~');
+}
+
 function runCard() {
   document.body.className = 'one';
   var sz = (Q.get('size') || '375x812').split('x');
@@ -117,7 +160,12 @@ function runCard() {
         document.title = 'error:boot';
         return;
       }
-      setUp(w).then(function (msg) { document.title = 'ready:' + card + (msg ? ':' + msg : ''); },
+      setUp(w).then(function (msg) {
+        /* wave M (xs-ux): ?measure=1 measures the contrast of every visible small text in the
+           card (the stitched picture's canvases sampled pixel by pixel) into body[data-report] */
+        if (Q.get('measure')) { try { document.body.setAttribute('data-report', measureContrast(w)); } catch (e) { document.body.setAttribute('data-report', 'measure-error:' + e.message); } }
+        document.title = 'ready:' + card + (msg ? ':' + msg : '');
+      },
         function (e) { document.title = 'error:' + String(e && e.message || e); console.error(e); });
     })();
   };
@@ -248,6 +296,27 @@ function runCard() {
     var scr = d.getElementById('screen-craft');
     var id = p.id;
     function openX(x) { var ok = w.XStitchExtras && w.XStitchExtras.open(x, Store.project(id), { ctx: App.ctx, app: XA }); return ok ? '' : 'not-listed'; }
+    /* wave M: &taps=N presses the big button N times as a finger would (pointer down / up) and
+       reports what the screen said: ":taps:<done>:<caption> <number>:<readout>" */
+    async function tapStitches(pid) {
+      var n = parseInt(Q.get('taps') || '0', 10);
+      App.render(); await sleep(400);
+      var btn = d.getElementById('xs-stitch-btn');
+      if (!btn) return ':no-button';
+      btn.scrollIntoView({ block: 'center' });
+      for (var t = 0; t < n; t++) {
+        var r = btn.getBoundingClientRect(), o = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+        btn.dispatchEvent(new w.PointerEvent('pointerdown', o));
+        await sleep(60);
+        o.buttons = 0;
+        btn.dispatchEvent(new w.PointerEvent('pointerup', o));
+        await sleep(220);
+      }
+      await sleep(600);
+      var dd = XA.dataOf(Store.project(pid));
+      var cap = btn.querySelector('.stitch-caption'), num = btn.querySelector('.stitch-number'), ro = scr.querySelector('.xs-readout');
+      return ':taps:' + (dd && dd.progress ? dd.progress.doneCount : '?') + ':' + tx(cap) + ' ' + tx(num) + ':' + tx(ro);
+    }
     var msg = '';
     switch (card) {
       case 'main': case 'loupe': case 'band': case 'empty': case 'sample': case 'hint': break;
@@ -271,6 +340,14 @@ function runCard() {
         zi.dispatchEvent(new w.Event('change', { bubbles: true }));
         await until0(function () { var pv = ish.querySelector('.xs-preview'); return pv && !pv.hidden && /Import the|could not|pictures/.test(tx(pv)); }, 90000);
         if (step === 'review') { var pv1 = ish.querySelector('.xs-preview'); if (pv1) pv1.scrollIntoView(); break; }
+        /* wave M: &step=import taps the review's own Import button (an .oxs file), then &taps=N */
+        if (step === 'import') {
+          var ib = Array.prototype.slice.call(ish.querySelectorAll('.xs-preview button')).filter(function (b) { return /^Import/.test(tx(b)); })[0];
+          if (!ib) { msg = 'no-import'; break; }
+          ib.click(); await sleep(1200); App.closeAllSheets(); await sleep(300);
+          msg = await tapStitches(id);
+          break;
+        }
         var go = (step === 'symbols' || step === 'usesym') ? ish.querySelector('.xs-preview .xs-sym-btn')
           : Array.prototype.slice.call(ish.querySelectorAll('.xs-preview button')).filter(function (b) { return /read the grid|page pictures/i.test(tx(b)); })[0];
         if (!go) { msg = 'no-reader'; break; }
@@ -283,10 +360,80 @@ function runCard() {
           return /Use it|could not|No grid|Join the chart|Stopped|too long/.test(tx(bx || s.querySelector('.xs-pdfpic') || s)) && !/Reading page|Reading the chart/.test(tx(bx || d.createElement('p')).slice(0, 40));
         }, 150000);
         await sleep(800);
-        if (step === 'usesym') {
+        /* wave M: &asfound=1 answers "the grid looks like … but the PDF says …" with "as it is" */
+        if (Q.get('asfound') === '1') {
+          var af = top0() && top0().querySelector('.xs-read-asfound');
+          if (af) {
+            af.click();
+            await until0(function () { var s = top0(); return s && s.querySelector('.xs-read-results') && /Read \d+ × \d+|could not/.test(tx(s)); }, 150000);
+            await sleep(1200);
+          } else msg = 'no-asfound';
+        }
+        if (step === 'usesym' || step === 'usegrid') {
+          /* wave M: &keep=<n> picks "Only Design n+1" on a page of separate designs first */
+          if (Q.get('keep') !== null) {
+            var kr = top0().querySelector('.xs-designs-pick input[value="' + Q.get('keep') + '"]');
+            if (kr) { kr.checked = true; kr.dispatchEvent(new w.Event('change', { bubbles: true })); } else msg = 'no-designs';
+          }
           var ub = Array.prototype.slice.call(top0().querySelectorAll('.xs-beta-box button')).filter(function (b) { return /^Use it/.test(tx(b)); })[0];
           if (ub) { ub.click(); await sleep(500); var yb = Array.prototype.slice.call(top0() ? top0().querySelectorAll('button') : []).filter(function (b) { return tx(b) === 'Use it anyway'; })[0]; if (yb) { yb.click(); await sleep(600); } }
           App.closeAllSheets(); await sleep(300);
+          var ud = XA.dataOf(Store.project(id));
+          if (!msg && ud && ud.chart) msg = 'chart:' + ud.chart.w + 'x' + ud.chart.h + ':designs:' + (ud.designs ? ud.designs.length : 0) + ':colours:' + ud.palette.length;
+          if (Q.get('taps')) { msg += await tapStitches(id); break; }
+          /* wave M round 6: &count=CODE makes that backstitch row the current colour (the big button then
+             counts backstitch); &then=screen shows the main screen, &then=stitch opens Stitch mode */
+          if (Q.get('count')) {
+            var cd9 = XA.dataOf(Store.project(id));
+            var ci9 = cd9.palette.map(function (e, k) { return e.kind === 'back' && e.code === Q.get('count') ? k : -1; }).filter(function (k) { return k >= 0; })[0];
+            if (ci9 >= 0) { Store.updateCraftData(id, function (cd) { cd.current.paletteIndex = ci9; }); App.render(); await sleep(400); }
+            var nx9 = XA.__test.countedBackStep(), st9 = nx9 >= 0 ? XA.dataOf(Store.project(id)).chart.back[nx9] : null;
+            msg += ':counting:' + (XA.__test.backCounting() ? 'back' : 'cross') + ':step:' + nx9;
+            if (st9) XA.centerOn(Math.floor((st9.x1 + st9.x2) / 2), Math.floor((st9.y1 + st9.y2) / 2));
+            if (Q.get('then') === 'stitch') {
+              App.ctx.workMode.open(); await sleep(700);
+              if (st9) XA.centerOn(Math.floor((st9.x1 + st9.x2) / 2), Math.floor((st9.y1 + st9.y2) / 2));
+              var smc9 = XA.__test.smChart();
+              if (smc9 && Q.get('z')) { smc9.state.z = +Q.get('z'); if (st9) smc9.centerOn((st9.x1 + st9.x2) / 2, (st9.y1 + st9.y2) / 2); }
+            }
+            await sleep(800);
+            break;
+          }
+          /* wave M round 4: &then=chart opens the chart sheet (&zoom=N presses + N times) to look at the backstitch */
+          if (Q.get('then') === 'chart') {
+            /* &at=dashed puts the cursor on the first step of a row the key draws dashed / dotted (the sheet centres on it) */
+            var dashInfo = '';
+            if (Q.get('at') === 'dashed' || Q.get('at') === 'back') {
+              var dd0 = XA.dataOf(Store.project(id)), dRows = dd0.palette.map(function (e, k) { return XA.__test.backStyleOf(e) ? k : -1; }).filter(function (k) { return k >= 0; });
+              var ucl = X.unpackCells(dd0.chart.cells), cw0 = dd0.chart.w;
+              function emptyAt(cx2, cy2) { return cx2 < 0 || cy2 < 0 || cx2 >= cw0 || cy2 >= dd0.chart.h || ucl[cy2 * cw0 + cx2] < 0; }
+              /* &empty=1: a step whose squares on both sides are empty fabric */
+              var dStep = dd0.chart.back.filter(function (s) {
+                if (!(Q.get('at') === 'back' || dRows.indexOf(s.i) >= 0)) return false;
+                if (Q.get('empty') !== '1') return true;
+                var mx = Math.floor((s.x1 + s.x2) / 2 - 0.01), my = Math.floor((s.y1 + s.y2) / 2 - 0.01);
+                return emptyAt(mx, my) && emptyAt(mx + 1, my + 1) && emptyAt(mx + 1, my) && emptyAt(mx, my + 1);
+              })[parseInt(Q.get('nth') || '0', 10) || 0];
+              dashInfo = ':dashed:' + dRows.map(function (k) { return dd0.palette[k].code + '=' + XA.__test.backStyleOf(dd0.palette[k]) + '/' + dd0.chart.back.filter(function (s) { return s.i === k; }).length; }).join(',');
+              if (dStep) { var atX = Math.floor((dStep.x1 + dStep.x2) / 2), atY = Math.floor((dStep.y1 + dStep.y2) / 2); XA.centerOn(atX, atY); dashInfo += ':at:' + atX + ',' + atY; }
+              msg += dashInfo;
+            }
+            XA.openSheet('chart'); await sleep(900);
+            if (Q.get('layer')) { var lb = Array.prototype.slice.call(d.querySelectorAll('dialog.sheet button')).filter(function (b) { return (b.textContent || '').trim().toLowerCase() === Q.get('layer'); })[0]; if (lb) { lb.click(); await sleep(400); } }
+            for (var zz = 0; zz < (parseInt(Q.get('zoom') || '0', 10) || 0); zz++) {
+              var cw = Array.prototype.slice.call(d.querySelectorAll('dialog.sheet button')).filter(function (b) { return b.getAttribute('aria-label') === 'Zoom in' || b.title === 'Zoom in'; })[0];
+              if (cw) cw.click();
+              await sleep(150);
+            }
+            if (typeof atX === 'number') {
+              /* the sheet's chart follows its crosshair when a key moves it off the free view */
+              XA.centerOn(atX, Math.max(0, atY - 1));
+              var kcv = d.querySelector('dialog.sheet canvas');
+              if (kcv) kcv.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+            }
+            await sleep(800);
+            break;
+          }
           var kc3 = scr.querySelector('.xs-key-card'); if (kc3) kc3.scrollIntoView();
           break;
         }
@@ -299,7 +446,10 @@ function runCard() {
         }
         var last = top0();
         var anchorN = last && (last.querySelector('.xs-read-results') || Array.prototype.slice.call(last.querySelectorAll('.xs-beta-box')).filter(function (q) { return !q.hidden && tx(q).length; })[0] || last.querySelector('.xs-pdfpic'));
-        if (anchorN) anchorN.scrollIntoView();
+        /* wave M: &anchor=<css> scrolls to that part of the review (e.g. .xs-designs) */
+        var anchorQ = Q.get('anchor') && last && last.querySelector(Q.get('anchor'));
+        if (anchorQ) anchorQ.scrollIntoView(); else if (anchorN) anchorN.scrollIntoView();
+        if (Q.get('anchor') && !anchorQ) msg = 'no-anchor';
         break;
       }
       case 'pagejob': {

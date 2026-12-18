@@ -717,6 +717,11 @@
   function stretchText(si, word) {
     word = word || 'row';
     var est = si.estimate || null;
+    // round 5 (Fair Isle Sock M heel, "Rep last 2 rnds to 48 sts"): a stretch that ends on a stitch
+    // count has no length; an estimate the store made of "48 sts" as a length ("until it measures 48
+    // cm · ≈ 130 rnds") is not shown
+    var endsU = si.line && (si.line.until || (si.line.stretch && si.line.stretch.ends));
+    if (est && endsU && endsU.kind === 'count') est = null;
     // wave L (knit-ux, one calm row): the pattern tag already says "Stretch · rnd 2";
     // the card's title says what is LEFT, the way a knitter says it ("≈ 87 rnds to
     // go"), and `head` keeps the full "Stretch · rnd 2 of ≈ 89" for the HUD / readers
@@ -740,7 +745,8 @@
         if (est.beforeWhy) bits.push(String(est.beforeWhy) + ' (already worked: counted)');
       } else {
         out.head = 'Stretch · ' + word + ' ' + si.row;
-        var ends = si.line && si.line.stretch && si.line.stretch.parser && si.line.stretch.parser.ends;
+        var ends = si.line && si.line.stretch && si.line.stretch.parser && si.line.stretch.parser.ends ||
+          (si.line && si.line.stretch && si.line.stretch.ends && si.line.stretch.ends.kind === 'count' ? si.line.stretch.ends : null);
         // round 6 (knit-engine §11): "Work Chart III to end of chart" before the chart was read
         if (ends && ends.kind === 'chartEnd') { out.title = 'Until the end of ' + (ends.chart || 'the chart'); bits.push('the app could not read this chart, so it cannot count its rows: tap the button when you finish it'); }
         else if (ends && ends.kind === 'sameAs') out.title = 'Until it is as long as ' + ends.of + (ends.at ? ' to ' + ends.at : '');
@@ -748,7 +754,9 @@
         else if (ends && ends.kind === 'count') out.title = 'Until you have ' + ends.value + ' sts';
         else if (ends && ends.kind === 'length') {
           out.title = 'Until it measures ' + frac(ends.value) + ' ' + unitWord(ends.unit);
-          bits.push(si.noRowGauge ? 'the pattern gives no row gauge: add yours in the part editor for an estimate' : 'add the gauge (part editor) for an estimate');
+          // wave M (knit-engine §5): untilInfo `rows: null` with a row gauge known = rows before row 1 not known
+          bits.push(si.noEstimate ? 'no estimate: the ' + word + 's before ' + word + ' 1 are not known' :
+            si.noRowGauge ? 'the pattern gives no row gauge: add yours in the part editor for an estimate' : 'add the gauge (part editor) for an estimate');
         } else out.title = 'Until the pattern’s length';
       }
       // round 5 (knitter tester #29): "ending with a WS row" is the part of the line a clamped
@@ -866,6 +874,7 @@
     }
     var chi = safe(function () { return Store.chartInfo(prt); }, null);
     if (chi) paintChart(p, prt, chi, word, host, W);
+    if (chi && li && !li.via) paintChartWords(p, prt, chi, li, host);
     paintShaping(p, prt, si, li, word, host, W);
     paintCalc(p, prt, li, si, word, host, W);
     paintPastEnd(p, prt, si, word, host, W);
@@ -880,6 +889,10 @@
     paintMarkerExtras(p, prt);
     paintTerms(p, prt, li, host, W);
     paintRowNote(p, prt, word, host, W);
+    paintProseFirst(p, prt, li, word, host);
+    paintPreSteps(p, prt, word, host);
+    if (sr) paintShortRowWords(p, prt, sr, host);
+    if (sr) paintShortRowEnd(p, prt, sr);
 
     // wave L: the first time an idea shows, one sentence says what it is (one at a time)
     var introAt = [
@@ -964,6 +977,11 @@
       if (uiB && uiB.beforeWhy) { si = JSON.parse(JSON.stringify(si)); si.estimate.beforeWhy = uiB.beforeWhy; }
     }
     if (gg && gg.sts > 0 && !(gg.rows > 0) && !(gg.swatch && gg.swatch.rows > 0)) { si = JSON.parse(JSON.stringify(si)); si.noRowGauge = true; }
+    // wave M (knit-engine §5): a row gauge is known, but the rows worked before row 1 are not: no estimate, no guess
+    else if (gg && (gg.rows > 0 || (gg.swatch && gg.swatch.rows > 0)) && !(si.estimate && si.estimate.rows >= 1) && has(Store, 'untilInfo')) {
+      var uiN = safe(function () { return Store.untilInfo(prt); }, null);
+      if (uiN && uiN.kind === 'length' && uiN.rows === null) { si = JSON.parse(JSON.stringify(si)); si.noEstimate = true; }
+    }
     var t = stretchText(si, word);
     if (host.patternTag) {
       host.patternTag.textContent = t.tag.charAt(0).toUpperCase() + t.tag.slice(1);
@@ -989,7 +1007,8 @@
       go.addEventListener('click', function (e) { e.stopPropagation(); endStretchChecked(p.id, prt.id, word); });
       row.appendChild(go);
     }
-    if (si.state === 'open' && si.estimate && si.estimate.rows >= 1) {
+    // (round 5: not for a stretch that ends on a stitch count: its "estimate" read the count as a length)
+    if (si.state === 'open' && si.estimate && si.estimate.rows >= 1 && !t.countEnd) {
       var use = btn('btn ghost knit-stretch-use', 'Use ≈ ' + si.estimate.rows,
         'Use the estimate: plan the stretch to end after about ' + si.estimate.rows + ' ' + word + 's');
       use.addEventListener('click', function (e) { e.stopPropagation(); useEstimateNow(p.id, prt.id, word); });
@@ -1014,6 +1033,12 @@
       row.appendChild(re);
     }
     card.appendChild(row);
+    // wave M (knit-engine §2): before the tap, say that ending here would end on the other side
+    var es = si.state === 'open' && si.endSide && si.endSide.ok === false && si.endSide.wanted ? si.endSide : null;
+    if (es && (es.wanted === 'rs' || es.wanted === 'ws')) {
+      var sideName = es.wanted === 'ws' ? 'wrong-side (WS)' : 'right-side (RS)';
+      card.appendChild(mk('div', 'knit-stretch-side', 'The pattern ends this on a ' + sideName + ' row: one more ' + word + ' first.'));
+    }
     host.extra.insertBefore(card, host.extra.firstChild);
   }
 
@@ -1047,6 +1072,12 @@
     var cur = prt && p.craft === CRAFT ? safe(function () { return Store.sideInfo(prt, p); }, null) : null;
     // the row being worked is on cur.side, so the last row worked was the other side
     var last = cur && !cur.inRound && (cur.side === 'rs' || cur.side === 'ws') ? (cur.side === 'rs' ? 'ws' : 'rs') : null;
+    // wave M (knit-engine §2): the engine's own reading of the side, when it gives one
+    var es = si && si.endSide;
+    if (es && (es.wanted === 'rs' || es.wanted === 'ws')) {
+      want = es.wanted;
+      last = es.lastSide === 'rs' || es.lastSide === 'ws' ? es.lastSide : last;
+    }
     var c = C();
     if (!want || !last || last === want || typeof c.confirmSheet !== 'function') return endStretchNow(projectId, partId, word);
     var W = { rs: 'right-side (RS)', ws: 'wrong-side (WS)' };
@@ -1072,6 +1103,13 @@
     var nlab = /^\s*([A-Z][A-Za-z ]{2,24}?)\s*:/.exec(next);
     var nrow = res.end >= 1 ? (word || 'row') + ' ' + (res.end + 1) : '';
     var msg = 'Stretch done: ' + res.rows + ' ' + (word || 'row') + (res.rows === 1 ? '' : 's') + (nrow ? '. Next: ' + nrow + (nlab && !/^(?:rows?|rnds?|rounds?|next)\b/i.test(nlab[1]) ? ' (' + nlab[1].trim() + ')' : '') : '');
+    // wave M (knit-engine §2): ended after a row of the other side (kept, never blocked): said once, with Undo
+    var ws = res.wrongSide;
+    if (ws && (ws.wanted === 'rs' || ws.wanted === 'ws')) {
+      var S2 = function (s) { return s === 'ws' ? 'WS' : s === 'rs' ? 'RS' : '?'; };
+      msg = 'Stretch done after ' + (word || 'row') + ' ' + ws.row + ', a ' + S2(ws.got) + ' ' + (word || 'row') +
+        '; the pattern ends it on a ' + S2(ws.wanted) + ' ' + (word || 'row') + '. Work one more, or Undo.';
+    }
     // wave L (shell-ux §11): a long stretch finished is a milestone, marked the shell's way
     // (its celebration, buzz and one announcement); the Undo toast still follows
     if (res.rows >= 40 && typeof c.milestone === 'function') {
@@ -1269,6 +1307,148 @@
     if (where && host.patternTag) {
       host.patternTag.appendChild(mine(mk('span', 'knit-rep-tag', ' · ' + where)));
     }
+  }
+
+  /*
+   * Wave M (knit-engine §3; lace shawl walk): a line that only says which stitch pattern to follow
+   * ("Repeat Diamond Pattern One Twice, then …", "Continue to follow Border Pattern …") is not the
+   * row: the row is "Diamond Two, row 4 of 20". Its own words (`chartInfo.text`: the pattern's
+   * definition, or the chart written out) go first, the sentence under them, as for a repeat (P2).
+   * On a small phone the chart chip sits below the stitch button; this keeps the row on screen.
+   */
+  function paintChartWords(p, prt, chi, li, host) {
+    var pt = host.patternText;
+    if (!pt || !chi || !chi.text || !(chi.row >= 1) || !li || !li.pattern || li.k !== chi.row) return;
+    if (String(li.pattern).toLowerCase() !== String(chi.name || '').toLowerCase()) return;
+    var line = li.line || li.shown;
+    var sentence = String(line && line.text || pt.textContent || '');
+    if (!sentence) return;
+    var side = sideFor(p, prt);
+    // round 3 (knit-engine §6): the pattern's printed words stand as printed; only the app's own
+    // writing-out of a chart it read is tidied (and labelled below)
+    var printed = chi.textSource === 'pattern';
+    var words = printed ? String(chi.text).trim() : chartWords(String(chi.text), side);
+    // the row's edge stitches and how many times the chart goes across, from the part's own
+    // set-up row ("Sl1, k3, pm, * … * repeat … 5 times, pm, k4 (108 stitches)"), only when they add up
+    // round 5 (lace rows 249-266): the frame may be printed in another part (the end border's, in
+    // Part 1), and is used only when it adds up to this row's own count; when none does, the printed
+    // words stand and their count is named as one repeat's, never left looking like the whole row
+    var rowTotal = safe(function () { return Store.currentTarget(prt); }, null);
+    var fr = rowFrame(prt, chartWidth(chi), side, p, rowTotal);
+    var oneRep = null;
+    if (!fr) {
+      var mr = /\((\d+)\s*(?:sts?|stitches)\)\.?\s*$/i.exec(words);
+      if (mr && Number(mr[1]) === chartWidth(chi) && rowTotal !== Number(mr[1])) oneRep = Number(mr[1]);
+    }
+    // (round 4: the printed row's own "(14 sts)." is one repeat's count: not inside "[…] ×8")
+    if (fr) words = fr.before + '[' + words.replace(/\s*\(\d+\s*(?:sts?|stitches)\)\.?\s*$/i, '').replace(/\.\s*$/, '') + '] ×' + fr.times + fr.after;
+    var c = C();
+    while (pt.firstChild) pt.removeChild(pt.firstChild);
+    // which pattern and row go in the tag (in place of "58 of 264": the counter shows that), so the
+    // two lines the line has on a phone hold the stitches
+    var lead = chi.name + ' row ' + chi.row + (chi.of ? ' of ' + chi.of : '');
+    // knit-engine §3: which time through it ("Diamond One, 2nd of 2"); not for one working
+    if (li.of >= 2 && li.cycle >= 1 && li.cycle <= li.of) lead = chi.name + ', ' + ordinal(li.cycle) + ' of ' + li.of + ' · row ' + chi.row + (chi.of ? ' of ' + chi.of : '');
+    if (host.patternTag) {
+      var run = host.patternTag.querySelector('.pline-run');
+      if (run) run.textContent = ' · ' + lead;
+      else host.patternTag.appendChild(mine(mk('span', 'knit-rep-tag knit-chart-tag', ' · ' + lead)));
+    }
+    var holder = mk('span', 'knit-shown knit-chart-words');
+    holder.appendChild(document.createTextNode(words));
+    if (oneRep) holder.appendChild(mk('span', 'knit-chart-src knit-one-rep', ' (' + oneRep + ' sts is one repeat: work it across the row' + (rowTotal >= 1 ? ', ' + rowTotal + ' sts in all' : '') + ')'));
+    // honest: words the app wrote out from a chart it read are its reading, not the page's
+    if (!printed) holder.appendChild(mk('span', 'knit-chart-src', ' (written out from the chart by the app)'));
+    pt.appendChild(holder);
+    var via = mine(mk('span', 'knit-via', sentence));
+    if (typeof c.fillSizeMarked === 'function') { via.textContent = ''; c.fillSizeMarked(via, sentence, prt, p); }
+    pt.appendChild(via);
+    // the app's own reading of the chart for the same row (`chartText`), offered under the printed
+    // words, one tap away, and always called the app's
+    if (printed && chi.chartText && host.extra) {
+      var alt = mine(document.createElement('details'));
+      alt.className = 'knit-chart-alt';
+      alt.appendChild(mk('summary', '', 'From the chart (the app’s reading)'));
+      alt.appendChild(mk('div', 'knit-chart-alt-text', chartWords(String(chi.chartText), side)));
+      alt.setAttribute('data-rank', '7');
+      host.extra.appendChild(alt);
+    }
+  }
+
+  function chartWidth(chi) {
+    var ch = chi && (chi.chart || (chi.page && chi.page.chart));
+    return ch && ch.cols >= 1 ? ch.cols : null;
+  }
+
+  /** Stitches a piece of a row works: "Sl1, k3, sm" → 4 (markers count none). */
+  function edgeSts(s) {
+    var n = 0;
+    String(s).split(/\s*,\s*/).forEach(function (bit) {
+      var m = /^(?:k|p|sl|k1tbl|p1tbl)(\d*)$/i.exec(bit.trim());
+      if (m) n += m[1] ? Number(m[1]) : 1;
+      else if (bit.trim() && !/^(?:pm|sm|place marker|slip marker)$/i.test(bit.trim())) n = NaN;
+    });
+    return n;
+  }
+
+  /**
+   * Wave M (lace shawl walk): the frame of a row worked across in a stitch pattern, read off the
+   * part's own numbered row "Row 1 (RS): Sl1, k3, pm, * … * repeat between stars for pattern 5 times,
+   * pm, k4 (108 stitches)". Returned only when its edges + times × the chart's width = its count.
+   * @returns {{before: string, after: string, times: number}|null}
+   */
+  function rowFrame(prt, width, side, p, total) {
+    if (!(width >= 1)) return null;
+    function linesOf(q) {
+      var ls = safe(function () { return Store.linesFor(q); }, null);
+      if (ls && !Array.isArray(ls)) ls = ls.lines;
+      return Array.isArray(ls) ? ls : [];
+    }
+    // this part's own set-up rows first (rows 1-4), then (round 5) the other parts', where the same
+    // chart may be framed in full: the lace shawl's end border is framed only in Part 1, rows 1-2
+    var sources = [{ lines: linesOf(prt), own: true }];
+    ((p && p.parts) || []).forEach(function (q) { if (q && q.id !== prt.id) sources.push({ lines: linesOf(q), own: false }); });
+    for (var s = 0; s < sources.length; s++) {
+      var got = frameIn(sources[s].lines, sources[s].own, width, side, total);
+      if (got) return got;
+    }
+    return null;
+  }
+
+  function frameIn(lines, own, width, side, total) {
+    var re =/^\s*(?:rows?\s+\d+\s*(?:\((RS|WS)\))?\s*:\s*)?(.*?)\*\s*[^*]+?\s*\*\s*(?:repeat|rep)\b[^,]*?(\d+)\s+times\s*,\s*(.*?)\s*\(\s*(\d+)\s+(?:stitches|sts)\s*\)/i;
+    var best = null;
+    for (var i = 0; i < lines.length && i < (own ? 12 : 80); i++) {
+      var l = lines[i];
+      if (!l || (own && (!(l.row >= 1) || l.row > 4))) continue;
+      var m = re.exec(String(l.text || ''));
+      if (!m) continue;
+      var before = m[2].replace(/[\s,]+$/, ''), after = m[4].replace(/^[\s,]+|[\s.]+$/g, ''), times = Number(m[3]), tot = Number(m[5]);
+      if (!(times >= 1) || edgeSts(before) + edgeSts(after) + times * width !== tot) continue;
+      // a frame for another count is not this row's (Part 2's border is on 114, not the diamonds' 108)
+      if (total >= 1 && tot !== total) continue;
+      var fr = { before: before.replace(/\bpm\b/gi, 'sm') + ', ', after: ', ' + after.replace(/\bpm\b/gi, 'sm'), times: times };
+      var ls = m[1] ? m[1].toLowerCase() : null;
+      if (!best || (ls && ls === side)) best = fr;
+      if (ls && ls === side) break;
+    }
+    return best;
+  }
+
+  function ordinal(n) { var s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+
+  /** A chart key named for both sides ("RS: k; WS: p") reads as this row's side; in rounds, as RS. */
+  function chartWords(text, side) {
+    return String(text).replace(/\bRS:\s*([a-z0-9-]+)\s*;\s*WS:\s*([a-z0-9-]+)/gi, function (all, rs, ws) {
+      if (side === 'ws') return ws;
+      if (side === 'rs' || side === null) return rs;
+      return all;
+    })
+      // round 3 (lace shawl Border row 4: "WS: k 14 times"): a key named for this row's side only
+      .replace(/^\s*(RS|WS):\s*/i, function (all, s) { return !side || s.toLowerCase() === side ? '' : all; })
+      // written as the page writes it: "k 4 times" → "k4", a lone "k" → "k1" (Diamond Two row 3)
+      .replace(/\b([kp]) (\d+) times\b/gi, '$1$2')
+      .replace(/(^|,\s*|:\s*)([kp])(?=\s*(?:,|$))/gi, '$1$21');
   }
 
   /** "Rnds 2-6: Knit." → "Knit."; "Row 3 (RS): K2" → "K2"; "Dec rnd: K2tog" stays. */
@@ -1890,7 +2070,8 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
    */
   function paintBefore(p, prt, li, word, host, W) {
     var line = li ? li.line : safe(function () { return Store.lineForRow(prt, W); }, null);
-    if (line && line.leadNote) {
+    // (round 4: on a part given as sentences the steps say it, once; not on each of 85 rows)
+    if (line && line.leadNote && !prt.unread) {
       var ln = mine(mk('div', 'knit-calc knit-lead'));
       ln.setAttribute('role', 'note');
       ln.appendChild(mk('span', 'knit-lead-tag', 'First: '));
@@ -1964,12 +2145,12 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
         var acts = mk('div', 'knit-stretch-btns');
         if (at < steps.length) {
           var doneB = btn('btn primary knit-prose-done', 'Step done', 'Step ' + (at + 1) + ' done: show the next one');
-          doneB.addEventListener('click', function (e) { e.stopPropagation(); setProseAt(p.id, prt.id, at + 1, steps.length); });
+          doneB.addEventListener('click', function (e) { e.stopPropagation(); setProseAt(p.id, stepKey(prt), at + 1, steps.length); });
           acts.appendChild(doneB);
         }
         if (at > 0) {
           var backB = btn('btn ghost knit-prose-back', 'Back a step', 'Show step ' + at + ' again');
-          backB.addEventListener('click', function (e) { e.stopPropagation(); setProseAt(p.id, prt.id, at - 1, steps.length); });
+          backB.addEventListener('click', function (e) { e.stopPropagation(); setProseAt(p.id, stepKey(prt), at - 1, steps.length); });
           acts.appendChild(backB);
         }
         var rd = btn('btn ghost knit-unread-go', 'All the steps', 'Read every step of ' + prt.name);
@@ -1984,6 +2165,231 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
       ch.addEventListener('click', function (e) { e.stopPropagation(); openNotReadSheet(p.id, prt.id); });
       host.extra.appendChild(ch);
     }
+  }
+
+  /*
+   * Wave M (saddle cardigan walk): a part given as sentences whose later sentence is also read as
+   * rows (Back: steps "CO 67 (75, 81) sts", "K9 rows", … and, as row 1, the armhole stretch "When
+   * back measures 14" (15, 16)" …"). Row 1 showed both: two instructions. While the steps before
+   * that sentence are not done, the line is the step (tag "First · step 1 of 9"), the step
+   * card keeps only its buttons, and the stretch card waits for its own step.
+   */
+  function paintProseFirst(p, prt, li, word, host) {
+    if (!prt.unread || prt.mirrorOf || !host.patternText) return;
+    // round 3: only before row 1 (nothing counted yet); once rows are counted the line is the row's
+    var ps = preSteps(p, prt);
+    if (!ps || ps.kind !== 'prose') return;
+    var steps = proseSteps(prt), k = ps.k, at = ps.at, lt = ps.line;
+    var pt = host.patternText, c = C();
+    var why = host.extra.querySelector('.knit-unread .knit-unread-why');
+    if (why) why.textContent = why.textContent.replace(/\s*\+ still counts your \w+s\.$/, ' + counts ' + word + 's from step ' + (k + 1) + ' on.');
+    while (pt.firstChild) pt.removeChild(pt.firstChild);
+    var holder = mk('span', 'knit-shown knit-prose-line');
+    if (typeof c.fillSizeMarked === 'function') { try { c.fillSizeMarked(holder, steps[at], prt, p); } catch (eF) { holder.textContent = steps[at]; } } else holder.textContent = steps[at];
+    pt.appendChild(holder);
+    pt.appendChild(mine(mk('span', 'knit-via knit-prose-later', 'Then, from step ' + (k + 1) + ': ' + lt)));
+    if (host.patternTag) host.patternTag.textContent = 'First · step ' + (at + 1) + ' of ' + steps.length;
+    var extra = host.extra;
+    var card = extra.querySelector('.knit-stretch');
+    if (card && card.parentNode) card.parentNode.removeChild(card);
+    var stepText = extra.querySelector('.knit-unread .knit-prose-step .knit-prose-text');
+    if (stepText) stepText.textContent = 'Shown above, as the line.';
+  }
+
+  /*
+   * Round 3 (knit-engine §6, "steps before row 1"): what is worked before row 1 (the cast-on, the
+   * part's `kind: 'setup'` line at row 0; on a part written as sentences, the sentences before the
+   * one read as row 1) is a list of steps, each with "Done". + does not count a row while one is
+   * open (a row tapped there would land in row 1 and be counted twice); each Done is one Undo.
+   * Only while nothing of the part is counted yet (prt.row 0): a part already under way keeps going.
+   * @returns {{kind: 'setup'|'prose', steps: string[], at: number, total: number, k?: number, line?: string}|null}
+   *   the steps still open (at < total), or null
+   */
+  function preSteps(p, prt) {
+    if (!p || p.craft !== CRAFT || !prt || prt.finished || prt.mirrorOf || (prt.row | 0) !== 0) return null;
+    var li1 = has(Store, 'lineInfo') ? safe(function () { return Store.lineInfo(prt, 1); }, null) : null;
+    var row1 = (li1 && (li1.line || li1.shown)) || safe(function () { return Store.lineForRow(prt, 1); }, null);
+    var lt = String(row1 && row1.text || '').replace(/\s+/g, ' ').trim();
+    if (prt.unread) {
+      var steps = proseSteps(prt);
+      if (steps.length < 2 || lt.length < 12) return null;
+      var key = lt.slice(0, 28), k = -1;
+      for (var i = 0; i < steps.length; i++) if (steps[i].replace(/\s+/g, ' ').indexOf(key) >= 0) { k = i; break; }
+      if (k < 1) return null;
+      var at0 = Math.min(proseAt(p, prt), steps.length);
+      return at0 < k ? { kind: 'prose', steps: steps.slice(0, k), at: at0, total: k, all: steps.length, k: k, line: lt } : null;
+    }
+    var lines = safe(function () { return Store.linesFor(prt); }, null);
+    if (lines && !Array.isArray(lines)) lines = lines.lines;
+    if (!Array.isArray(lines)) return null;
+    var pre = [];
+    for (var j = 0; j < lines.length; j++) {
+      var l = lines[j];
+      if (!l || l.consumed) continue;
+      if (l.row >= 1) break;
+      if (l.kind === 'setup' || (l.row === 0 && l.kind !== 'header' && l.kind !== 'note')) {
+        var t = String(l.text || '').replace(/\s+/g, ' ').trim();
+        // "Start with 210 sts." is the reader's own note of the count carried in, not a step
+        if (t && !/^start with\b/i.test(t)) pre.push(t);
+      }
+    }
+    if (!pre.length) return null;
+    var at = Math.min(preAt(p, prt), pre.length);
+    return at < pre.length ? { kind: 'setup', steps: pre, at: at, total: pre.length, line: lt } : null;
+  }
+  function preAt(p, prt) {
+    var cd = p.craftData && typeof p.craftData === 'object' ? p.craftData : {};
+    var m = cd.preAt && typeof cd.preAt === 'object' ? cd.preAt : {};
+    var n = parseInt(m[stepKey(prt)], 10);
+    return n >= 0 ? n : 0;
+  }
+  /** Done / back on a step before row 1: one Undo each (updateCraftData snapshots). */
+  function setPreAt(projectId, partId, kind, n, total) {
+    if (!has(Store, 'updateCraftData')) return;
+    var fwd = false;
+    Store.updateCraftData(projectId, function (cd) {
+      var f = kind === 'prose' ? 'proseAt' : 'preAt';
+      cd[f] = cd[f] && typeof cd[f] === 'object' ? cd[f] : {};
+      var was = parseInt(cd[f][partId], 10) || 0;
+      fwd = n > was;
+      cd[f][partId] = Math.max(0, n);
+    });
+    var c = C();
+    if (c.fb) c.fb(fwd ? 'row' : 'undo');
+    c.render();
+    var msg = n >= total ? 'Done: on to row 1' : 'Step ' + (n + 1) + ' of ' + total;
+    // wave M: the toast's Undo says what it undid, like the counter's Undo
+    if (fwd) undoToast(msg, function () { var cc = C(); if (typeof cc.undoWithWords === 'function') cc.undoWithWords(); else { Store.undo(); cc.render(); } });
+    else if (c.announce) c.announce(msg);
+  }
+
+  /** The open step before row 1 as the line, with its Done (setup lines; a prose part has its own card). */
+  function paintPreSteps(p, prt, word, host) {
+    var ps = preSteps(p, prt);
+    var sl = document.getElementById('setup-line');
+    if (!ps) return;
+    // app.js's "Setup" line says the same cast-on: the step says it now
+    if (sl) sl.hidden = true;
+    if (ps.kind !== 'setup' || !host.patternText) return;
+    var pt = host.patternText, c = C(), at = ps.at, step = ps.steps[at];
+    while (pt.firstChild) pt.removeChild(pt.firstChild);
+    var holder = mk('span', 'knit-shown knit-pre-line');
+    if (typeof c.fillSizeMarked === 'function') { try { c.fillSizeMarked(holder, step, prt, p); } catch (eF) { holder.textContent = step; } } else holder.textContent = step;
+    pt.appendChild(holder);
+    if (ps.line) pt.appendChild(mine(mk('span', 'knit-via knit-prose-later', 'Then, ' + word + ' 1: ' + ps.line)));
+    if (host.patternTag) host.patternTag.textContent = 'Before ' + word + ' 1 · step ' + (at + 1) + ' of ' + ps.total;
+    var extra = host.extra;
+    var card0 = extra.querySelector('.knit-stretch');
+    if (card0 && card0.parentNode) card0.parentNode.removeChild(card0);
+    var card = mine(mk('div', 'knit-calc knit-pre'));
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', 'Before ' + word + ' 1');
+    card.appendChild(mk('div', 'knit-pre-why', 'Before ' + word + ' 1: tap Done when this step is done. + starts counting after it.'));
+    var acts = mk('div', 'knit-stretch-btns');
+    var doneB = btn('btn primary knit-pre-done', 'Done', 'Step ' + (at + 1) + ' of ' + ps.total + ' done');
+    doneB.addEventListener('click', function (e) { e.stopPropagation(); setPreAt(p.id, stepKey(prt), 'setup', at + 1, ps.total); });
+    acts.appendChild(doneB);
+    if (at > 0) {
+      var backB = btn('btn ghost knit-pre-back', 'Back a step', 'Show step ' + at + ' again');
+      backB.addEventListener('click', function (e) { e.stopPropagation(); setPreAt(p.id, stepKey(prt), 'setup', at - 1, ps.total); });
+      acts.appendChild(backB);
+    }
+    card.appendChild(acts);
+    extra.insertBefore(card, extra.firstChild);
+  }
+
+  /*
+   * Round 3 (colour yoke walk, Back short rows): the pattern prints the short rows as one
+   * paragraph ("Next row (RS): … wrap and turn. (WS) P to … wrap and turn. … K to end of rnd").
+   * Short row 3 of 7 is that paragraph's 3rd sentence: it goes first, as printed, the paragraph
+   * under it. Only when the paragraph cuts into exactly as many rows as the engine counts.
+   */
+  function shortRowPieces(text) {
+    var t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return [];
+    return t.replace(/\.\s+(?=\((?:RS|WS)\)|[KP] to end of (?:rnd|round|row)\b)/gi, '.\u0001').split('\u0001');
+  }
+  function paintShortRowWords(p, prt, sr, host) {
+    var pt = host.patternText;
+    if (!pt || !sr || !(sr.n >= 1) || !(sr.of >= 2) || !sr.line) return;
+    var full = String(sr.line.text || '').replace(/\s+/g, ' ').trim();
+    var bits = shortRowPieces(full);
+    if (bits.length !== sr.of || sr.n > bits.length) return;
+    var c = C();
+    while (pt.firstChild) pt.removeChild(pt.firstChild);
+    var holder = mk('span', 'knit-shown knit-short-words');
+    if (typeof c.fillSizeMarked === 'function') { try { c.fillSizeMarked(holder, bits[sr.n - 1], prt, p); } catch (eF) { holder.textContent = bits[sr.n - 1]; } } else holder.textContent = bits[sr.n - 1];
+    pt.appendChild(holder);
+    var via = mine(mk('span', 'knit-via', full));
+    if (typeof c.fillSizeMarked === 'function') { try { via.textContent = ''; c.fillSizeMarked(via, full, prt, p); } catch (eV) { via.textContent = full; } }
+    pt.appendChild(via);
+  }
+
+  /**
+   * Round 5 (Basic Socks heel turn, knitter #9): short rows with no number of them ("Repeat rows 1 & 2
+   * until all stitches have been knit. End with 14 stitches.") still have an end: the engine's
+   * `stretch.endCount`. The short-row card says it, so the turn is not "Short row 40" for ever.
+   */
+  function paintShortRowEnd(p, prt, sr) {
+    if (!sr || sr.of >= 1) return;
+    var box = document.querySelector('#screen-project .knit-short');
+    if (!box || box.hidden) return;
+    var end = null, why = '';
+    var lines = safe(function () { return Store.linesFor(prt); }, null);
+    if (lines && !Array.isArray(lines)) lines = lines.lines;
+    var cand = [sr.line].concat(Array.isArray(lines) ? lines : []);
+    for (var i = 0; i < cand.length && !end; i++) {
+      var l = cand[i];
+      var st = l && l.stretch;
+      var n = st && (st.endCount > 0 ? st.endCount : st.parser && st.parser.endCount > 0 ? st.parser.endCount : null);
+      if (!n && st && l.until && l.until.kind === 'count' && l.until.value > 0) n = l.until.value;
+      if (n) { end = n; why = String(l.text || ''); }
+    }
+    if (!end) return;
+    var m = /\buntil ([^.;]+)/i.exec(why);
+    box.appendChild(mine(mk('span', 'knit-short-endnote', (m ? 'Until ' + m[1].trim() + ': ' : '') + 'you end on ' + end + ' sts. Then tap Done.')));
+  }
+
+  /** + while a step before row 1 is open: no row is counted; the step's Done is pointed at. */
+  function guardPlus(e) {
+    var t = e.target && e.target.closest ? e.target.closest('#row-plus, #row-minus') : null;
+    if (!t) return;
+    var st = safe(function () { return Store.getState(); }, null);
+    var p = st ? safe(function () { return Store.project(st.activeProjectId); }, null) : null;
+    var prt = p ? safe(function () { return Store.activePart(p); }, null) : null;
+    if (!p || !prt || p.craft !== CRAFT) return;
+    var word = wordOf(p, prt);
+    if (t.id === 'row-minus') {
+      // − on row 0 with steps done goes back a step (nothing else to take back there)
+      if ((prt.row | 0) !== 0) return;
+      var all = preStepsAll(p, prt);
+      if (!all || !(all.at > 0)) return;
+      e.stopImmediatePropagation(); e.preventDefault();
+      setPreAt(p.id, stepKey(prt), all.kind, all.at - 1, all.total);
+      return;
+    }
+    var ps = preSteps(p, prt);
+    if (!ps) return;
+    e.stopImmediatePropagation(); e.preventDefault();
+    var c = C();
+    var msg = 'Not counted: step ' + (ps.at + 1) + ' of ' + (ps.all || ps.total) + ' comes before ' + word + ' 1. Tap ' + (ps.kind === 'prose' ? 'Step done' : 'Done') + ' when it is done.';
+    if (c.announce) c.announce(msg);
+    // the step's Done is in the toast too: on a small phone the step card is below the fold
+    var doneNow = function () { if (ps.kind === 'prose') setProseAt(p.id, stepKey(prt), ps.at + 1, ps.all || ps.total); else setPreAt(p.id, stepKey(prt), 'setup', ps.at + 1, ps.total); };
+    if (c.toast) c.toast(msg, { actionText: 'Done', onAction: doneNow });
+    var d = document.querySelector('#screen-project .knit-extra:not(.work-hint) ' + (ps.kind === 'prose' ? '.knit-prose-done' : '.knit-pre-done'));
+    if (d) { d.classList.remove('knit-nudge'); void d.offsetWidth; d.classList.add('knit-nudge'); }
+  }
+  /** The steps before row 1 whatever how many are done (for − going back a step). */
+  function preStepsAll(p, prt) {
+    var saved = p.craftData;
+    var tmp = {};
+    for (var key in (saved || {})) if (Object.prototype.hasOwnProperty.call(saved, key)) tmp[key] = saved[key];
+    tmp.preAt = {}; tmp.proseAt = {};
+    var ps = preSteps({ craft: p.craft, craftData: tmp }, prt);
+    if (!ps) return null;
+    var at = ps.kind === 'prose' ? Math.min(proseAt(p, prt), ps.total) : Math.min(preAt(p, prt), ps.total);
+    return { kind: ps.kind, at: at, total: ps.total };
   }
 
   /** A prose part's steps: its text cut into sentences (its heading, the part's own name, left out). */
@@ -2010,22 +2416,30 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
     });
     return out.slice(0, 200);
   }
+  /** Where the steps of a part are kept: per piece, so the 2nd sleeve casts on again. */
+  function stepKey(prt) { return String(prt.id) + (prt.piecesDone > 0 ? '#' + prt.piecesDone : ''); }
   function proseAt(p, prt) {
     var cd = p.craftData && typeof p.craftData === 'object' ? p.craftData : {};
     var m = cd.proseAt && typeof cd.proseAt === 'object' ? cd.proseAt : {};
-    var n = parseInt(m[prt.id], 10);
+    var n = parseInt(m[stepKey(prt)], 10);
     return n >= 0 ? n : 0;
   }
   function setProseAt(projectId, partId, n, total) {
     if (!has(Store, 'updateCraftData')) return;
+    var fwd = false;
     Store.updateCraftData(projectId, function (cd) {
       cd.proseAt = cd.proseAt && typeof cd.proseAt === 'object' ? cd.proseAt : {};
+      fwd = n > (parseInt(cd.proseAt[partId], 10) || 0);
       cd.proseAt[partId] = Math.max(0, Math.min(total, n));
     });
     var c = C();
     if (c.fb) c.fb('row');
     c.render();
-    if (c.announce) c.announce(n >= total ? 'All steps done' : 'Step ' + (n + 1) + ' of ' + total);
+    var msg = n >= total ? 'All steps done' : 'Step ' + (n + 1) + ' of ' + total;
+    // round 3: a step done is one Undo, offered at once (it brings the step back)
+    // wave M: the toast's Undo says what it undid, like the counter's Undo
+    if (fwd) undoToast(msg, function () { var cc = C(); if (typeof cc.undoWithWords === 'function') cc.undoWithWords(); else { Store.undo(); cc.render(); } });
+    else if (c.announce) c.announce(msg);
   }
 
   /* P15: "inc 8 sts evenly across" → a suggestion, from knit-parse (feature-detected) */
@@ -2577,9 +2991,15 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
     if (mi.incomplete) {
       var segsI = strip.querySelector('.knit-segments');
       if (segsI) segsI.hidden = true;
-      var inc = mine(mk('div', 'knit-marker-incomplete', 'This row places more markers than the app could read, so the stitches between them are not counted here: follow the row’s words.'));
-      inc.setAttribute('role', 'note');
-      strip.appendChild(inc);
+      // wave M (lace shawl walk): said on the row that places the markers only; on the 265 rows
+      // after it "This row places …" was not true (they only slip them)
+      var Wm = safe(function () { return Store.repeatInfo(prt).patternRow; }, null);
+      // (a set-up row before row 1 places them: said on row 1)
+      if (!(typeof mi.basisRow === 'number' && Wm !== null && Wm > Math.max(1, mi.basisRow))) {
+        var inc = mine(mk('div', 'knit-marker-incomplete', 'This row places more markers than the app could read, so the stitches between them are not counted here: follow the row’s words.'));
+        inc.setAttribute('role', 'note');
+        strip.appendChild(inc);
+      }
     }
     if (mi.source === 'carried' && mi.from) notes.push('carried on from ' + mi.from);
     if (notes.length) {
@@ -3592,6 +4012,8 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
         try { window.Tour.register(TOUR); } catch (e) { /* the counter tour still runs */ }
       }
       try { document.addEventListener('keydown', onClickerKey); } catch (e3) { /* no clicker keys */ }
+      // round 3: + does not count a row while a step before row 1 is open (capture: before app.js)
+      try { if (!guardPlus.on) { document.addEventListener('click', guardPlus, true); guardPlus.on = true; } } catch (e4) { /* + counts as before */ }
     }
   });
 
@@ -3643,7 +4065,10 @@ undoToast('Yarn colours set from the chart key', function () { for (var i = 0; i
       shapingText: shapingText,
       blockSchedule: blockSchedule,
       proseSteps: proseSteps,
-      chartStripSvg: chartStripSvg
+      shortRowPieces: shortRowPieces,
+      chartStripSvg: chartStripSvg,
+      chartWords: chartWords,
+      rowFrame: rowFrame
     },
     settings: settings,
     needleLabel: needleLabel,

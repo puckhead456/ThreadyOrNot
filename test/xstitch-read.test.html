@@ -1365,6 +1365,16 @@ function waveKFixtures() {
             log(r.ok && r.tiles[0].ok === false, 'FQS sampler: the cover page is left out as not a chart');
             log(right, 'FQS sampler: the join is right (wave L: placed by the printed overlap bands)', r.ok ? r.size.w + ' x ' + r.size.h + ' ' + r.check.verdict : r.reason);
             log(r.ok && r.seams.filter(function (s) { return /printed/.test(s.how); }).length === 4, 'FQS sampler: all four joins come from the printed overlap bands', r.ok ? r.seams.map(function (s) { return s.how + ' ' + s.overlap; }).join(', ') : '');
+            /* wave M round 3: the red "#" border in every other row (rows 1, 3, 5 ... counted from 0)
+               was read as fabric: the sampling dots landed on the strokes more than on the paper */
+            if (r.ok) {
+              var at = function (x, y) { return r.cells[y * r.size.w + x]; }, red = at(5, 2);
+              var odd = [[6, 1], [7, 1], [8, 1], [4, 3], [2, 5], [3, 5], [5, 5], [8, 7], [12, 7]];
+              var oddOk = red >= 0 && odd.every(function (p) { return at(p[0], p[1]) === red; });
+              log(oddOk, 'FQS sampler: the red "#" border is read in the odd rows too (row 1 cols 6-8, row 3 col 4, row 5 cols 2, 3, 5, row 7 cols 8, 12)', odd.map(function (p) { return at(p[0], p[1]); }).join(',') + ' (red ' + red + ')');
+              var empty = [[0, 1], [5, 1], [9, 1], [3, 3], [0, 5], [4, 5]];
+              log(empty.every(function (p) { return at(p[0], p[1]) < 0; }), 'FQS sampler: the paper between them stays empty', empty.map(function (p) { return at(p[0], p[1]); }).join(','));
+            }
             ledger('xs-fqs-celebration-sampler (5 pages, readTiles, size given)', 'joined size', r.ok ? r.size.w + ' x ' + r.size.h + ' (' + r.check.verdict + ')' : r.reason, '138 x 172', right);
             return XSRead.readTiles(cvs, {}).then(function (r2) {
               var right2 = r2.ok && r2.size.w === 138 && r2.size.h === 172;
@@ -1405,6 +1415,107 @@ function finish() {
   console.log(s.textContent);
 }
 
+/* ---- wave M: separate designs on one page (XSRead.motifs) ---- */
+function waveMTests() {
+  group('Wave M: separate designs on one page (motifs)');
+  var M = XSRead.motifs;
+  log(typeof M === 'function', 'XSRead.motifs is a function');
+  if (typeof M !== 'function') return;
+  function grid(w, h, blocks) {
+    var c = new Int16Array(w * h).fill(-1);
+    blocks.forEach(function (b) { for (var y = b[1]; y < b[1] + b[3]; y++) for (var x = b[0]; x < b[0] + b[2]; x++) c[y * w + x] = b[4] || 0; });
+    return c;
+  }
+  var r = M(grid(60, 40, [[2, 3, 20, 25], [40, 10, 15, 12]]), 60, 40);
+  eq(r.count, 2, 'two blocks 18 squares apart are two designs');
+  eq(r.motifs.map(function (m) { return m.w + 'x' + m.h + '@' + m.x + ',' + m.y; }).join(' '), '20x25@2,3 15x12@40,10', 'their sizes and places, left to right');
+  log(/2 separate designs: 20 × 25 and 15 × 12 squares/.test(r.text), 'the sentence names both sizes', r.text);
+  eq(r.union.w + 'x' + r.union.h, '53x25', 'union box');
+  r = M(grid(40, 20, [[0, 0, 10, 10], [13, 0, 10, 10]]), 40, 20);
+  eq(r.count, 1, 'blocks 3 empty squares apart are one design (a gap inside a design)');
+  r = M(grid(40, 20, [[0, 0, 10, 10], [16, 0, 10, 10]]), 40, 20, { back: [{ x1: 10, y1: 5, x2: 16, y2: 5 }] });
+  eq(r.count, 1, 'a backstitch line from one block to the other ties them');
+  r = M(grid(60, 30, [[0, 0, 20, 20], [26, 0, 2, 2]]), 60, 30);
+  eq(r.count, 1, 'a speck within twice the gap joins its design');
+  r = M(grid(30, 30, [[0, 0, 30, 4], [0, 4, 4, 26], [15, 15, 6, 6]]), 30, 30);
+  eq(r.count, 1, 'boxes that overlap are one design (a block inside an L)');
+  r = M(grid(10, 10, []), 10, 10);
+  eq(r.count + '|' + r.text, '0|', 'an empty chart has no designs');
+  r = M(grid(10, 10, [[1, 1, 5, 5]]), 10, 10);
+  eq(r.count + '|' + r.text, '1|', 'one design: no sentence');
+  var cells = [];
+  for (var i = 0; i < 100; i++) cells.push(i % 10 < 3 ? 1 : (i % 10 > 7 ? 2 : (i % 2 ? null : -1)));
+  eq(M(cells, 10, 10).count, 2, 'plain arrays with null / -1 as empty');
+  var t0 = performance.now(), big = grid(400, 400, [[10, 10, 150, 150], [200, 200, 180, 180]]);
+  r = M(big, 400, 400);
+  var ms = performance.now() - t0;
+  log(r.count === 2 && ms < 1500, 'a 400 × 400 chart in under 1.5 s', Math.round(ms) + ' ms');
+}
+
+/* wave M: black-and-white symbols under 13 px a square are refused honestly (85-91 % right at 9.5-12.5 px) */
+function waveMSymbols() {
+  group('Wave M: black-and-white symbols under 13 px a square are refused, with what to do');
+  var pal = pickPalette(6, 30, 'ffffff', 22), g = makeGrid(64, 46, 6, 'shapes', 31), counts = countsOf(g, 6);
+  var chain = Promise.resolve();
+  [[9.5, false], [12.5, false], [12.5, true], [13.7, false]].forEach(function (cs) {
+    chain = chain.then(function () {
+      var cv = render({ grid: g, w: 64, h: 46, pal: pal, style: 'symbols-bw', px: cs[0], py: cs[0] * 1.013, fabric: 'ffffff', page: true });
+      var o = { key: keyFor(pal, counts), size: { w: 64, h: 46 } };
+      if (cs[1]) o.smallSymbols = true;
+      return XSRead.read(cv, o).then(function (r) {
+        if (cs[0] < 13 && !cs[1]) {
+          eq([r.ok, r.reason], [false, 'symbols-too-small'], cs[0] + ' px: refused (symbols-too-small)');
+          log(/at least 13 pixels/.test(r.message || '') && !/\bI\b/.test(r.message || ''), cs[0] + ' px: the message says what to do', r.message);
+        } else if (cs[1]) {
+          log(r.ok && r.style === 'symbols-bw', cs[0] + ' px with smallSymbols: true: the doubtful read is given', r.ok ? pct(cellAgree(r, g)) : r.reason);
+        } else {
+          eq([r.ok, cellAgree(r, g)], [true, 1], cs[0] + ' px: still read, every square right');
+        }
+      });
+    });
+  });
+  return chain;
+}
+
+/* the robin page holds two separate designs: counted square by square on the vector page (wave M) */
+function waveMFixtures() {
+  group('Wave M: the robin, counted square by square');
+  if (!window.PdfText || !window.pdfjsLib) { skip('pdf.js not loaded'); return Promise.resolve(); }
+  return fetchBlob('../tmp-pdf/xs-wocs-robin.pdf').then(function (blob) {
+    if (!blob) { skip('xs-wocs-robin.pdf'); return; }
+    return window.PdfText.open(new File([blob], 'robin.pdf', { type: 'application/pdf' })).then(function (hd) {
+      return hd.renderPage(1, { maxWidth: 1600 }).then(function (cv) {
+        return XSRead.read(cv, {});
+      }).then(function (r) {
+        var m = r.ok ? XSRead.motifs(r.cells, r.size.w, r.size.h) : { count: 0, motifs: [] };
+        var got = m.motifs.map(function (q) { return q.w + ' x ' + q.h; }).join(', ');
+        ledger('xs-wocs-robin p1 at 1600 px (picture read)', 'separate designs (truth from the vector page: 23 x 29 and 18 x 19)', got || r.reason, '23 x 29, 18 x 19', got === '23 x 29, 18 x 19');
+        log(/2 separate designs: 23 × 29 and 18 × 19 squares/.test(m.text), 'robin: the sentence for the review', m.text);
+        /* the page-pictures review ("Read page 1 as it is") draws the page
+           about 2,000 px wide: there the key table printed over the grid used
+           to come in as two more "designs" (25 x 36, 25 x 21) */
+        return hd.renderPage(1, { maxWidth: 2000 }).then(function (cv2) {
+          return XSRead.read(cv2, {});
+        }).then(function (r2) {
+          var m2 = r2.ok ? XSRead.motifs(r2.cells, r2.size.w, r2.size.h) : { count: 0, motifs: [] };
+          var got2 = m2.motifs.map(function (q) { return q.w + ' x ' + q.h; }).join(', ');
+          ledger('xs-wocs-robin p1 at 2000 px (page-pictures review, as it is)', 'separate designs, key table left out', got2 || r2.reason, '23 x 29, 18 x 19', got2 === '23 x 29, 18 x 19');
+          log(got2 === '23 x 29, 18 x 19', 'robin page-pictures review at 2000 px: exactly 23 x 29 and 18 x 19, the key table not a design', got2 || r2.reason);
+          log(r2.ok && /2 separate designs: 23 × 29 and 18 × 19 squares/.test(m2.text), 'robin page-pictures review: the sentence', m2.text);
+        });
+      }).then(function () {
+        if (!window.XStitch || typeof XStitch.readSymbolChart !== 'function') return;
+        return XStitch.readSymbolChart(hd.doc, {}).then(function (s) {
+          var ms = s.ok ? XSRead.motifs(s.cells, s.w, s.h, { back: s.back }) : { count: 0, motifs: [] };
+          var g2 = ms.motifs.map(function (q) { return q.w + ' x ' + q.h; }).join(', ');
+          note('robin symbol read: ' + s.w + ' x ' + s.h + ', designs ' + g2 + (s.w === 49 ? ' (21 wide: two "nn" glyph runs are skipped in js/xstitch.js; docs/wave-m/xs-read.md has the patch)' : ''));
+          log(ms.count === 2 && ms.motifs[1] && ms.motifs[1].w === 18 && ms.motifs[1].h === 19 && ms.motifs[0].h === 29, 'robin symbol read: 2 designs, the robin on the branch 18 x 19, the house 29 high', g2);
+        });
+      }).then(function () { try { hd.destroy(); } catch (e) { /* ignore */ } });
+    });
+  });
+}
+
 if (/[?&]norun=1/.test(QS)) {
   document.getElementById('summary').textContent = 'not run (norun=1)';
 } else {
@@ -1417,8 +1528,10 @@ if (/[?&]norun=1/.test(QS)) {
     .then(synthMisc)
     .then(waveKTests)
     .then(tilesTests)
-    .then(waveLTests);
-  if (!QUICK) chain = chain.then(vectorTests).then(imageOnlyTests).then(waveKFixtures);
+    .then(waveLTests)
+    .then(waveMTests)
+    .then(waveMSymbols);
+  if (!QUICK) chain = chain.then(vectorTests).then(imageOnlyTests).then(waveKFixtures).then(waveMFixtures);
   chain.catch(function (e) { log(false, 'suite threw', String(e && e.stack || e)); }).then(finish);
 }
 

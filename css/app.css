@@ -536,6 +536,9 @@ p { margin: 0 0 0.6em; }
 .menu-item.danger-item:not(:disabled) { color: var(--danger, #c0392b); }
 .menu-item:disabled { opacity: 0.5; }
 .imp-size-tabs { margin-bottom: 6px; }
+/* wave M (shell-ux): a book's designs (the AllFree ebook has 12) wrap so every one is in view */
+.imp-design-tabs { flex-wrap: wrap; overflow-x: visible; }
+.imp-design-tabs .size-tab { max-width: 100%; white-space: normal; text-align: left; padding: 0 10px; font-size: calc(14px * var(--text-scale, 1)); line-height: 1.2; }
 .imp-size-tick { margin: 2px 0 6px; }
 .imp-size-panel.skipped .imp-item { opacity: 0.5; }
 .imp-place {
@@ -858,6 +861,13 @@ p { margin: 0 0 0.6em; }
   text-align: center;
   padding: 0 4px;
 }
+/* wave M (counter-3d): "Which length?" on a row waiting for the garment's
+   length: a question in the text colour, the lengths as 44 px buttons */
+.length-ask { text-align: center; padding: 2px 4px; }
+.length-ask[hidden] { display: none; }
+.length-ask-text { margin: 0 0 6px; font-size: 15px; line-height: 1.35; color: var(--text); }
+.length-ask-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.length-ask-chip { min-height: 44px; min-width: 64px; flex: 0 1 auto; padding-left: 12px; padding-right: 12px; }
 
 /* 02 #8 / 07 #7–#8: out of the tap surface and into the actions row. It is a
    plain .btn now, so its colours come from --surface-2 / --text and pass
@@ -2343,6 +2353,8 @@ mark.size-mark {
   background: var(--surface);
 }
 .why-line-text { line-height: 1.35; }
+/* wave M: the tag ("ROW 2") stays one word, never one letter a line */
+.why-line > .pattern-line-tag { flex: 0 0 auto; white-space: nowrap; }
 .why-part { margin-top: 10px; font-size: 13px; }
 
 /* Import preview: the size pick and one confidence line per part */
@@ -2679,6 +2691,11 @@ mark.size-mark {
    and the actions under it sit above the badge's 44 px hit area (it used to
    swallow the top of "+ marker") */
 .stitch-section .readout { line-height: 28px; }
+/* wave M: in the stitch column a wrapped readout was squeezed to one line
+   (flex-shrink), so the "≠ why" badge sat on the line under it */
+.stitch-section > .readout,
+.stitch-section > .stitch-dev,
+.stitch-section > .length-ask { flex-shrink: 0; }
 .stitch-section .readout .count-why { margin-top: 1px; margin-bottom: 1px; }
 .stitch-section .stitch-actions { position: relative; z-index: 1; }
 
@@ -2722,6 +2739,22 @@ mark.size-mark {
   right: auto;
   width: 46%;
   bottom: 4px;
+}
+/* Wave M (counter-3d): the piece's canvas is the right part only. A wide
+   knitted strip being counted is drawn larger than its frame on purpose (it
+   overflows sideways, the row being worked kept in view), and with the canvas
+   under the whole button that overflow ran under the stitch count ("60" with
+   the strip through it). Now the count's column has no canvas behind it at
+   all, whatever the piece, the font or the size. */
+#screen-project:not(.work-mode) .stitch-btn.has-diagram.diagram-side .stitch-canvas {
+  left: 46%;
+  width: 54%;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  /* a strip running out of its frame fades there instead of stopping at a
+     hard line (and the piece's shadow has no edge) */
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 18px);
+  mask-image: linear-gradient(to right, transparent, #000 18px);
 }
 /* the tester: "when the round changes and the line gets shorter, the stitch
    button jumps up about 50 px, so my thumb's spot moves": the instruction
@@ -3880,6 +3913,18 @@ input[type="text"], input[type="number"], input[type="search"], textarea, select
 .switch::after { border-color: var(--control-border); }
 .toggle-sub { font-size: calc(13px * var(--text-scale)); line-height: 1.35; }
 .dz-preview { margin: 6px 2px 0; font-size: calc(14px * var(--text-scale)); font-weight: 700; color: var(--text-muted); font-style: italic; }
+/* wave M (shell-ux, Every craft 3): the parts found while reading; not tappable, grows at the bottom */
+.dz-found { list-style: none; margin: 8px 0 0; padding: 0 0 2px; display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px;
+  /* a fixed box: it appears once, then grows inside itself, so nothing below it moves under a finger */
+  height: calc(8.6em * var(--text-scale)); overflow-y: auto; overscroll-behavior: contain; }
+.dz-found[hidden] { display: none; }
+.dz-found li {
+  padding: 4px 10px; border-radius: 999px; border: 1px dashed var(--text-muted);
+  color: var(--text); font-size: calc(15px * var(--text-scale)); overflow-wrap: anywhere;
+}
+.dz-found li.dz-found-more { border-style: none; color: var(--text-muted); }
+@media (prefers-reduced-motion: no-preference) { .dz-found li { animation: dz-found-in 160ms ease-out; } }
+@keyframes dz-found-in { from { opacity: 0; } to { opacity: 1; } }
 .hist-today { margin: 0; font-weight: 800; font-size: calc(16px * var(--text-scale)); }
 .hist-journal > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-weight: 700; }
 .imp-integrity.warn { color: var(--danger); font-weight: 700; margin: 0; }
@@ -3911,3 +3956,15 @@ body[data-screen="craft"] #screen-craft.work-mode ~ .toasts { top: calc(env(safe
 .tour-overlay.no-target .tour-dim { display: none; }
 .craft-pick-sub { font-size: calc(12.5px * var(--text-scale)); color: var(--text-muted); font-weight: 700; line-height: 1.25; }
 .menu-icon { width: 26px; text-align: center; }   /* wave L round 6: labels line up whatever the glyph */
+
+/* Wave M (shell-ux, Every craft 5): where a card or a control ends. The hairline --border was
+   1.1-1.7:1 on the page and the sheet (Pelican Town Spring 1.24-1.39, Night Fury 1.28-1.46,
+   Pixel Wyrm's black 1.11-1.40); cards and controls whose outline is their only edge now draw
+   --edge (css/themes.css: the same tone, >= 2:1 on bg, surface and surface-2 in all six themes).
+   Dividers, table rules and the counter screen keep the hairline. */
+.card, .project-card, .chip, .tpl-card, .theme-card, .menu-item, .status-opt, .imp-item, .imp-chip,
+.size-chip, .welcome-card, .help-item, .faq, .ui-row, .ui-help, .craft-pick, .pv-nav, .emoji-fold,
+.settings-inline, .install-steps, .yarn-pick, .tpl-part-row, .tour-card, .theme-preview-body,
+.btn:where(:not(.primary):not(.danger)), select, .stepper button, .dz, .empty-state, .ui-empty {
+  border-color: var(--edge, var(--border));
+}

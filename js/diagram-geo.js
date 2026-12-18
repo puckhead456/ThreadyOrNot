@@ -484,7 +484,27 @@
    * width-weighted mean when no single height owns half the round.
    * @returns {{count:number,perimeter:number,h:number,hw:number,empty:boolean}}
    */
+  /* wave M (counter-3d): the metrics of a stitch list, kept per list (a pure
+     function of the list, the count and the height), so a row tap that hands
+     back the same rows does not walk every stitch of every row again (it was
+     over half of a knitted sheet's layout: 4 ms at 60 rows of 73). A copy is
+     returned, so no caller can change the kept answer. */
+  var METRICS_MEMO = typeof WeakMap === 'function' ? new WeakMap() : null;
   function roundMetrics(round) {
+    var r = round || {};
+    var list = METRICS_MEMO ? arr(r.stitches) : null;
+    if (!list || !list.length) return roundMetricsRaw(r);
+    var count = Math.max(0, r.count | 0), height = r.height;
+    var hit = METRICS_MEMO.get(list);
+    if (!hit || hit.count !== count || hit.height !== height) {
+      hit = { count: count, height: height, m: roundMetricsRaw(r) };
+      METRICS_MEMO.set(list, hit);
+    }
+    var m = hit.m;
+    return { count: m.count, perimeter: m.perimeter, h: m.h, hw: m.hw, loop: m.loop, empty: m.empty };
+  }
+
+  function roundMetricsRaw(round) {
     var r = round || {};
     var count = Math.max(0, r.count | 0);
     var list = arr(r.stitches);
@@ -1215,9 +1235,103 @@
     /* An explicit `opts.upsideDown` wins over the model's own flag, so a host
        can preview either way up without editing the store's shape. */
     var flip = o.upsideDown == null ? shape.upsideDown : o.upsideDown === true;
-    return mode === 'rows'
-      ? classifyRows(rounds, shape)
-      : classifyRounds(rounds, shape, flip, o.terrace !== false);
+    if (mode === 'rows') return classifyRows(rounds, shape);
+    var open = openSlices(rounds);
+    if (!open) return classifyRounds(rounds, shape, flip, o.terrace !== false);
+    var cls = classifyRounds(open.rounds, shape, flip, o.terrace !== false);
+    for (var i = 0; i < cls.rounds.length && i < open.sweep.length; i++) {
+      if (!open.turn[i]) continue;
+      cls.rounds[i].sweep = open.sweep[i];
+      cls.rounds[i].turn = open.turn[i];
+    }
+    cls.openSlice = { from: open.from, sweep: open.sweepAt, gap: open.gap };
+    return cls;
+  }
+
+  /* ------------------------------------- wave M: rounds, then rows (crochet 4)
+     A crochet piece begun in the round and then turned and worked back and
+     forth (the bee's wing: rounds 1-2, then "Ch1, turn ... Do not crochet in
+     the st with st marker", rows 3-6) is not a closed ring past the turn: the
+     rows lie on the same flat disc but stop short of each other, leaving an
+     open slice. The store marks those rounds `workedIn: 'rows'` (the parser's
+     Line.workedIn). The slice is what the pattern's numbers give: the first
+     turned row is worked into `used` of the round's stitches (base stitches:
+     an increase is one, a chain none, a decrease two), so `gap` = count - used
+     stitches are left out (1 on the bee: the marked stitch). Every row after
+     it is worked across the whole row before and grows as the disc would, so
+     the gap stays that many stitches wide all the way out: a row of c
+     stitches covers c / (c + gap) of the circle (17 / 18 on row 3, 35 / 36 on
+     row 6), a slot with parallel sides, and the disc lies as flat as the
+     closed one did (the rows walk as rings of their own fabric plus the gap).
+     The renderer draws the row's stitches over that share of 2pi only, and
+     each turned row fills from the end it was started at.
+     A piece with no turned round returns null and takes the old path
+     untouched (every amigurumi). */
+  var OPEN_SWEEP_MIN = 0.5;     // a turn that leaves more than half out is not read as a slice
+  var OPEN_MEMO = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function baseUsed(r) {
+    var list = arr(r && r.stitches);
+    var count = Math.max(0, (r && r.count) | 0);
+    if (!list || list.length < count) {
+      var ni = arr(r && r.inc) ? r.inc.length : 0, nd = arr(r && r.dec) ? r.dec.length : 0;
+      return count - ni + nd;
+    }
+    var used = 0;
+    for (var i = 0; i < list.length; i++) {
+      var t = (list[i] && list[i].t) || 'sc';
+      if (t === 'inc+' || t === 'ch') continue;
+      used += t === 'dec' ? 2 : 1;
+    }
+    return used;
+  }
+  function openSlices(rounds) {
+    var n = rounds.length, i, any = false;
+    for (i = 0; i < n; i++) if (rounds[i] && rounds[i].workedIn === 'rows') { any = true; break; }
+    if (!any) return null;
+    var out = new Array(n), sweep = new Array(n), turn = new Array(n);
+    var s = 1, k = 0, prevCount = 0, from = -1, sweepAt = 1, gap = 0, gapAt = 0;
+    for (i = 0; i < n; i++) {
+      var r = rounds[i] || {};
+      var c = Math.max(0, r.count | 0);
+      sweep[i] = 1; turn[i] = 0; out[i] = r;
+      if (r.workedIn !== 'rows' || i === 0) {
+        if (c > 0 && r.outlier !== true) { prevCount = c; s = 1; k = 0; gap = 0; }
+        continue;
+      }
+      if (c <= 0) continue;
+      if (k === 0) {
+        var used = baseUsed(r);
+        gap = prevCount > 0 && used > 0 && used < prevCount && used >= OPEN_SWEEP_MIN * prevCount ? prevCount - used : 0;
+      }
+      s = gap > 0 ? c / (c + gap) : 1;
+      if (k === 0 && from < 0) { from = i; sweepAt = s; gapAt = gap; }
+      k++;
+      sweep[i] = s;
+      // the first row is worked back along the round it turned on: the other way
+      turn[i] = (k & 1) ? -1 : 1;
+      if (r.outlier !== true) prevCount = c;
+      if (s >= 1) continue;
+      var list = arr(r.stitches);
+      if (!list || !list.length) continue;
+      var hit = OPEN_MEMO ? OPEN_MEMO.get(list) : null;
+      if (!hit || hit.s !== s) {
+        var st2 = new Array(list.length);
+        for (var q = 0; q < list.length; q++) {
+          var st = list[q] || {}, cp = {};
+          for (var key in st) if (Object.prototype.hasOwnProperty.call(st, key)) cp[key] = st[key];
+          cp.w = (isNum(st.w) && st.w >= 0 ? st.w : stitchW(st.t)) / s;
+          st2[q] = cp;
+        }
+        hit = { s: s, list: st2 };
+        if (OPEN_MEMO) OPEN_MEMO.set(list, hit);
+      }
+      var cr = {};
+      for (var rk in r) if (Object.prototype.hasOwnProperty.call(r, rk)) cr[rk] = r[rk];
+      cr.stitches = hit.list;
+      out[i] = cr;
+    }
+    if (from < 0) return null;
+    return { rounds: out, sweep: sweep, turn: turn, from: from, sweepAt: sweepAt, gap: gapAt };
   }
 
   /* ------------------------------------------------------- 7a. the dome loft
@@ -2930,10 +3044,23 @@
 
   /** A knit round as the walk wants it: heights in sc units, a partial row
       closed to its ring by its held stitches. */
+  /* wave M (counter-3d): a row's drawn stitch list, kept per source list when
+     no cable column pulls it in (pure then), so an unchanged row hands the
+     same list on and its metrics are not walked again (roundMetrics' memo) */
+  var KNIT_ROW_MEMO = typeof WeakMap === 'function' ? new WeakMap() : null;
   function knitGeoRound(r, part, pull) {
     var src = r || {}, c = {}, k;
     for (k in src) if (Object.prototype.hasOwnProperty.call(src, k)) c[k] = src[k];
     var l = arr(src.stitches) || [], st2 = [], i, rowH = 0, slot = 0;
+    var memoOk = !!(KNIT_ROW_MEMO && !pull && !(part && part.ring > part.count) && arr(src.stitches) && l.length);
+    var kept = memoOk ? KNIT_ROW_MEMO.get(l) : null;
+    if (kept) {
+      rowH = kept.rowH;
+      if (!(rowH > 0)) rowH = isNum(src.height) && src.height > 0 ? src.height : KNIT_ROW_H;
+      c.stitches = kept.st2;
+      c.height = (isNum(src.height) && src.height > 0 ? src.height : rowH) / SH_SC;
+      return c;
+    }
     for (i = 0; i < l.length; i++) {
       var h = knitRecH(l[i]);
       if (h > rowH) rowH = h;
@@ -2947,6 +3074,7 @@
         st2.push({ t: t, h: h / SH_SC, w: ws });
       }
     }
+    if (memoOk) KNIT_ROW_MEMO.set(l, { st2: st2, rowH: rowH });
     if (!(rowH > 0)) rowH = isNum(src.height) && src.height > 0 ? src.height : KNIT_ROW_H;
     if (part && part.ring > part.count) {
       var nHeld = part.ring - part.count;
@@ -2993,8 +3121,10 @@
     }
     for (i = 0; i < n; i++) {
       if (!(P[i] > 0) || Math.abs(cur[i] - P[i]) < 1e-9) continue;
-      var k = cur[i] / P[i], l = kr[i].stitches;
-      for (var q = 0; q < l.length; q++) l[q].w *= k;
+      // wave M: a scaled copy, never the list itself (knitGeoRound keeps lists for reuse)
+      var k = cur[i] / P[i], l = kr[i].stitches, l2 = new Array(l.length);
+      for (var q = 0; q < l.length; q++) l2[q] = { t: l[q].t, h: l[q].h, w: l[q].w * k };
+      kr[i].stitches = l2;
       kr[i].knitEased = k;
     }
   }
@@ -3111,6 +3241,34 @@
     var f = s[hi] > s[lo] ? (want - s[lo]) / (s[hi] - s[lo]) : 0;
     return E.th[lo] + f * (E.th[hi] - E.th[lo]);
   }
+  /** ...and round the whole ellipse: t in -1…1 half-perimeters from the front
+      centre (past ±0.5 is the back half; the ellipse is symmetric, so the arc
+      from theta to pi - theta mirrors the front half's). */
+  function ellipseThetaFull(t) {
+    t = clamp(t, -1, 1);
+    if (t > 0.5) return Math.PI - ellipseTheta(1 - t);
+    if (t < -0.5) return -Math.PI - ellipseTheta(-1 - t);
+    return ellipseTheta(t);
+  }
+  /** A height on the front moved onto the back's: hem to hem, underarm to underarm. */
+  function easeY(o, y) {
+    return y <= o.yOwn ? o.yHem + (y - o.yHem) * (o.yu - o.yHem) / (o.yOwn - o.yHem) : y + (o.yu - o.yOwn);
+  }
+  function unEaseY(o, y) {
+    return y <= o.yu ? o.yHem + (y - o.yHem) * (o.yOwn - o.yHem) / (o.yu - o.yHem) : y - (o.yu - o.yOwn);
+  }
+  /** The mate piece's row width at height y ({ y: each row's lower edge, ascending, w }):
+      the width of the mate's row that is at that height (a step, as the rows are drawn),
+      so at any height both pieces share one girth and their edges meet exactly. */
+  function mateWidth(m, y) {
+    var ys = m.y, ws = m.w, n = ys.length;
+    if (!n) return 0;
+    if (y <= ys[0]) return ws[0];
+    if (y >= ys[n - 1]) return ws[n - 1];
+    var lo = 0, hi = n - 1;
+    while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (ys[mid] <= y) lo = mid; else hi = mid; }
+    return ws[lo];
+  }
   /**
    * A rows sheet (the renderer lays a row on a shallow cylinder of radius
    * band.Rc behind the sheet) bent onto the body or rolled into a tube.
@@ -3134,9 +3292,25 @@
       return out;
     }
     var yMid = band ? (band.yTop + band.yBot) / 2 : y;
-    if (o.Wu > 0 && yMid > o.yu) { W = o.Wu; }
-    var E = ellipseTable(), A = E.a * W, B = E.b * W;
-    var t = (s - sc) / W, thE = ellipseTheta(t);
+    /* wave M (diagram-3d): below the underarm the body is ONE tube whose
+       girth is this piece's row plus its mate's at the same height (`mate`:
+       the other piece's row widths by height), each piece covering its own
+       share of it, so the side seams meet row by row even where the back and
+       the front are not the same width (the Boyfriend's cabled front is 75.5
+       against the back's 76, its rib 67.5 against 58.4 / 73). H is the half
+       girth; with no mate it is the row's own width, exactly as before.
+       `yOwn` (the front): its own underarm height when its rows do not add up
+       to the back's (the two are measured to one length, but a rib read as
+       0.5-high rows on one and 0.75 on the other draws them apart): the seam
+       is eased like a sewn one, hem to hem and underarm to underarm, and the
+       rows above move up with it. */
+    var H = W, yu0 = o.yOwn != null ? o.yOwn : o.yu;
+    var ease = o.yOwn != null && o.yOwn !== o.yu && o.yOwn > o.yHem;
+    if (ease) y = easeY(o, y);
+    if (o.Wu > 0 && yMid > yu0) { W = o.Wu; H = W; }
+    else if (o.mate) { var wm = mateWidth(o.mate, y); if (wm > 0) H = (W + wm) / 2; }
+    var E = ellipseTable(), A = E.a * H, B = E.b * H;
+    var t = (s - sc) / H, thE = H === W ? ellipseTheta(t) : ellipseThetaFull(t);
     var ex = A * Math.sin(thE), ez = B * Math.cos(thE);
     var nx = B * Math.sin(thE), nz = A * Math.cos(thE), nl = Math.sqrt(nx * nx + nz * nz) || 1;
     var px = ex + rho * nx / nl, pz = ez + rho * nz / nl;
@@ -3814,6 +3988,14 @@
         var md = list[i].model;
         if (roles[i] !== 'neckband' && (!md || md.mode !== 'rows')) flatOK = false;
       }
+      /* wave M (counter-3d, knitting 7): a piece whose "work until it measures"
+         stretch is still open has no length yet, so no seam can be drawn
+         truthfully (the Boyfriend's side seams were 9.7 stitches apart) */
+      var openP = list.filter(function (q) { return q.lengthOpen === true; });
+      if (hasBack && hasFront && flatOK && openP.length) {
+        return { kind: 'board', reason: 'the ' + String(openP[0].name || 'piece').toLowerCase() +
+          '’s length is not known until you end its “work until it measures” stretch, so the pieces are not put together yet' };
+      }
       if (hasBack && hasFront && flatOK) return { kind: 'sweater-flat', reason: 'back, front and sleeves worked flat' };
       if (!flatOK) return { kind: 'board', reason: 'pieces worked in the round are not put together yet' };
       return { kind: 'board', reason: 'needs a back and a front' };
@@ -3946,7 +4128,7 @@
   function pieceExtents(L) {
     var w = L.warp, bs = L.bands || [], p = [0, 0, 0], sig = 0, i, k, t;
     if (w && w.place) sig += w.place.t[0] * 31 + w.place.t[1] * 17 + w.place.m[0] * 1000 + w.place.m[1] * 777;
-    if (w && w.wrap) sig += 5003 * (w.wrap.side || 1) + (w.wrap.Wu || 0) * 13;
+    if (w && w.wrap) sig += 5003 * (w.wrap.side || 1) + (w.wrap.Wu || 0) * 13 + (w.wrap.mate ? w.wrap.mate.sig * 0.01 : 0) + (w.wrap.yOwn || 0) * 7;
     if (w && w.roll) sig += 7001 + (w.roll.phase || 0) * 100;
     var box = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
     function take(b, x, y, z) {
@@ -4011,10 +4193,22 @@
       yTop = Math.max(yTop, hf.y1);
     }
     var out = [];
-    out.push({ part: back, extra: { wrap: { side: -1, yu: yu, Wu: Wu } } });
     // two fronts (a cardigan) would each be a quarter of the ellipse: not proved yet
     if (fronts.length !== 1) return { fail: 'cardigan fronts are not put together yet' };
-    out.push({ part: fronts[0], extra: { wrap: { side: 1, yu: yu, Wu: Wu } } });
+    /* wave M: each piece knows its mate's row widths by height (sheetWrap),
+       and the front is eased onto the back's underarm height when its rows
+       draw it to another one (the hem stays where it is) */
+    var uf = underarmOf(Lf[0]), hf0 = bandYRange(Lf[0], 0, Lf[0].bands.length - 1);
+    var yuF = uf.index > 0 ? bandYRange(Lf[0], uf.index - 1, uf.index - 1).y1 : hf0.y1;
+    var fw = { side: 1, yu: yu, Wu: Wu, mate: mateOf(Lb) };
+    if (Math.abs(yuF - yu) > 1e-6 && yuF > hf0.y0 && yu > hb.y0) {
+      fw.yOwn = yuF; fw.yHem = hf0.y0;
+      if (Math.abs(hf0.y0 - hb.y0) > 1e-6) fw.yOwn = null;   // hems not level: do not ease
+    }
+    if (fw.yOwn == null) { delete fw.yOwn; delete fw.yHem; }
+    yTop = Math.max(hb.y1, fw.yOwn != null ? easeY(fw, hf0.y1) : hf0.y1);
+    out.push({ part: back, extra: { wrap: { side: -1, yu: yu, Wu: Wu, mate: mateOf(Lf[0], fw.yOwn != null ? fw : null) } } });
+    out.push({ part: fronts[0], extra: { wrap: fw } });
     // the body's underarm points, where the sleeves are set in
     var E = ellipseTable(), aU = E.a * Wu;
     var sleeves = [];
@@ -4042,6 +4236,21 @@
     return { pieces: out, yu: yu, Wu: Wu, yTop: yTop };
   }
   function times2(p) { return (p.makeCount | 0) >= 2; }
+  /** A rows piece's row widths by mid-row height, ascending, for its mate's wrap. */
+  function mateOf(L, ease) {
+    var bs = L.bands || [], pts = [], i, sig = 0;
+    for (i = 0; i < bs.length; i++) {
+      var b = bs[i];
+      if (!b || !(b.width > 0)) continue;
+      var ym = Math.min(b.yTop, b.yBot);
+      pts.push([ease ? easeY(ease, ym) : ym, b.width]);
+    }
+    pts.sort(function (a, c) { return a[0] - c[0]; });
+    var out = { y: [], w: [], sig: 0 };
+    for (i = 0; i < pts.length; i++) { out.y.push(pts[i][0]); out.w.push(pts[i][1]); sig = (sig * 31 + Math.round(pts[i][1] * 10)) % 1000003; }
+    out.sig = sig;
+    return out;
+  }
 
   /**
    * The pieces board, laid out for a frame of width/height `aspect`: every
@@ -4153,13 +4362,33 @@
       var back = pieces[0], front = pieces[1], gap = 0, pa = [0, 0, 0], pb = [0, 0, 0];
       var nb = back.layout.bands.length, nf = front.layout.bands.length;
       var ub = underarmOf(back.layout).index, uf = underarmOf(front.layout).index;
-      for (var i = 0; i < Math.min(ub, uf, nb, nf); i++) {
-        var bb = back.layout.bands[i], bf = front.layout.bands[i];
-        if (!bb || !bf) continue;
-        for (var sgn = -1; sgn <= 1; sgn += 2) {
+      /* wave M: every back row's seam edge against the front's seam edge at
+         the same HEIGHT (the front row drawn there, at that height), not the
+         front row with the same number: an eased front's rows are not level
+         with the back's row for row */
+      var fw0 = front.layout.warp && front.layout.warp.wrap ? front.layout.warp.wrap : {};
+      var fBands = [], i, sgn, j;
+      for (j = 0; j < Math.min(uf, nf); j++) {
+        var bfj = front.layout.bands[j];
+        if (!bfj) continue;
+        var y0j = Math.min(bfj.yTop, bfj.yBot), y1j = Math.max(bfj.yTop, bfj.yBot);
+        if (fw0.yOwn != null) { y0j = easeY(fw0, y0j); y1j = easeY(fw0, y1j); }
+        fBands.push({ j: j, y0: y0j, y1: y1j });
+      }
+      for (i = 0; i < Math.min(ub, nb); i++) {
+        var bb = back.layout.bands[i];
+        if (!bb) continue;
+        var yb = (bb.yTop + bb.yBot) / 2, hit = null;
+        for (j = 0; j < fBands.length; j++) if (fBands[j].y0 <= yb && yb <= fBands[j].y1) { hit = fBands[j]; break; }
+        if (!hit) continue;   // past the front's underarm or hem: no seam there
+        var bf = front.layout.bands[hit.j], Rcf = bf.Rc > 0 ? bf.Rc : 1e6;
+        var yl = fw0.yOwn != null ? unEaseY(fw0, yb) : yb;
+        for (sgn = -1; sgn <= 1; sgn += 2) {
           sheetPoint(back.layout, i, bb.x0 + bb.width / 2 + sgn * bb.width / 2, pa);
-          sheetPoint(front.layout, i, bf.x0 + bf.width / 2 - sgn * bf.width / 2, pb);
-          gap = Math.max(gap, dist3(pa, pb));
+          var sf = bf.x0 + bf.width / 2 - sgn * bf.width / 2;
+          warpPoint(front.layout.warp, bf, Rcf * Math.sin(sf / Rcf), yl, Rcf * Math.cos(sf / Rcf) - Rcf, pb);
+          var dd = dist3(pa, pb);
+          if (dd > gap) { gap = dd; checks.sideSeamRow = i + 1; }
         }
       }
       checks.sideSeam = gap;
@@ -4251,6 +4480,8 @@
           radMax: Math.max(prevR, e.radiusMax || rDraw),
           sig: (prof && prof.sig ? prof.sig : 0)
         });
+        // wave M: a row turned after rounds covers sweep * 2pi, filled from its own end
+        if (e.turn) { bands[i].sweep = e.sweep; bands[i].turn = e.turn; }
         prevR = rDraw;
         prevProf = e.prof;
       }

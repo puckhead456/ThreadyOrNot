@@ -8,7 +8,11 @@ data in IndexedDB, the opt-in text reader — through new optional registration 
 they are collected in **"Wave K: shared surfaces"** at the end of this document. Wave L
 (November 2026) added the hooks that make every craft feel like one app (samples, grouped
 menus, history, milestones, import words and progress) and the data layer's safety copies;
-they are in **"Wave L: shared contracts"**, after wave K's. Each
+they are in **"Wave L: shared contracts"**, after wave K's. Wave M (December 2026) worked
+through the left list and added fields rather than hooks (lengths and designs on the import
+sheet, steps before row 1, printed words before the app's, designs on a chart page, backstitch
+with its thread, tables from the page layout, `--edge`); they are in **"Wave M: shared
+contracts"**, after wave L's. Each
 craft is a module in its own files that plugs into the existing shell (home
 screen, project header, sheets, themes, export/import, service worker). The
 crochet code paths stay exactly as they are; a project with `craft: 'crochet'`
@@ -922,6 +926,70 @@ optional and feature-detected on both sides.
   cross-stitch `"colour not known"` / `from` / `sizeCheck`, sewing `unsure` cutting rows and
   `readSummary`); every long reader call takes a `signal` and has a time limit (cross-stitch
   `XSRead` / `XStitch` readers: `reason: 'cancelled' | 'too-slow'`, `xs-read.md` §0, `xs-core.md`).
+
+## Wave M: shared contracts
+
+What each worker did: `docs/wave-m/<worker>.md`; exact shapes in `docs/wave-m/api/<worker>.md`
+(counter-3d, crochet-engine, knit-engine, sew-engine, shell-ux, xs-core, xs-read). knit-ux, xs-ux,
+sew-ux and diagram-3d published no API file: their report is the record. Everything is additive and
+feature-detected; saves made before wave M load unchanged.
+
+- **Shell** (`shell-ux.md`):
+  - `ctx.openLengthSheet(projectId)`: the "Which length?" sheet; ⋯ item id `garment-length`.
+  - `--edge`: the edge colour for a card or a control whose outline is its only edge; `--border`
+    stays for dividers.
+  - `picker.length()` / `pdf.length()`: the length picked on the import sheet, or null.
+  - `sec.design = { name }`: the import list's design tabs; part names via `Store.sectionLabel(sec)`.
+  - A drop-zone preview may return `{ said, parts }`: the parts found so far.
+  - A ticked prose knitting part counts as importable for the size and length questions.
+- **Counter screen and 3D** (`counter-3d.md`; diagram-3d's report):
+  - `#length-ask` / `.length-ask-chip`: "Which length?" on a crochet row that waits for it.
+  - countWhy kinds `blank` and `length`; ⋯ `data-menu="crochet-row-phases"`.
+  - `lengthOpen` on a piece item: `DiagramGeo.construction` keeps the set on the pieces board.
+  - `DiagramGeo.roundMetrics` is memoised: never mutate its result; knit rounds reused by content.
+  - `roundRec.workedIn = 'rows'` (set by the store): drawn as `cls.openSlice` (bands `sweep` / `turn`).
+  - `wrap.mate`, `checks.sideSeamRow`: sweater side seams eased together.
+  - The stitch readout adds the row total around repeats (`stitchReadoutText`).
+- **Crochet** (`crochet-engine.md`):
+  - `Store.rowPhasesOffer`; `Store.setRowPhases` keeps the place (`Part.stretches[key].kept`).
+  - `Patterns.lengths`, `Project.lengths`, `Store.lengthChoice`, `Store.setProjectLength`,
+    `Line.forLength`; parser `opts.lengthCount` / `lengthPick`.
+  - `Store.countBlankWhy(prt)`: `{ kind, text }` for a row with no count.
+  - `splitSections()[i].design = { name, index }`; `Store.sectionLabel(sec)`.
+  - `li.colourSwap`, `li.roundColour`, `li.stretchRound`, `lineInfo().pieceColours`.
+  - `stretch.ends.kind === 'around'`: say "all the way round".
+  - `Patterns.c2cGraph`: data only, not wired.
+- **Knitting** (`knit-engine.md`):
+  - `line.openEnd`: an open stretch's line keeps `rowEnd = start`.
+  - `stretchInfo().endSide`, `endStretch().wrongSide`.
+  - `lineInfo` `k` / `n` / `pattern` / `cycle` / `of` / `step`; `chartInfo` `text` / `textSource` /
+    `chartText` / `seq`; `linesFor().panelDefs`.
+  - `untilInfo` `beforeRows` / `beforeWhy`, `rows: null` for no estimate; `until.relative`.
+  - `line.shortRows`, `shortRowsThen`, `schedule`, `proseRows`; `stretch.shaping`, `stretch.endCount`.
+  - `Part.startCounts` reaches the next part's rows.
+  - Rule (api §6): lines before row 1 are steps; a screen must not let + count past them.
+- **Cross-stitch** (`xs-read.md`, `xs-core.md`; xs-ux's report):
+  - `XSRead.motifs(cells, w, h, opts)`: separate designs on a page.
+  - `XSRead.read` `reason: 'symbols-too-small'`, option `smallSymbols: true`.
+  - `XStitch.designsFromMotifs`, `cropDesign`, `data.designs`, `designStats`.
+  - `parseKey().printedSize`, saved as `data.design.printed`: said, never used to resize.
+  - `palette[i].backNote`; read results `styledBack`, `pageBox`; `XStitch.styledBackstitch`.
+  - `XStitch.glyphRunPieces`, `halfSquareParts`; placeholder `why: 'notInKey'`.
+  - Part stitch `d`: 1 top-left, 2 bottom-right, 3 top-right, 4 bottom-left (readers convert).
+  - Backstitch steps and knots carry their key row in `i` (never `p`); -1 is "colour not known".
+- **Sewing** (`sew-engine.md`; sew-ux's report):
+  - `Sewing.readPdfTables`, `withPdfTables`, `tablesFromItems`: tables from the page layout.
+  - `unsure` on fabric and notion rows; `fabricAdvice`; `d.size.note`.
+  - Lettered steps: `sub`, `marker: 'lettered'`.
+  - `Sewing.blockCutting`, `Sewing.bomCuttingVerified`, rows' `blocks` and `from:
+    'block-of-the-month'`, `p.bomDash`; `qty: 0` means not read.
+  - `stepSetup().sa.guessed` / `chip.guessed`; `sizeRule` `closestOnly`; `suggestSize().ease[i].negative`.
+  - `step.textGap`: a step that stops mid-sentence; `bsbCutting`.
+  - sew-ux: `brandNote(text)`, `figurePages(d)`, `.sw-step-gap`.
+- **Honesty, carried further**: a count the app cannot read is "not read" (crochet `countBlankWhy`,
+  sewing `qty: 0`), a colour it cannot match is -1 / "colour not known", and anything the app writes
+  itself is labelled as the app's (knitting `chartText`, sewing `chip.guessed` and `brandNote`,
+  cross-stitch `.xs-symbols-differ`).
 
 ## Build order
 
