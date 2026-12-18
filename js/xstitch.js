@@ -1842,6 +1842,9 @@
       if (alts.length) { out.alt = alts; out.altFrom = 'pattern'; }
     }
     if (raw.fromMaterials === true) out.fromMaterials = true;
+    /* wave M: what was read or left out of a backstitch row told apart only by dashes */
+    var bn = str(raw.backNote, '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (bn) out.backNote = bn;
     /* wave L round 4: the quantity the pattern prints, in its own unit */
     if (QTY_UNITS[raw.qtyUnit] && typeof raw.qty === 'number' && raw.qty > 0) { out.qty = clampInt(raw.qty, 1, 9999, 1); out.qtyUnit = raw.qtyUnit; }
     /* the brand as printed when it is not one the app knows by name */
@@ -2141,6 +2144,13 @@
       designer: str(de.designer, ''),
       copyright: str(de.copyright, '')
     };
+    /* Wave M: the size line as the pattern prints it (parseKey design.printed),
+       kept only when present so older saves are unchanged. Never used to resize. */
+    if (isObj(de.printed)) {
+      var dpw = clampInt(de.printed.w, 1, 20000, 0), dph = clampInt(de.printed.h, 1, 20000, 0);
+      var dps = str(de.printed.source, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (dpw && dph) out.design.printed = { w: dpw, h: dph, source: dps };
+    }
 
     out.strandsDefault = clampInt(d.strandsDefault, 1, 12, 2);
 
@@ -2348,6 +2358,13 @@
         goals.push(gOut);
       }
       out.goals = goals;
+    }
+
+    /* Wave M: separate designs on one page kept in one project (API §2c).
+       Kept only when present, so older saves normalise as before. */
+    if (d.designs !== undefined) {
+      var dsg = normalizeDesigns(d.designs, out.chart);
+      if (dsg) out.designs = dsg;
     }
 
     /* stash */
@@ -4322,6 +4339,7 @@
     var headerBrand = '';       // the primary brand that header named
     var headerBrands = [];      // wave L: the equivalents columns' brands, in order
     var sectionBrand = '';      // wave L: 'Mill Hill seed beads' names the brand of its rows
+    var sectionStrands = null;  // wave M: "Backstitch in two strands" gives its rows 2 strands
     var countColumns = [];      // detached 'Stitches'/skein columns, zipped on below
     var leadSkeins = [];        // skein marks that belonged to the column left of this one
 
@@ -4331,10 +4349,20 @@
 
     /** Add a row, merging it onto an earlier row for the same floss. */
     function addEntry(entry) {
+      /* wave M (xs-read §7): every path, the same two rules as after parseKeyRow (glyph runs; strand sections) */
+      var nmToks = String(entry.name || '').trim().split(/\s+/).filter(Boolean);
+      var glyphName = !nmToks.length || nmToks.indexOf(String(entry.code)) >= 0 || nmToks.filter(function (tk) { return /^(.)\1+$/.test(tk); }).length * 2 > nmToks.length;   // a name made of chart glyph runs is no name
+      if (/^(\d)\1+$/.test(String(entry.code || '')) && glyphName && (!entry.symbol || new RegExp('^' + String(entry.code).charAt(0) + '+$').test(String(entry.symbol)))) {
+        var runE = new RegExp('^' + String(entry.code).charAt(0) + '+$');
+        var altRunE = !Array.isArray(entry.alt) || entry.alt.every(function (al) { return al && runE.test(String(al.code)); });
+        if (altRunE && (entry.stitchCount === null || entry.stitchCount === undefined || runE.test(String(entry.stitchCount)))) return;
+      }
+      if (entry.kind === 'back' && (entry.strands === null || entry.strands === undefined) && sectionStrands) entry.strands = sectionStrands;
       /* wave L: equivalents and the colour's source, only when there are any */
       if (!Array.isArray(entry.alt) || !entry.alt.length) delete entry.alt;
       else entry.altFrom = 'pattern';
-      var mk = (entry.brand || '') + '\u0000' + entry.code.toLowerCase() + '\u0000' + entry.kind;
+      var mk = (entry.brand || '') + '\u0000' + entry.code.toLowerCase() + '\u0000' + entry.kind +
+        (entry.kind === 'back' && entry.strands ? '\u0000' + entry.strands : '');   // wave M: 310 in one strand and in two stay two rows
       var prev = byKey[mk];
       if (!prev) {
         byKey[mk] = entry;
@@ -4476,6 +4504,9 @@
 
     for (var li = 0; li < rawLines.length; li++) {
       var rawLine = rawLines[li];
+      /* wave M (xs-read §7): a heading "Backstitch in two strands" (even after a run of chart glyphs on its line) opens a backstitch section of that many strands; any other stitch heading closes it */
+      var mSec = /\b(back\s*stitch(?:ing)?|cross\s*stitch(?:es)?|french\s*knots?|half\s*stitch(?:es)?|beads?)\s+in\s+(one|two|three|four|six|[1-6])\s+strands?\b/i.exec(rawLine);
+      if (mSec) sectionStrands = /^back/i.test(mSec[1]) ? ({ one: 1, two: 2, three: 3, four: 4, six: 6 }[mSec[2].toLowerCase()] || +mSec[2]) : null;
       if (!fl && (FL_HEAD_RE.test(rawLine) && rawLine.trim().length <= 60 ||
                   flossListHeader(String(rawLine).trim()))) {
         fl = { cols: FL_DEFAULT_COLS, kind: 'cross', strands: null, cur: null };
@@ -4678,6 +4709,16 @@
       /* wave L: a run of one digit ('6666') inside a DMC table is a row of
          chart glyphs, never a thread */
       if (entry && brandBlock && !entry.hex && /^(\d)\1+$/.test(entry.code)) entry = null;
+      /* wave M (xs-read §7, kawaii): the same glyph run outside a brand block ("6666", "666 66", "333"): a
+         repeated-digit code with no symbol, no name, no equivalents but runs of the same digit, and no
+         count but such a run, is chart text. Real rows (DMC 333 with its count, "22" with its name) stay. */
+      if (entry && /^(\d)\1+$/.test(entry.code) && !entry.symbol && !entry.name) {
+        var runD = new RegExp('^' + entry.code.charAt(0) + '+$');
+        var altRuns = !Array.isArray(entry.alt) || entry.alt.every(function (al) { return al && runD.test(String(al.code)); });
+        if (altRuns && (entry.stitchCount === null || runD.test(String(entry.stitchCount)))) entry = null;
+      }
+      /* wave M (xs-read §7): "Backstitch in one strand" / "in two strands": the rows under it take that count */
+      if (entry && entry.kind === 'back' && entry.strands === null && sectionStrands) entry.strands = sectionStrands;
       if (entry && sectionBrand && entry.brand === 'DMC' && !entry.hex) { entry.brand = sectionBrand; entry.alt = []; }
       if (entry) {
         if (entry.hex) lastRowDmc = true;
@@ -4707,7 +4748,10 @@
       }
 
       var sk = sectionKindFor(rawLine);
-      if (sk) { kind = sk; queuedKinds = []; sectionBrand = sectionBrandIn(rawLine); continue; }
+      if (sk) {
+        kind = sk; queuedKinds = []; sectionBrand = sectionBrandIn(rawLine);
+        continue;
+      }
       /* Two legends side by side under one row of headings ('cross stitch
          Use 2 strands  backstitch Use 1 strand'), each closed by its own
          '* 1 skein in each colour': the headings say which table comes
@@ -4859,6 +4903,8 @@
         if (dsz) {
           result.design.w = dsz.w;
           result.design.h = dsz.h;
+          /* wave M: the line it is printed in (designSize's shape), so the app can quote it; the project keeps it as design.printed */
+          if (dsz.w > 0 && dsz.h > 0) result.printedSize = { w: dsz.w, h: dsz.h, source: String(line).replace(/\s+/g, " ").trim().slice(0, 120) };
         }
       }
 
@@ -6289,6 +6335,7 @@
     /* wave K: every filled shape (for the cell symbols and the key swatches)
        and every stroked straight segment (for backstitch), in page space */
     var shapes = [], segs = [], stroke = '000000', lw = 1, lwStack = [];
+    var strokeStack = [];   // wave M: q / Q restore the stroke colour too (robin: lines drawn after a Q came out white)
     var pendSegs = [];
     var FILLS = {}, STROKES = {};
     FILLS[OPS.fill] = FILLS[OPS.eoFill] = FILLS[OPS.fillStroke] = FILLS[OPS.eoFillStroke] = 1;
@@ -6359,15 +6406,15 @@
       }
       /* wave L: form XObjects carry their own matrix; ExtGState its line width */
       if (f === OPS.paintFormXObjectBegin && OPS.paintFormXObjectBegin !== undefined) {
-        stack.push(ctm.slice()); lwStack.push(lw);
+        stack.push(ctm.slice()); lwStack.push(lw); strokeStack.push(stroke);
         if (a && a[0] && a[0].length === 6) ctm = mulCtm([a[0][0], a[0][1], a[0][2], a[0][3], a[0][4], a[0][5]], ctm);
       } else if (f === OPS.paintFormXObjectEnd && OPS.paintFormXObjectEnd !== undefined) {
-        if (stack.length) ctm = stack.pop(); if (lwStack.length) lw = lwStack.pop();
+        if (stack.length) ctm = stack.pop(); if (lwStack.length) lw = lwStack.pop(); if (strokeStack.length) stroke = strokeStack.pop();
       } else if (f === OPS.setGState && OPS.setGState !== undefined && a && a[0]) {
         for (var gq = 0; gq < a[0].length; gq++) if (a[0][gq] && a[0][gq][0] === 'LW') lw = num(a[0][gq][1], lw);
       }
-      if (f === OPS.save) { stack.push(ctm.slice()); lwStack.push(lw); }
-      else if (f === OPS.restore) { if (stack.length) ctm = stack.pop(); if (lwStack.length) lw = lwStack.pop(); }
+      if (f === OPS.save) { stack.push(ctm.slice()); lwStack.push(lw); strokeStack.push(stroke); }
+      else if (f === OPS.restore) { if (stack.length) ctm = stack.pop(); if (lwStack.length) lw = lwStack.pop(); if (strokeStack.length) stroke = strokeStack.pop(); }
       else if (f === OPS.transform) { ctm = mulCtm([a[0], a[1], a[2], a[3], a[4], a[5]], ctm); }
       else if (f === OPS.setFillRGBColor) { fill = hex6(a[0], a[1], a[2]); }
       else if (f === OPS.setFillGray) {
@@ -8892,8 +8939,8 @@
    *    default 25); with none in range the item is `unmatched`, never guessed.
    *  - Circles on a vertex: r < 0.3 cell a French knot, else a bead (kind
    *    'knot' / 'bead' entries).
-   *  - Polys inside one cell: a quarter square is a quarter stitch (d: 1 tl,
-   *    2 tr, 3 bl, 4 br — the direction mapping is unverified against a real
+   *  - Polys inside one cell: a quarter square is a quarter stitch (d, as the model stores it since wave M: 1 tl,
+   *    2 br, 3 tr, 4 bl, the corners the renderer and editor draw; OXS direction is passed through unchanged, unverified against a real
    *    generator, as HANDOFF says), a half-cell triangle a half stitch.
    */
   function ornamentsFromGraphics(g, palette, opts) {
@@ -8975,7 +9022,7 @@
       var d;
       if (pw < 0.6 && ph < 0.6) {
         var qx = (x0 + x1b) / 2 - cellX < 0.5 ? 0 : 1, qy = (y0 + y1b) / 2 - cellY < 0.5 ? 0 : 1;
-        d = 1 + qx + qy * 2;
+        d = [1, 3, 4, 2][qx + qy * 2];    // wave M: the corner as the model stores it (renderer + editor): 1 tl, 2 br, 3 tr, 4 bl
       } else if (pts.length === 6) {
         /* which corner the right angle sits in tells / from \ */
         var area = Math.abs((pts[2] - pts[0]) * (pts[5] - pts[1]) - (pts[4] - pts[0]) * (pts[3] - pts[1])) / 2;
@@ -9961,12 +10008,14 @@
     function rowUp(y) { return (y - oy) / pitch; }
     /* glyphs -> lattice squares */
     var cellsMap = {}, c1 = Infinity, c2 = -Infinity, r1 = Infinity, r2 = -Infinity, off = 0;
+    var phaseRaw = [];   // wave M: where in its square each glyph centre sits (a page of separate grids has one phase per grid)
     var ids = [], idIndex = {}, idChar = [];
     for (i = 0; i < chartG.length; i++) {
       var g = chartG[i], cc = cen(g);
       var fc = colOf(cc.x), fr = rowUp(cc.y);
       var ci = Math.floor(fc), ri = Math.floor(fr);
       if (Math.abs(fc - ci - 0.5) > 0.4 || Math.abs(fr - ri - 0.5) > 0.45) { off++; continue; }
+      phaseRaw.push([ci, ri, fc - ci, 1 - (fr - ri)]);
       var id = baseFontName(g.font) + '\u0001' + g.s;
       if (!idIndex.hasOwnProperty(id)) { idIndex[id] = ids.length; ids.push(id); idChar.push(g.s); }
       cellsMap[ci + ',' + ri] = idIndex[id];
@@ -10052,7 +10101,7 @@
     }
     var isCross = function (e) { return CHECK_KINDS[e.kind || 'cross']; };
     var classTint = [];
-    var classTo = [], how = [], unresolved = [], verify = { cells: 0, agree: 0, disagree: 0, noTint: 0 };
+    var classTo = [], how = [], unresolved = [], tintFlags = [], verify = { cells: 0, agree: 0, disagree: 0, noTint: 0 };
     for (i = 0; i < ids.length; i++) {
       var tm = modeKey(tints[i]), tint = tm.value === null ? null : String(Object.keys(tints[i]).reduce(function (a, b) { return tints[i][a] >= tints[i][b] ? a : b; }));
       var byChar = [], byTint = [];
@@ -10063,10 +10112,13 @@
       }
       var t = -1, hw = null, cands = [];
       if (byChar.length === 1 && (byTint.length === 0 || byTint.indexOf(byChar[0]) >= 0)) { t = byChar[0]; hw = byTint.length ? 'symbol+colour' : 'symbol'; }
+      /* wave M (stitcher review): a clear symbol the key gives one row decides; a tint pointing elsewhere only raises a flag */
+      else if (byChar.length === 1 && byTint.length === 1) { t = byChar[0]; hw = 'symbol'; tintFlags.push({ cls: i, symbol: byChar[0], tint: byTint[0] }); }
       else if (!byChar.length && byTint.length === 1) { t = byTint[0]; hw = 'colour'; }
       else cands = byChar.concat(byTint.filter(function (v) { return byChar.indexOf(v) < 0; }));
       classTo.push(t); how.push(hw); classTint.push(tint);
-      if (t < 0) unresolved.push({ cls: i, cands: cands, why: byChar.length && byTint.length ? 'disagree' : (byChar.length > 1 || byTint.length > 1 ? 'tie' : 'unknown') });
+      if (t < 0) unresolved.push({ cls: i, cands: cands, why: byChar.length && byTint.length ? 'disagree' : (byChar.length > 1 || byTint.length > 1 ? 'tie' : 'unknown'),
+        bySymbol: byChar.length === 1 ? byChar[0] : -1, byTint: byTint.length === 1 && byTint[0] !== byChar[0] ? byTint[0] : -1 });
       else if (swatch[t]) {
         for (var th2 in tints[i]) {
           if (!tints[i].hasOwnProperty(th2)) continue;
@@ -10116,12 +10168,93 @@
     }
     return {
       w: W, h: H, pitch: pitch, origin: { x: ox, y: oy, c1: c1, r2: r2 },
-      ids: ids, chars: idChar, counts: counts, classTo: classTo, how: how, unresolved: unresolved, classTint: classTint,
+      ids: ids, chars: idChar, counts: counts, classTo: classTo, how: how, unresolved: unresolved, tintFlags: tintFlags, classTint: classTint,
       cellsMap: cellsMap, c1: c1, r2: r2, fill: fill, swatch: swatch, keyChar: keyChar,
       verify: verify, off: off, partGlyphs: partGlyphs, rulers: rulers,
-      graphics: { segments: gSegs, circles: circles, polys: polys },
+      graphics: { segments: gSegs, circles: circles, polys: polys, at: { ox: ox, oy: oy, c1: c1, r2: r2, pitch: pitch }, phase: phaseRaw.reduce(function (m, q) { m[(q[0] - c1) + "," + (r2 - q[1])] = [q[2], q[3]]; return m; }, {}), partGlyphs: partGlyphs },
       stats: { shapes: shapeStats, segs: allSegs }
     };
+  }
+
+  /**
+   * halfSquareParts(polys, phase, glyphs, tintPalette) -> { part, halfCells, blank, rest }  (wave M)
+   * A WOCS square split corner to corner prints two triangles: one in a key
+   * colour's tint with the colour's small symbol in it, the other white and
+   * empty (the blank half of the square, no stitch). Each such pair is one
+   * half stitch in that colour (`d` as ornamentsFromGraphics: 1 "/", 2 "\").
+   * A page may hold several charts, each on its own grid; a pair is placed by
+   * its own square, and only when the symbols next to it sit in their squares
+   * the same way (the same grid). Anything else is passed on untouched (`rest`).
+   */
+  function halfSquareParts(polys, phase, glyphs, tintPalette) {
+    var out = { part: [], halfCells: {}, halfSq: [], blank: 0, rest: [] };
+    if (!isObj(phase) || !Array.isArray(polys)) { out.rest = Array.isArray(polys) ? polys : []; return out; }
+    glyphs = Array.isArray(glyphs) ? glyphs : [];
+    function box(q) {
+      var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (var v = 0; v < q.pts.length; v += 2) { x0 = Math.min(x0, q.pts[v]); x1 = Math.max(x1, q.pts[v]); y0 = Math.min(y0, q.pts[v + 1]); y1 = Math.max(y1, q.pts[v + 1]); }
+      return { x0: x0, y0: y0, x1: x1, y1: y1 };
+    }
+    function inTri(pts, x, y) {
+      var s = 0;
+      for (var k = 0; k < 3; k++) {
+        var ax = pts[k * 2], ay = pts[k * 2 + 1], bx = pts[((k + 1) % 3) * 2], by = pts[((k + 1) % 3) * 2 + 1];
+        var c = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+        if (Math.abs(c) < 1e-9) continue;
+        if (s === 0) s = c > 0 ? 1 : -1; else if ((c > 0 ? 1 : -1) !== s) return false;
+      }
+      return true;
+    }
+    function tintOf(hex) {
+      var lab = hexToLab(hex), best = -1, bd = Infinity;
+      for (var pi = 0; lab && pi < tintPalette.length; pi++) {
+        if (!CHECK_KINDS[tintPalette[pi].kind || 'cross']) continue;
+        var l2 = hexToLab(tintPalette[pi].hex), dd = l2 ? deltaE2000(lab, l2) : Infinity;
+        if (dd < bd) { bd = dd; best = pi; }
+      }
+      return bd <= 3 ? best : -1;
+    }
+    var bySq = {}, order = [];
+    polys.forEach(function (q, qi) {
+      if (!q || !Array.isArray(q.pts) || q.pts.length !== 6) { out.rest.push(q); return; }
+      var b = box(q);
+      if (Math.abs(b.x1 - b.x0 - 1) > 0.06 || Math.abs(b.y1 - b.y0 - 1) > 0.06) { out.rest.push(q); return; }
+      var k = Math.round(b.x0 * 20) + ',' + Math.round(b.y0 * 20);
+      if (!bySq[k]) { bySq[k] = []; order.push(k); }
+      bySq[k].push({ q: q, b: b });
+    });
+    order.forEach(function (k) {
+      var two = bySq[k];
+      var pass = function () { two.forEach(function (t) { out.rest.push(t.q); }); };
+      if (two.length !== 2) return pass();
+      var white = two.filter(function (t) { return /^f[c-f]f[c-f]f[c-f]$/i.test(String(t.q.hex)); });
+      if (white.length !== 1) return pass();
+      var col = two[0] === white[0] ? two[1] : two[0], ea = tintOf(col.q.hex);
+      if (ea < 0) return pass();
+      var b = col.b, cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, X = Math.floor(cx), Y = Math.floor(cy);
+      var fx = cx - X, fy = cy - Y;
+      if (Math.abs(fx - 0.5) > 0.4 || Math.abs(fy - 0.5) > 0.45) return pass();
+      /* the same grid as the symbols beside it */
+      var nb = 0, bad = 0;
+      for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) {
+        var ph = (dx || dy) ? phase[(X + dx) + ',' + (Y + dy)] : null;
+        if (!ph) continue;
+        nb++;
+        if (Math.abs(ph[0] - fx) > 0.15 || Math.abs(ph[1] - fy) > 0.15) bad++;
+      }
+      if (nb < 2 || bad) return pass();
+      /* no symbol in the white half; one in the coloured half, if any */
+      var inW = 0;
+      glyphs.forEach(function (g) { if (g.x > b.x0 && g.x < b.x1 && g.y > b.y0 && g.y < b.y1 && inTri(white[0].q.pts, g.x, g.y) && !inTri(col.q.pts, g.x, g.y)) inW++; });
+      if (inW) return pass();
+      var sx = 0, sy = 0;
+      for (var v = 0; v < 6; v += 2) { sx += col.q.pts[v] - cx; sy += col.q.pts[v + 1] - cy; }
+      out.part.push({ x: X, y: Y, a: ea, b: -1, d: (sx < 0) === (sy < 0) ? 2 : 1 });
+      out.halfCells[X + ',' + Y] = ea;
+      out.halfSq.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, a: ea });
+      out.blank++;
+    });
+    return out;
   }
 
   /**
@@ -10149,6 +10282,9 @@
     for (i = 0; i < segs.length; i++) {
       var s = segs[i];
       if (onLattice(s) && (longBy[style(s)] || 0) >= 6) { dropped++; continue; }
+      /* wave M: two or more ruled lines of one style, each straight over half the chart, are bold grid lines
+         (every tenth, the centre), never backstitch: the robin's fixed stroke colours made them dark */
+      if (onLattice(s) && s.len >= span && (longBy[style(s)] || 0) >= 2) { dropped++; continue; }
       keep.push({ x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, hex: s.hex, width: 0 });
     }
     /* a bead is often a filled dot over a darker ring at the same spot:
@@ -10175,8 +10311,12 @@
       circles.push(best);
     }
     var o = ornamentsFromGraphics({ segments: keep, circles: circles }, palette, opts);
-    var p = ornamentsFromGraphics({ polys: g.polys }, tintPalette, { maxDE: 3 });
-    o.part = p.part;
+    /* wave M: WOCS half-squares (a tinted triangle + the blank half), placed on their own grid */
+    var hs = halfSquareParts(g.polys || [], g.phase, g.partGlyphs, tintPalette);
+    var p = ornamentsFromGraphics({ polys: hs.rest }, tintPalette, { maxDE: 3 });
+    o.part = hs.part.concat(p.part);
+    o.halfCells = hs.halfCells; o.halfSq = hs.halfSq;
+    o.blankHalves = hs.blank;
     /* an unmatched line lying on a grid line is a grid line in another ink
        (the white rules inside a coloured area), not a lost backstitch */
     var um = [];
@@ -10227,6 +10367,38 @@
   }
 
   /**
+   * glyphRunPieces(items, runs) -> [single glyphs] (wave M). pdf.js gives
+   * neighbouring glyphs of one symbol as one text item ("nn": the two tail
+   * squares of the robin, kawaii's 98th column). Such a run is split into
+   * one glyph per square only when it is surely chart symbols: set in a font
+   * the chart's own single glyphs use (at least 12 at the chart's glyph
+   * size), at that size, and each piece as wide as that font's single glyph
+   * (so key words or numbers set at the glyph size are never split).
+   */
+  function glyphRunPieces(items, runs) {
+    if (!runs.length) return [];
+    var sizes = [], i;
+    for (i = 0; i < items.length; i++) sizes.push(items[i].size);
+    var sm = modeOf(sizes, 0.1);
+    if (!(sm.value > 0) || sm.votes < 12) return [];
+    var gS = sm.value, fontW = {};
+    for (i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (Math.abs(it.size - gS) > gS * 0.08 || !(it.w > 0)) continue;
+      (fontW[it.font] = fontW[it.font] || []).push(it.w);
+    }
+    var out = [];
+    for (i = 0; i < runs.length; i++) {
+      var r = runs[i], ws = fontW[r.font];
+      if (!ws || ws.length < 12 || Math.abs(r.size - gS) > gS * 0.08) continue;
+      var one = modeOf(ws, 0.05).value, cw = r.w / r.s.length;
+      if (!(one > 0) || Math.abs(cw - one) > one * 0.15) continue;
+      for (var k = 0; k < r.s.length; k++) out.push({ s: r.s.charAt(k), x: r.x + k * cw, y: r.y, w: cw, size: r.size, font: r.font, run: true });
+    }
+    return out;
+  }
+
+  /**
    * readSymbolChart(doc, opts) -> Promise<SymbolChartResult>
    * opts: { key (parseKey result; if absent, read from the PDF's own key
    *         lines), pages:[n] (default all), onProgress(page, of), signal }
@@ -10253,7 +10425,7 @@
           return page.getOperatorList().then(function (ol) {
             return page.getTextContent().then(function (tc) {
               var col = collectRects(ol, OPS, true);
-              var items = [], keyItems = [], lines = {};
+              var items = [], keyItems = [], lines = {}, runs = [];
               (tc.items || []).forEach(function (it) {
                 if (!it || !it.transform) return;
                 var s = str(it.str, ''), t = s.trim();
@@ -10263,9 +10435,11 @@
                 try { var fo = page.commonObjs.get(font); if (fo && fo.name) font = fo.name; } catch (e) { /* not loaded */ }
                 var rec = { s: t, x: num(it.transform[4], 0), y: num(it.transform[5], 0), w: num(it.width, 0), size: size, font: font };
                 if (t.length === 1) items.push(rec);
+                else if (t === s && t.length <= 12 && !/\s/.test(t) && rec.w > 0) runs.push(rec);
                 keyItems.push(rec);
               });
               if (page.cleanup) { try { page.cleanup(); } catch (e) { /* ignore */ } }
+              items = items.concat(glyphRunPieces(items, runs));
               raw.push({ page: pn, items: items, keyItems: keyItems, shapes: col.shapes, segs: col.segs });
             });
           });
@@ -10323,8 +10497,11 @@
         var pt = parts[q], prev = cur[cur.length - 1];
         /* ...unless what follows is the row's numbers (a wide table: 'Light
            Sand' ... '2000' ... '1' is one row) */
-        if (prev && pt.x - (prev.x + (prev.w > 0 ? prev.w : prev.size * 0.6 * prev.s.length)) > Math.max(25, prev.size * 4) &&
-            !/^\d/.test(pt.s)) {
+        var gapQ = prev ? pt.x - (prev.x + (prev.w > 0 ? prev.w : prev.size * 0.6 * prev.s.length)) : 0;
+        /* wave M (xs-read round 3, teatime 209 "light lilac" + a page sentence 35.7 pt on): also a gap over twice the
+           font size when the next text is in another font or size: a row's name never changes font halfway */
+        if (prev && !/^\d/.test(pt.s) && (gapQ > Math.max(25, prev.size * 4) ||
+            gapQ > prev.size * 2 && (Math.abs(pt.size - prev.size) > prev.size * 0.02 || pt.font !== prev.font))) {
           segsOut.push(cur); cur = [];
         }
         cur.push(pt);
@@ -10610,7 +10787,7 @@
       palette.push(pe);
     }
     /* one class list over every tile: a symbol is matched once, or is one placeholder */
-    var gIds = [], gIndex = {}, gTo = [], gHow = [], gCount = [], gTint = [], gCands = [], gWhy = [];
+    var gIds = [], gIndex = {}, gTo = [], gHow = [], gCount = [], gTint = [], gCands = [], gWhy = [], gSays = [];
     var t, tl;
     for (t = 0; t < list.length; t++) {
       tl = list[t].tile;
@@ -10623,11 +10800,12 @@
           gi = gIndex[id] = gIds.length;
           gIds.push(id); gTo.push(tl.classTo[i]); gHow.push(tl.how[i]); gCount.push(0); gTint.push(tl.classTint[i]);
           gCands.push(u ? u.cands.slice() : []); gWhy.push(u ? u.why : null);
+          gSays.push(u && u.why === 'disagree' && u.bySymbol >= 0 && u.byTint >= 0 ? [u.bySymbol, u.byTint] : null);
         } else if (gTo[gi] !== tl.classTo[i]) {
           /* two pages disagree about one symbol: not sure */
           var cs = gCands[gi];
           [gTo[gi], tl.classTo[i]].forEach(function (c) { if (c >= 0 && cs.indexOf(c) < 0) cs.push(c); });
-          gTo[gi] = -1; gHow[gi] = null; gWhy[gi] = 'disagree';
+          gTo[gi] = -1; gHow[gi] = null; gWhy[gi] = 'disagree'; gSays[gi] = null;
         }
         tl._g.push(gi);
       }
@@ -10640,6 +10818,8 @@
         name: cands.length ? cands.map(function (c) { return flossLabel(entries[c]); }).join(' or ') + ' (not told apart)' : 'Symbol "' + ch + '" (not in the key?)',
         stitchCount: 0, skeins: 0, have: false, unresolved: cands.slice(0, 8) });
       placeholders.push({ palette: pIdx, ink: gIds[i], cells: 0, candidates: cands.slice(0, 8), expected: [], why: gWhy[i] || 'unknown' });
+      /* wave M: the symbol names one key row and the printed tint another: said plainly, still "?" (the chart does not settle it) */
+      if (gSays[i]) { placeholders[placeholders.length - 1].symbolSays = gSays[i][0]; placeholders[placeholders.length - 1].tintSays = gSays[i][1]; }
       classPal.push(pIdx);
     }
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -10663,7 +10843,7 @@
       if (!CHECK_KINDS[pe.kind] && swatch[pi]) c.hex = swatch[pi];
       return c;
     });
-    var partUnmatched = 0;
+    var partUnmatched = 0, halfMerged = 0, blankHalves = 0;
     function add(arr, item, keyStr) { if (seen[keyStr]) return; seen[keyStr] = 1; arr.push(item); }
     for (t = 0; t < list.length; t++) {
       var tile = list[t].tile, ox = list[t].gx - minX, oy = list[t].gy - minY;
@@ -10693,11 +10873,14 @@
           for (var e = 0; e < entries.length && pa === undefined; e++) if (CHECK_KINDS[entries[e].kind || 'cross'] && (entries[e].symbol || keyChar[e]) === pg.s) pa = e;
         }
         if (pa === undefined) { partUnmatched++; continue; }
+        /* wave M: the small symbol inside a half-square names its colour: the half stitch already holds it */
+        if ((orn.halfSq || []).some(function (hq) { return hq.a === pa && pg.x > hq.x0 && pg.x < hq.x1 && pg.y > hq.y0 && pg.y < hq.y1; })) { halfMerged++; continue; }
         var cx = Math.floor(pg.x), cy = Math.floor(pg.y);
-        var d = 1 + (pg.x - cx < 0.5 ? 0 : 1) + (pg.y - cy < 0.5 ? 0 : 2);
-        add(part, { x: cx + ox, y: cy + oy, a: pa, b: -1, d: d }, 'p' + (cx + ox) + ',' + (cy + oy) + ':' + d);
+        var d = [1, 3, 4, 2][(pg.x - cx < 0.5 ? 0 : 1) + (pg.y - cy < 0.5 ? 0 : 2)];   // wave M: model corners 1 tl, 2 br, 3 tr, 4 bl
+        add(part, { x: cx + ox, y: cy + oy, a: pa, b: -1, d: d }, 'q' + (cx + ox) + ',' + (cy + oy) + ':' + d);   // a quarter's corner number is not a half's
       }
       unmatched = unmatched.concat(orn.unmatched);
+      blankHalves += orn.blankHalves || 0;
       for (var sk in stats) if (stats.hasOwnProperty(sk)) stats[sk] += orn.stats[sk] || 0;
     }
     for (i = 0; i < placeholders.length; i++) placeholders[i].cells = gCount[gIds.indexOf(placeholders[i].ink)];
@@ -10717,7 +10900,23 @@
     if (umOther) warnings.push(umOther + ' drawn ' + plural(umOther, 'line or dot', 'lines or dots') + ' match no backstitch, knot or bead colour in the key and were left out');
     if (umParts) warnings.push(umParts + ' part-square ' + plural(umParts, 'shape') + ' (fractional stitches) match no key colour, or are the blank half of a square, and were left out');
     if (partUnmatched) warnings.push(partUnmatched + ' small ' + plural(partUnmatched, 'symbol') + ' (fractional stitches) match no key colour and were left out');
+    if (blankHalves) warnings.push(fmtInt(blankHalves) + ' ' + plural(blankHalves, 'square') + ' split corner to corner (one half tinted, the other blank) ' + (blankHalves === 1 ? 'was' : 'were') + ' read as half stitches' + (halfMerged ? ', the small symbol in each naming its colour' : ''));
     if (placeholders.length) warnings.push(placeholders.length + ' ' + plural(placeholders.length, 'symbol') + ' could not be matched to one key colour for sure');
+    var flagSeen = {};
+    list.forEach(function (lt) {
+      (lt.tile.tintFlags || []).forEach(function (f) {
+        var gi = lt.tile._g ? lt.tile._g[f.cls] : -1;
+        if (gi < 0 || flagSeen[gi] || gTo[gi] !== f.symbol) return;
+        flagSeen[gi] = 1;
+        warnings.push('symbol "' + gIds[gi].split('\u0001')[1] + '" (' + fmtInt(gCount[gi]) + ' ' + plural(gCount[gi], 'square') + ') was read as ' + flossLabel(entries[f.symbol]) +
+          ', the key\'s row for that symbol; its printed tint is nearer ' + flossLabel(entries[f.tint]) + '\'s: check the printed chart');
+      });
+    });
+    placeholders.forEach(function (ph) {
+      if (!(ph.symbolSays >= 0)) return;
+      warnings.push('symbol "' + ph.ink.split('\u0001')[1] + '" (' + fmtInt(ph.cells) + ' ' + plural(ph.cells, 'square') + '): the key gives it to ' + flossLabel(entries[ph.symbolSays]) +
+        ', but its squares are printed in the tint of ' + flossLabel(entries[ph.tintSays]) + '; left as "?": check the printed chart');
+    });
     var de = key.design || {}, sizeOk = null;
     if (de.w && de.h) {
       sizeOk = (de.w === W && de.h === H) || (de.w === H && de.h === W);
@@ -10795,6 +10994,169 @@
     var hex = '';
     for (r = 0; r < rows.length; r++) { var hs = rows[r].toString(16); while (hs.length < SIG_N / 4) hs = '0' + hs; hex += hs; }
     return { mask: hex, w: bw, h: bh };
+  }
+
+  /**
+   * styledBackstitch(segs, opts) -> { solid:[[A, B]], dashed:[[A, B]], dotted:[[A, B]],
+   *   leftOut:{ solid, dashed, dotted }, left:[{ style, pts }], measured:{ dash, gap, pitch } }
+   * (wave M, HANDOFF cross-stitch 4). Backstitch rows the key draws in ONE
+   * ink, told apart only by their dashes. segs: the ink's stroked pieces in
+   * chart squares (x right, y down), in drawing order. opts: the key's own
+   * { dash, gap } (dashed) and { pitch } (dotted), scaled to squares; the
+   * chart's are measured and must agree with them within 12 %.
+   * The charts dash every straight step of a line on its own, from its end
+   * backwards: the last dash ends exactly on the step's end, then gap, dash,
+   * gap … and the first dash is cut short where the step starts. So a step
+   * is read only when its end is a half-square point, every piece drawn lies
+   * where that layout puts it, and exactly one half-square point can be its
+   * start; a piece of solid line is read when both its ends are half-square
+   * points. Anything else is left out and counted, never guessed.
+   */
+  function styledBackstitch(segs, opts) {
+    opts = isObj(opts) ? opts : {};
+    var TOL = 0.03, FIT = 0.03;
+    var out = { solid: [], dashed: [], dotted: [], leftOut: { solid: 0, dashed: 0, dotted: 0 }, left: [], measured: null };
+    function leave(st, pts) { out.leftOut[st]++; out.left.push({ style: st, pts: pts }); }
+    function snapH(v) { return Math.round(v * 2) / 2; }
+    function onH(q) { return Math.abs(q[0] - snapH(q[0])) <= TOL && Math.abs(q[1] - snapH(q[1])) <= TOL; }
+    function sn(q) { return [snapH(q[0]), snapH(q[1])]; }
+    function dist(u, v) { return Math.sqrt((u[0] - v[0]) * (u[0] - v[0]) + (u[1] - v[1]) * (u[1] - v[1])); }
+    function med(list) { if (!list.length) return 0; var s = list.slice().sort(function (x, y) { return x - y; }); return s[s.length >> 1]; }
+    /* 0. the ruled grid's origin and pitch are measured to a few hundredths of
+       a square; the lines' own ends fix the rest (a straight-line fit of each
+       end's distance from the nearest half-square point, by place) */
+    function calib(get) {
+      var n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+      for (var q = 0; q < segs.length; q++) {
+        [get(segs[q], 1), get(segs[q], 2)].forEach(function (v) {
+          var r = v - snapH(v);
+          if (Math.abs(r) > 0.08) return;
+          n++; sx += v; sy += r; sxx += v * v; sxy += v * r;
+        });
+      }
+      if (n < 20) return function (v) { return v; };
+      var den = n * sxx - sx * sx, be = den ? (n * sxy - sx * sy) / den : 0, al = (sy - be * sx) / n;
+      return function (v) { return v - (al + be * v); };
+    }
+    var fxC = calib(function (s, e) { return e === 1 ? s.x1 : s.x2; }), fyC = calib(function (s, e) { return e === 1 ? s.y1 : s.y2; });
+    var P = segs.map(function (s) {
+      var A = [fxC(s.x1), fyC(s.y1)], B = [fxC(s.x2), fyC(s.y2)];
+      return { A: A, B: B, len: dist(A, B) };
+    });
+    var aK = num(opts.dash, 0), bK = num(opts.gap, 0), pK = num(opts.pitch, 0);
+    /* 1. each piece: solid (both ends on half-square points, at least half a square), a dot, or a dash */
+    P.forEach(function (q) {
+      if (q.len < 0.05) q.kind = pK > 0 ? 'dot' : 'other';
+      else if (q.len >= 0.49 && onH(q.A) && onH(q.B)) q.kind = 'solid';
+      else if (aK > 0 && q.len <= aK * 1.15) q.kind = 'dash';
+      else q.kind = 'other';
+    });
+    /* 2. the chart's own dash, gap and dot pitch (consecutive pieces on one line) */
+    function along(q1, q2) {
+      var u = q1.len > 1e-6 ? [(q1.B[0] - q1.A[0]) / q1.len, (q1.B[1] - q1.A[1]) / q1.len] : null;
+      if (!u) return -1;
+      var vx = q2.A[0] - q1.B[0], vy = q2.A[1] - q1.B[1], t = vx * u[0] + vy * u[1], off = Math.abs(vx * u[1] - vy * u[0]);
+      return off <= FIT ? t : -1;
+    }
+    var dashL = [], gaps = [], pit = [];
+    for (var i = 0; i < P.length; i++) {
+      if (P[i].kind === 'dash') {
+        dashL.push(P[i].len);
+        if (i + 1 < P.length && P[i + 1].kind === 'dash') { var g = along(P[i], P[i + 1]); if (g > 0.05 && g < 0.7) gaps.push(g); }
+      }
+      if (P[i].kind === 'dot' && i + 1 < P.length && P[i + 1].kind === 'dot') { var dd = dist(P[i].A, P[i + 1].A); if (dd > 0.1 && dd < 0.7) pit.push(dd); }
+    }
+    /* the full dashes: the commonest length near the key's (the cut-short first dashes are shorter) */
+    var a = med(dashL.filter(function (l) { return l > aK * 0.85 && l <= aK * 1.15; }));
+    var b = med(gaps), p = med(pit);
+    var sure = { dash: a > 0 && b > 0 && Math.abs(a - aK) <= aK * 0.12 && Math.abs(b - bK) <= bK * 0.12, dot: p > 0 && Math.abs(p - pK) <= pK * 0.12 };
+    out.measured = { dash: a, gap: b, pitch: p };
+    /* 3. runs of dashes (or dots) along one straight step, then the layout check */
+    function runEnd(st, list) {
+      var last = list[list.length - 1], first = list[0], B = last.B;
+      var pts = []; list.forEach(function (q) { pts.push(q.A, q.B); });
+      var on = st === 'dash' ? a : 0, per = st === 'dash' ? a + b : p, styleName = st === 'dash' ? 'dashed' : 'dotted';
+      if (!(st === 'dash' ? sure.dash : sure.dot) || !onH(B)) { leave(styleName, pts); return; }
+      var S0 = first.A, L0 = dist(S0, B);
+      var u = L0 > 1e-6 ? [(B[0] - S0[0]) / L0, (B[1] - S0[1]) / L0] : (list.length > 1 ? null : null);
+      if (!u) { leave(styleName, pts); return; }
+      /* every piece where the layout from the end puts it */
+      for (var j = 0; j < list.length; j++) {
+        var q = list[list.length - 1 - j];
+        var tB = (q.B[0] - B[0]) * u[0] + (q.B[1] - B[1]) * u[1], tA = (q.A[0] - B[0]) * u[0] + (q.A[1] - B[1]) * u[1];
+        var offA = Math.abs((q.A[0] - B[0]) * u[1] - (q.A[1] - B[1]) * u[0]), offB = Math.abs((q.B[0] - B[0]) * u[1] - (q.B[1] - B[1]) * u[0]);
+        var wantB = -j * per, wantA = wantB - on;
+        var firstOne = j === list.length - 1;
+        if (offA > FIT || offB > FIT || Math.abs(tB - wantB) > FIT || (firstOne ? tA < wantA - FIT : Math.abs(tA - wantA) > FIT)) { leave(styleName, pts); return; }
+      }
+      /* the start: the piece cut short starts on it; else the one half-square point within the gap before */
+      var Aq = null, cut = st === 'dash' && first.len < a - FIT;
+      if (cut) Aq = onH(first.A) ? sn(first.A) : null;
+      else {
+        var hits = {}, n = 0, back = st === 'dash' ? b : p;
+        for (var t = 0; t <= back + 0.005; t += 0.002) {
+          var c = [first.A[0] - u[0] * t, first.A[1] - u[1] * t];
+          if (!onH(c)) continue;
+          var s2 = sn(c), k2 = s2[0] + ',' + s2[1];
+          if (!hits[k2]) { hits[k2] = 1; n++; Aq = s2; }
+        }
+        if (n !== 1) Aq = null;
+      }
+      var Bq = sn(B);
+      if (!Aq || dist(Aq, Bq) < 0.49) { leave(styleName, pts); return; }
+      out[styleName].push([Aq, Bq]);
+    }
+    i = 0;
+    while (i < P.length) {
+      var q = P[i];
+      if (q.kind === 'solid') { out.solid.push([sn(q.A), sn(q.B)]); i++; continue; }
+      if (q.kind === 'other') { leave(q.len < 0.05 ? 'dotted' : q.len <= (aK || 0) * 1.15 ? 'dashed' : 'solid', [q.A, q.B]); i++; continue; }
+      var list = [q], j2 = i + 1;
+      while (j2 < P.length && P[j2].kind === q.kind) {
+        var prev = list[list.length - 1], nx = P[j2];
+        var ok;
+        if (q.kind === 'dash') { var g2 = along(prev, nx); ok = g2 >= 0 && Math.abs(g2 - b) <= FIT && (list.length === 1 || prev.len >= a - FIT); }
+        else {
+          var d2 = dist(prev.A, nx.A);
+          ok = Math.abs(d2 - p) <= FIT;
+          if (ok && list.length >= 2) {   /* dots go on in a straight line */
+            var u0 = [(prev.A[0] - list[0].A[0]), (prev.A[1] - list[0].A[1])], l0 = Math.sqrt(u0[0] * u0[0] + u0[1] * u0[1]);
+            ok = l0 > 0 && Math.abs(((nx.A[0] - prev.A[0]) * u0[1] - (nx.A[1] - prev.A[1]) * u0[0]) / l0) <= FIT;
+          }
+        }
+        if (!ok) break;
+        list.push(nx); j2++;
+      }
+      if (q.kind === 'dot' && list.length === 1) { leave('dotted', [q.A, q.B]); i = j2; continue; }
+      runEnd(q.kind, list);
+      i = j2;
+    }
+    /* a piece left over that lies on a line already read is part of it (a dash cut to nothing where a step starts) */
+    var readLines = out.solid.concat(out.dashed, out.dotted);
+    out.left = out.left.filter(function (L) {
+      var onRead = L.pts.every(function (q3) { return readLines.some(function (ln) { return segDist(q3[0], q3[1], ln[0][0], ln[0][1], ln[1][0], ln[1][1]) <= FIT; }); });
+      if (onRead) out.leftOut[L.style]--;
+      return !onRead;
+    });
+    return out;
+  }
+
+  /** a backstitch polyline (half-square points) -> unit steps, as ornamentsFromGraphics splits them */
+  function polyToSteps(poly, pi, seen, outList) {
+    for (var v = 1; v < poly.length; v++) {
+      var ax = poly[v - 1][0], ay = poly[v - 1][1], bx = poly[v][0], by = poly[v][1];
+      var dx = bx - ax, dy = by - ay, adx = Math.abs(dx), ady = Math.abs(dy), steps = 1;
+      if (!adx && !ady) continue;
+      if (!adx || !ady || adx === ady) steps = Math.max(1, Math.round(Math.max(adx, ady) / ((adx % 1 || ady % 1) ? 0.5 : 1)));
+      for (var k = 0; k < steps; k++) {
+        var x1 = ax + dx * k / steps, y1 = ay + dy * k / steps, x2 = ax + dx * (k + 1) / steps, y2 = ay + dy * (k + 1) / steps;
+        var key = pi + ':' + Math.min(x1, x2) + ',' + (x1 <= x2 ? y1 : y2) + '-' + Math.max(x1, x2) + ',' + (x1 <= x2 ? y2 : y1);
+        if (x1 === x2) key = pi + ':' + x1 + ',' + Math.min(y1, y2) + '|' + Math.max(y1, y2);
+        if (seen[key]) continue;
+        seen[key] = 1;
+        outList.push({ x1: x1, y1: y1, x2: x2, y2: y2, i: pi });
+      }
+    }
   }
 
   /**
@@ -10984,10 +11346,25 @@
         var total = 0, inks = {};
         mids.forEach(function (s) { var l = Math.abs(s.x2 - s.x1) + Math.abs(s.y2 - s.y1); total += l; inks[s.hex] = (inks[s.hex] || 0) + l; });
         midFills.forEach(function (s) { var l = s.x1 - s.x0; total += l; inks[s.hex] = (inks[s.hex] || 0) + l; });
-        if (total > rowH * 0.8) {
+        /* wave M: a dotted line is short pieces spread across the column: its reach counts, not its ink */
+        var reachX = 0;
+        if (mids.length > 2) { var mx0 = Infinity, mx1 = -Infinity; mids.forEach(function (s) { mx0 = Math.min(mx0, s.x1, s.x2); mx1 = Math.max(mx1, s.x1, s.x2); }); reachX = mx1 - mx0; }
+        if (total > rowH * 0.8 || reachX > rowH * 0.8) {
           var ink = Object.keys(inks).reduce(function (a, b) { return inks[a] >= inks[b] ? a : b; });
           keyBack[c.e] = { hex: ink, width: mids.length ? mids[0].width : 0, pieces: mids.length + midFills.length,
             style: midFills.length > 2 ? 'dotted' : mids.length + midFills.length > 2 ? 'dashed' : 'solid', inks: Object.keys(inks).length };
+          /* wave M: the dash and the gap as drawn (left to right), and round-capped
+             pieces shorter than half the line's width are dots, not dashes */
+          if (mids.length > 2 && !midFills.length) {
+            var ms = mids.slice().sort(function (p1, p2) { return Math.min(p1.x1, p1.x2) - Math.min(p2.x1, p2.x2); });
+            var lens = ms.map(function (s) { return Math.abs(s.x2 - s.x1) + Math.abs(s.y2 - s.y1); });
+            var gaps = [];
+            for (var mq = 1; mq < ms.length; mq++) gaps.push(Math.min(ms[mq].x1, ms[mq].x2) - Math.max(ms[mq - 1].x1, ms[mq - 1].x2));
+            var med = function (a) { a = a.slice().sort(function (p1, p2) { return p1 - p2; }); return a[a.length >> 1]; };
+            var kb = keyBack[c.e];
+            kb.dash = med(lens.slice(0, -1).length ? lens.slice(0, -1) : lens); kb.gap = med(gaps);
+            if (kb.width > 0 && med(lens) < kb.width * 0.5) { kb.style = 'dotted'; kb.dash = 0; kb.gap = med(gaps) + med(lens); }
+          }
         }
       });
       break;
@@ -11004,7 +11381,7 @@
     for (i = 0; i < entries0.length; i++) {
       if (!keyBack[i]) continue;
       var be = deepCopy(entries0[i]); be.kind = 'back'; be.line = 'backstitch (drawn in the key)';
-      backOf[entries.length] = { hex: keyBack[i].hex, width: keyBack[i].width, src: i };
+      backOf[entries.length] = { hex: keyBack[i].hex, width: keyBack[i].width, src: i, style: keyBack[i].style, dash: keyBack[i].dash, gap: keyBack[i].gap };
       entries.push(be);
     }
     var key2 = deepCopy(key); key2.entries = entries;
@@ -11056,6 +11433,55 @@
       var mid = cellOf((s.x0 + s.x1) / 2, (s.y0 + s.y1) / 2);
       if (mid && isInk(s.hex)) bucket(mid.c, mid.r).fills.push(shapePolys(s));
     });
+    /* wave M: a square split corner to corner by a thin line, a small key
+       symbol in each half, is two part stitches (a three-quarter stitch in the
+       upper half's colour, a quarter in the lower's). Read only when both
+       halves match one key symbol for sure; otherwise the square stays "?". */
+    var splitCells = [], crossK = [];
+    for (i = 0; i < entries0.length; i++) if (keyMask[i] && CHECK_KINDS[entries0[i].kind || 'cross']) crossK.push(i);
+    var sureOf = function (mask) {
+      var ds = crossK.map(function (e) { return { e: e, d: maskNear(mask, keyMask[e]) }; }).sort(function (a, b) { return a.d - b.d; });
+      return ds[0] && ds[0].d <= SIG_FAR * 1.5 && (!ds[1] || ds[1].d - ds[0].d >= 6) ? ds[0].e : -1;
+    };
+    var diagOf = function (s) {
+      if (gridW > 0 && num(s.width, 0) >= gridW * 2) return null;
+      var fx1 = (s.x1 - G.x0) / P, fy1 = (G.y1 - s.y1) / P, fx2 = (s.x2 - G.x0) / P, fy2 = (G.y1 - s.y2) / P;
+      var dx = Math.abs(fx2 - fx1), dy = Math.abs(fy2 - fy1);
+      if (dx < 0.85 || dx > 1.08 || Math.abs(dx - dy) > 0.08) return null;
+      var c = Math.floor((fx1 + fx2) / 2), r = Math.floor((fy1 + fy2) / 2);
+      /* both ends near opposite corners of that one square */
+      var near = function (fx, fy) { var ex = fx - c, ey = fy - r; return Math.min(Math.abs(ex), Math.abs(ex - 1)) <= 0.12 && Math.min(Math.abs(ey), Math.abs(ey - 1)) <= 0.12; };
+      if (!near(fx1, fy1) || !near(fx2, fy2)) return null;
+      return { c: c, r: r, slash: (fx2 - fx1) * (fy2 - fy1) < 0 };
+    };
+    var splitSegs = [];
+    longSegs.forEach(function (s) { var dg = diagOf(s); if (dg) splitSegs.push({ s: s, dg: dg, from: 'long' }); });
+    Object.keys(cells).forEach(function (kc) { cells[kc].lines.forEach(function (s) { var dg = diagOf(s); if (dg) splitSegs.push({ s: s, dg: dg, from: kc }); }); });
+    var splitDone = {};
+    splitSegs.forEach(function (sp) {
+      var dg = sp.dg, kk = dg.c + ',' + dg.r, cl = cells[kk];
+      if (!cl || splitDone[kk]) return;
+      var s = sp.s, halves = [{ fills: [], lines: [] }, { fills: [], lines: [] }];
+      /* which side of the split each piece of ink lies on: 0 the upper half, 1 the lower */
+      var crs = function (x, y) { return (s.x2 - s.x1) * (y - s.y1) - (s.y2 - s.y1) * (x - s.x1); };
+      var upSign = crs((s.x1 + s.x2) / 2, (s.y1 + s.y2) / 2 + P) > 0;   // a point straight above the line's middle (page y up)
+      var side = function (x, y) { return (crs(x, y) > 0) === upSign ? 0 : 1; };
+      cl.fills.forEach(function (f) {
+        var sx = 0, sy = 0, n = 0;
+        f.forEach(function (pl) { for (var v = 0; v < pl.length; v += 2) { sx += pl[v]; sy += pl[v + 1]; n++; } });
+        if (n) halves[side(sx / n, sy / n)].fills.push(f);
+      });
+      cl.lines.forEach(function (ln) { if (ln !== s) halves[side((ln.x1 + ln.x2) / 2, (ln.y1 + ln.y2) / 2)].lines.push(ln); });
+      var ma = halves.map(function (hv) { return hv.fills.length || hv.lines.length ? inkMask(hv.fills, hv.lines) : null; });
+      if (!ma[0] || !ma[1]) return;
+      var ea = sureOf(ma[0].mask), eb = sureOf(ma[1].mask);
+      if (ea < 0 || eb < 0) return;
+      /* the upper half's corner: top-left for "/", top-right for "\" (part d: 1 tl, 2 br, 3 tr, 4 bl, as the renderer draws it) */
+      splitDone[kk] = 1;
+      splitCells.push({ c: dg.c, r: dg.r, a: ea, b: eb, d: dg.slash ? 1 : 3 });
+      delete cells[kk];
+      if (sp.from === 'long') longSegs.splice(longSegs.indexOf(s), 1);
+    });
     /* 3. one mask per square, grouped; each group matched to the key by shape */
     var groups = {}, gList = [];
     for (var kc in cells) {
@@ -11084,7 +11510,7 @@
       if (sure) { classTo.push(b0.e); how.push('shape'); }
       else {
         classTo.push(-1); how.push(null);
-        unresolved.push({ cls: gi, cands: ds.slice(0, 2).filter(function (x) { return x.d <= SIG_FAR * 2.5; }).map(function (x) { return x.e; }), why: b0 && b1 && b1.d - b0.d < 6 ? 'tie' : 'unknown' });
+        unresolved.push({ cls: gi, cands: ds.slice(0, 2).filter(function (x) { return x.d <= SIG_FAR * 2.5; }).map(function (x) { return x.e; }), why: b0 && b1 && b1.d - b0.d < 6 ? 'tie' : (b0 && b0.d > SIG_FAR * 1.5 ? 'notInKey' : 'unknown') });
       }
       gr.cells.forEach(function (cl2) { cellsMap[cl2.c + ',' + (G.rows - 1 - cl2.r)] = gi; });
     });
@@ -11094,9 +11520,48 @@
     var inks = {};
     backRows.forEach(function (bi) { inks[backOf[bi].hex] = (inks[backOf[bi].hex] || 0) + 1; });
     var amb = Object.keys(inks).filter(function (h) { return inks[h] > 1; });
+    /* wave M (HANDOFF cross-stitch 4): rows that share one ink are told apart
+       by their dashes when the key gives each a different style (solid /
+       dashed / dotted); a line that cannot be rebuilt for sure is left out */
+    var ambSegs = {}, styledLines = [], styledNotes = {}, styledLeft = [];
     if (amb.length) {
-      var sharing = backRows.filter(function (bi) { return amb.indexOf(backOf[bi].hex) >= 0; }).map(function (bi) { return flossLabel(entries[bi]); });
-      warnings.push('the key draws the backstitch of ' + sharing.join(', ') + ' in one ink (told apart only by dashes): those lines were not given to any of them');
+      longSegs.forEach(function (s) {
+        if (amb.indexOf(s.hex) < 0) return;
+        (ambSegs[s.hex] = ambSegs[s.hex] || []).push({ x1: (s.x1 - G.x0) / P, y1: (G.y1 - s.y1) / P, x2: (s.x2 - G.x0) / P, y2: (G.y1 - s.y2) / P, w: num(s.width, 0) });
+      });
+      amb.forEach(function (h) {
+        var rows = backRows.filter(function (bi) { return backOf[bi].hex === h; });
+        var labels = rows.map(function (bi) { return flossLabel(entries[bi]); });
+        var byStyle = {};
+        rows.forEach(function (bi) { (byStyle[backOf[bi].style] = byStyle[backOf[bi].style] || []).push(bi); });
+        var distinct = rows.every(function (bi) { return byStyle[backOf[bi].style].length === 1; });
+        /* the chart's backstitch width in this ink: the commonest thick width (the centre arrows and border are other widths) */
+        var all = ambSegs[h] || [], wm = modeOf(all.map(function (s) { return s.w; }), 0.01).value;
+        var segsH = all.filter(function (s) { return wm > 0 && Math.abs(s.w - wm) <= wm * 0.1; });
+        var dRow = byStyle.dashed && byStyle.dashed.length === 1 ? byStyle.dashed[0] : null;
+        var pRow = byStyle.dotted && byStyle.dotted.length === 1 ? byStyle.dotted[0] : null;
+        var sRow = byStyle.solid && byStyle.solid.length === 1 ? byStyle.solid[0] : null;
+        var kw = backOf[rows[0]].width;
+        var ready = distinct && wm > 0 && kw > 0 && (!dRow || backOf[dRow].dash > 0 && backOf[dRow].gap > 0) && (!pRow || backOf[pRow].gap > 0);
+        if (!ready) {
+          rows.forEach(function (bi) { styledNotes[bi] = 'Backstitch not read: the key draws it in the same ink as ' + labels.filter(function (l) { return l !== flossLabel(entries[bi]); }).join(' and ') + ', and its dashes do not tell them apart for sure.'; });
+          warnings.push('the key draws the backstitch of ' + labels.join(', ') + ' in one ink (told apart only by dashes): those lines were not given to any of them');
+          return;
+        }
+        var sc = wm / kw / P;
+        var r = styledBackstitch(segsH, { dash: dRow ? backOf[dRow].dash * sc : 0, gap: dRow ? backOf[dRow].gap * sc : 0, pitch: pRow ? backOf[pRow].gap * sc : 0 });
+        var per = { solid: sRow, dashed: dRow, dotted: pRow };
+        ['solid', 'dashed', 'dotted'].forEach(function (st) {
+          var row = per[st];
+          if (row === null) { r.leftOut[st] += r[st].length; r[st].forEach(function (poly) { r.left.push({ style: st, pts: poly }); }); return; }
+          r[st].forEach(function (poly) { styledLines.push({ row: +row, poly: poly, style: st }); });
+        });
+        rows.forEach(function (bi) { styledNotes[bi] = { style: backOf[bi].style, others: labels.filter(function (l) { return l !== flossLabel(entries[bi]); }), left: r.leftOut[backOf[bi].style] || 0 }; });
+        styledLeft = styledLeft.concat(r.left);
+        var leftAll = r.leftOut.solid + r.leftOut.dashed + r.leftOut.dotted;
+        warnings.push('the key draws the backstitch of ' + rows.map(function (bi) { return flossLabel(entries[bi]) + ' (' + backOf[bi].style + ')'; }).join(', ') +
+          ' in one ink: the lines were told apart by their dashes' + (leftAll ? '; ' + leftAll + ' ' + plural(leftAll, 'line') + ' that could not be told apart for sure ' + (leftAll === 1 ? 'was' : 'were') + ' left out' : ''));
+      });
     }
     if (backRows.length) {
       longSegs.forEach(function (s) {
@@ -11121,6 +11586,12 @@
       return Math.min(s.x1, s.x2) >= mc - 0.51 && Math.max(s.x1, s.x2) <= Mc + 1.51 && Math.min(s.y1, s.y2) >= mr - 0.51 && Math.max(s.y1, s.y2) <= Mr + 1.51;
     });
     gSegs.forEach(function (s) { s.x1 -= mc; s.x2 -= mc; s.y1 -= mr; s.y2 -= mr; });
+    var styledOut = 0;
+    styledLines = styledLines.filter(function (L) {
+      var inside = L.poly.every(function (q) { return q[0] >= mc - 0.51 && q[0] <= Mc + 1.51 && q[1] >= mr - 0.51 && q[1] <= Mr + 1.51; });
+      if (!inside) styledOut++;
+      return inside;
+    });
     var tile = {
       w: Mc - mc + 1, h: Mr - mr + 1, pitch: P, ids: ids, chars: ids.map(function () { return '?'; }), counts: counts, classTo: classTo, how: how,
       unresolved: unresolved, classTint: ids.map(function () { return null; }), cellsMap: cellsMap, c1: mc, r2: G.rows - 1 - mr,
@@ -11131,6 +11602,36 @@
     var res = tileToResult({ tiles: [{ tile: tile, gx: 0, gy: 0 }], joined: false }, key2, warnings, [tile]);
     /* the read box is the ruled grid; the design sits inside it */
     res.source = 'drawn-pdf';
+    /* wave M: the split squares, as part stitches */
+    var splitOut = 0;
+    splitCells.forEach(function (sc) {
+      if (sc.c < mc || sc.c > Mc || sc.r < mr || sc.r > Mr) { splitOut++; return; }
+      res.part.push({ x: sc.c - mc, y: sc.r - mr, a: sc.a, b: sc.b, d: sc.d });
+    });
+    if (res.part.length) {
+      warnings.push(res.part.length + ' ' + plural(res.part.length, 'square') + ' split corner to corner, a key symbol in each half, ' +
+        (res.part.length === 1 ? 'was' : 'were') + ' read as part stitches (three-quarter + quarter)');
+    }
+    /* wave M: the shared-ink lines told apart by their dashes, each in its row */
+    var stSeen = {}, stCount = {};
+    styledLines.forEach(function (L) {
+      var before = res.back.length;
+      polyToSteps(L.poly.map(function (q) { return [q[0] - mc, q[1] - mr]; }), L.row, stSeen, res.back);
+      stCount[L.row] = (stCount[L.row] || 0) + (res.back.length - before);
+    });
+    res.styledBack = { lines: styledLines.length, outsideDesign: styledOut, steps: stCount,
+      left: styledLeft.map(function (L) { return { style: L.style, pts: L.pts.map(function (q) { return [q[0] - mc, q[1] - mr]; }) }; }) };
+    if (opts.debug) res.styledBack.raw = Object.keys(ambSegs).map(function (h) { return ambSegs[h].map(function (s) { return [s.x1 - mc, s.y1 - mr, s.x2 - mc, s.y2 - mr, s.w]; }); });
+    /* where the read sits on its page (PDF points, y up): square (0, 0)'s top-left corner and the pitch */
+    res.pageBox = { page: best.pg.page, x: G.x0 + mc * P, yTop: G.y1 - mr * P, pitch: P };
+    Object.keys(styledNotes).forEach(function (bi) {
+      var pe = res.palette[+bi], nt = styledNotes[bi];
+      if (!pe) return;
+      if (typeof nt === 'string') { pe.backNote = nt; return; }
+      var n = stCount[bi] || 0;
+      pe.backNote = 'Backstitch drawn ' + nt.style + ' in the key, in the same ink as ' + nt.others.join(' and ') + ': told apart by its dashes, ' +
+        n + ' ' + plural(n, 'step') + ' read' + (nt.left ? '; ' + nt.left + ' ' + plural(nt.left, 'line') + ' drawn ' + nt.style + ' could not be read for sure and ' + (nt.left === 1 ? 'is' : 'are') + ' left out: check the printed chart' : '') + '.';
+    });
     /* the pattern's own symbols: each key row's drawing, as the 16 x 16 glyph
        the app draws in place of its own (bits row-major from the top, MSB first) */
     for (i = 0; i < entries0.length && i < res.palette.length; i++) {
@@ -11151,6 +11652,10 @@
       if (!pe.unresolved) return;
       pe.symbol = '?';
       if (!pe.unresolved.length) pe.name = 'A drawn mark the key does not show';
+      else if ((res.unresolved || []).some(function (u) { return u.palette === pe.i && u.why === 'notInKey'; })) {
+        /* wave M: a symbol unlike every one the key draws: the nearest rows are only hints */
+        pe.name = 'A drawn symbol the key does not show (closest: ' + pe.unresolved.map(function (c) { return flossLabel(res.key.entries[c]); }).join(' or ') + ')';
+      }
     });
     res.keyPage = keyPage;
     res.keyMasks = keyMask;
@@ -11389,6 +11894,248 @@
   }
 
   /* ================================================================== *
+   * Wave M: separate designs on one page (docs/wave-m/api/xs-core.md §2).
+   * A design is a box of chart squares { x, y, w, h } (XSRead.motifs'
+   * shape). Keep one: cropDesign. Keep both in one project: data.designs
+   * + designStats, each computed on the design's own crop.
+   * ================================================================== */
+
+  /** the chart of an XSData or of a read result -> { w, h, cells, back, knots, part } | null */
+  function chartOf(data) {
+    if (!isObj(data)) return null;
+    if (isObj(data.chart)) {
+      var c = chartCells(data.chart);
+      if (!c) return null;
+      return { w: c.w, h: c.h, cells: c.cells, back: data.chart.back || [], knots: data.chart.knots || [], part: data.chart.part || [] };
+    }
+    var w = clampInt(data.w, 0, 20000, 0), h = clampInt(data.h, 0, 20000, 0);
+    if (!w || !h || !data.cells || data.cells.length < w * h) return null;
+    return { w: w, h: h, cells: data.cells, back: data.back || [], knots: data.knots || [], part: data.part || [] };
+  }
+
+  /** an ornament's extent in vertex space: [x0, y0, x1, y1] */
+  function ornBox(kind, o) {
+    if (kind === 'back') return [Math.min(o.x1, o.x2), Math.min(o.y1, o.y2), Math.max(o.x1, o.x2), Math.max(o.y1, o.y2)];
+    if (kind === 'knots') return [o.x, o.y, o.x, o.y];
+    return [o.x, o.y, o.x + 1, o.y + 1];                               // part: one square
+  }
+
+  function boxGap(b, e) {
+    var dx = Math.max(0, b.x - e[2], e[0] - (b.x + b.w)), dy = Math.max(0, b.y - e[3], e[1] - (b.y + b.h));
+    return Math.max(dx, dy);
+  }
+
+  function normalizeDesigns(list, chart) {
+    if (!Array.isArray(list) || !chart) return null;
+    var out = [];
+    for (var i = 0; i < list.length && out.length < 50; i++) {
+      var b = list[i];
+      if (!isObj(b)) continue;
+      var x = clampInt(b.x, -1, 20000, -1), y = clampInt(b.y, -1, 20000, -1);
+      if (x >= chart.w || y >= chart.h) continue;
+      if (x < 0 || y < 0) continue;
+      var w = clampInt(b.w, 1, chart.w - x, 0), h = clampInt(b.h, 1, chart.h - y, 0);
+      if (!w || !h) continue;
+      var name = str(b.name, '').replace(/\s+/g, ' ').trim().slice(0, 60) || ('Design ' + (out.length + 1));
+      out.push({ x: x, y: y, w: w, h: h, name: name });
+    }
+    return out.length ? out : null;
+  }
+
+  /**
+   * designsFromMotifs(data, m, opts) -> { designs:[{ x, y, w, h, name, squares }], loose, merged, text }
+   * data: XSData or a read result; m: XSRead.motifs(...). Each motif's box
+   * grows to take in the backstitch, knots and fractionals nearest to it
+   * (within opts.gap, default 4 squares); grown boxes that would overlap
+   * are one design (merged). loose = ornaments near no design.
+   */
+  function designsFromMotifs(data, m, opts) {
+    opts = isObj(opts) ? opts : {};
+    var none = { designs: [], loose: 0, merged: false, text: '' };
+    var ch = chartOf(data);
+    if (!ch || !isObj(m) || !Array.isArray(m.motifs) || !m.motifs.length) return none;
+    var gap = clampInt(opts.gap, 0, 40, 4);
+    var boxes = [];
+    m.motifs.forEach(function (b) {
+      if (!isObj(b)) return;
+      var x = clampInt(b.x, 0, ch.w - 1, -1), y = clampInt(b.y, 0, ch.h - 1, -1);
+      var w = clampInt(b.w, 1, ch.w, 0), h = clampInt(b.h, 1, ch.h, 0);
+      if (x < 0 || y < 0 || !w || !h) return;
+      boxes.push({ x: x, y: y, w: Math.min(w, ch.w - x), h: Math.min(h, ch.h - y), grow: [x, y, x + Math.min(w, ch.w - x), y + Math.min(h, ch.h - y)] });
+    });
+    if (!boxes.length) return none;
+    var loose = 0, outside = 0;
+    ['back', 'knots', 'part'].forEach(function (kind) {
+      (ch[kind] || []).forEach(function (o) {
+        var e = ornBox(kind, o), best = -1, bd = Infinity;
+        /* past the chart's own squares: no crop can hold it */
+        if (e[0] < 0 || e[1] < 0 || e[2] > ch.w || e[3] > ch.h) { outside++; loose++; return; }
+        for (var i = 0; i < boxes.length; i++) { var g = boxGap(boxes[i], e); if (g < bd) { bd = g; best = i; } }
+        if (best < 0 || bd > gap) { loose++; return; }
+        var gr = boxes[best].grow;
+        gr[0] = Math.min(gr[0], Math.floor(e[0])); gr[1] = Math.min(gr[1], Math.floor(e[1]));
+        gr[2] = Math.max(gr[2], Math.ceil(e[2])); gr[3] = Math.max(gr[3], Math.ceil(e[3]));
+      });
+    });
+    var grown = boxes.map(function (b) {
+      var g = b.grow, x0 = Math.max(0, g[0]), y0 = Math.max(0, g[1]), x1 = Math.min(ch.w, g[2]), y1 = Math.min(ch.h, g[3]);
+      return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    });
+    /* boxes that would overlap are one design: never a square in two */
+    var merged = false, again = true;
+    while (again) {
+      again = false;
+      for (var i = 0; i < grown.length && !again; i++) {
+        for (var j = i + 1; j < grown.length && !again; j++) {
+          var a = grown[i], b = grown[j];
+          if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+            var nx = Math.min(a.x, b.x), ny = Math.min(a.y, b.y);
+            grown[i] = { x: nx, y: ny, w: Math.max(a.x + a.w, b.x + b.w) - nx, h: Math.max(a.y + a.h, b.y + b.h) - ny };
+            grown.splice(j, 1);
+            merged = again = true;
+          }
+        }
+      }
+    }
+    var designs = grown.map(function (b) {
+      var sq = 0;
+      for (var y = b.y; y < b.y + b.h; y++) for (var x = b.x; x < b.x + b.w; x++) { var v = ch.cells[y * ch.w + x]; if (v !== null && v !== undefined && v >= 0) sq++; }
+      return { x: b.x, y: b.y, w: b.w, h: b.h, squares: sq };
+    }).filter(function (b) { return b.squares > 0; });
+    designs.forEach(function (b, k) { b.name = 'Design ' + (k + 1); });
+    var text = '';
+    if (designs.length >= 2) {
+      text = designs.length <= 6
+        ? 'This chart has ' + designs.length + ' separate designs: ' + designs.map(function (b) { return b.w + ' × ' + b.h; }).join(', ').replace(/, ([^,]*)$/, ' and $1') + ' squares.'
+        : 'This chart has ' + designs.length + ' separate designs.';
+      if (merged) text += ' Some designs sit so close that their backstitch meets; those are kept together.';
+    }
+    var near = loose - outside;
+    if (near) text += (text ? ' ' : '') + fmtInt(near) + ' ' + plural(near, 'line, knot or part stitch', 'lines, knots or part stitches') + ' near no design ' + (near === 1 ? 'is' : 'are') + ' left out of every design.';
+    if (outside) text += (text ? ' ' : '') + fmtInt(outside) + ' ' + plural(outside, 'line, knot or part stitch', 'lines, knots or part stitches') + ' outside the chart\'s squares ' + (outside === 1 ? 'is' : 'are') + ' left out of every design.';
+    return { designs: designs, loose: loose, outside: outside, merged: merged, text: text };
+  }
+
+  /**
+   * cropDesign(data, box) -> XSData of just that box (see the API §2b).
+   * Colours: only the key rows the box uses (and the rows those name),
+   * re-indexed in key order; progress kept for what is inside.
+   */
+  function cropDesign(data, box) {
+    var d = normalize(data, null);
+    var ch = chartCells(d.chart);
+    if (!ch || !isObj(box)) return d;
+    var bx = clampInt(box.x, 0, ch.w - 1, 0), by = clampInt(box.y, 0, ch.h - 1, 0);
+    var bw = clampInt(box.w, 1, ch.w - bx, ch.w - bx), bh = clampInt(box.h, 1, ch.h - by, ch.h - by);
+    var cells = new Int16Array(bw * bh), used = {}, i, x, y;
+    var cellsMode = d.progress.mode === 'cells';
+    var doneIn = cellsMode ? unpackBits(d.progress.done, ch.w * ch.h) : null, doneOut = [];
+    for (y = 0; y < bh; y++) for (x = 0; x < bw; x++) {
+      var at = (by + y) * ch.w + bx + x, v = ch.cells[at];
+      cells[y * bw + x] = v;
+      if (v >= 0) used[v] = 1;
+      if (doneIn && doneIn[at]) doneOut[y * bw + x] = 1;
+    }
+    function keep(kind, list, bitsB64) {
+      var bits = cellsMode ? unpackBits(bitsB64, list.length) : null, out = [], outBits = [];
+      for (var k = 0; k < list.length; k++) {
+        var o = list[k], e = ornBox(kind, o);
+        if (e[0] < bx || e[1] < by || e[2] > bx + bw || e[3] > by + bh) continue;
+        var n;
+        if (kind === 'back') n = { x1: o.x1 - bx, y1: o.y1 - by, x2: o.x2 - bx, y2: o.y2 - by, i: o.i };
+        else if (kind === 'knots') n = { x: o.x - bx, y: o.y - by, i: o.i, t: o.t };
+        else n = { x: o.x - bx, y: o.y - by, a: o.a, b: o.b, d: o.d };
+        if (bits && bits[k]) outBits[out.length] = 1;
+        out.push(n);
+        if (kind === 'part') { if (o.a >= 0) used[o.a] = 1; if (o.b >= 0) used[o.b] = 1; } else if (o.i >= 0) used[o.i] = 1;
+      }
+      return { list: out, bits: outBits };
+    }
+    var kb = keep('back', d.chart.back, d.progress.doneBack);
+    var kk = keep('knots', d.chart.knots, d.progress.doneKnots);
+    var kp = keep('part', d.chart.part, d.progress.donePart);
+    /* rows a kept row names: a blend's partner, a placeholder's candidates */
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (i = 0; i < d.palette.length; i++) {
+        if (!used[i]) continue;
+        var pe = d.palette[i], refs = (pe.unresolved || []).slice();
+        if (pe.blendWith !== null && pe.blendWith !== undefined) refs.push(pe.blendWith);
+        refs.forEach(function (r) { if (r >= 0 && r < d.palette.length && !used[r]) { used[r] = 1; changed = true; } });
+      }
+    }
+    var map = {}, palette = [];
+    for (i = 0; i < d.palette.length; i++) {
+      if (!used[i]) continue;
+      map[i] = palette.length;
+      var np = deepCopy(d.palette[i]);
+      delete np.keyCount; delete np.qty; delete np.qtyUnit;
+      np.skeins = 0; np.stitchCount = 0; np.i = palette.length;
+      palette.push(np);
+    }
+    function mp(v) { return v >= 0 && map[v] !== undefined ? map[v] : -1; }
+    palette.forEach(function (np) {
+      if (np.blendWith !== null && np.blendWith !== undefined) np.blendWith = mp(np.blendWith) >= 0 ? mp(np.blendWith) : null;
+      if (np.unresolved) np.unresolved = np.unresolved.map(mp).filter(function (v) { return v >= 0; });
+    });
+    for (i = 0; i < cells.length; i++) if (cells[i] >= 0) { cells[i] = mp(cells[i]); palette[cells[i]].stitchCount++; }
+    kb.list.forEach(function (o) { o.i = mp(o.i); });
+    kk.list.forEach(function (o) { o.i = mp(o.i); });
+    kp.list.forEach(function (o) { o.a = mp(o.a); o.b = mp(o.b); });
+    var raw = deepCopy(d);
+    raw.palette = palette;
+    raw.chart = { w: bw, h: bh, cells: packCells(cells, bw, bh), back: kb.list, knots: kk.list, part: kp.list };
+    raw.design = { w: bw, h: bh, title: d.design.title, designer: d.design.designer, copyright: d.design.copyright };
+    raw.progress = { mode: d.progress.mode, blocks: {} };
+    if (cellsMode) {
+      raw.progress.done = packBits(doneOut, bw * bh);
+      raw.progress.doneBack = packBits(kb.bits, kb.list.length);
+      raw.progress.doneKnots = packBits(kk.bits, kk.list.length);
+      raw.progress.donePart = packBits(kp.bits, kp.list.length);
+    }
+    raw.pages = d.pages.map(function (p) {
+      var q = deepCopy(p), r = p.region;
+      if (r) {
+        var x0 = Math.max(r.x, bx), y0 = Math.max(r.y, by), x1 = Math.min(r.x + r.w, bx + bw), y1 = Math.min(r.y + r.h, by + bh);
+        q.region = x1 > x0 && y1 > y0 ? { x: x0 - bx, y: y0 - by, w: x1 - x0, h: y1 - y0 } : null;
+      }
+      return q;
+    });
+    raw.current = { paletteIndex: 0, page: d.current.page, tool: d.current.tool, layer: d.current.layer };
+    raw.parking = d.parking.filter(function (p) {
+      return p.x === undefined || (p.x >= bx && p.x < bx + bw && p.y >= by && p.y < by + bh);
+    }).map(function (p) {
+      var q = deepCopy(p);
+      if (q.x !== undefined) { q.x -= bx; q.y -= by; }
+      if (q.paletteIndex !== undefined) { if (mp(q.paletteIndex) >= 0) q.paletteIndex = mp(q.paletteIndex); else delete q.paletteIndex; }
+      return q;
+    });
+    delete raw.goals; delete raw.designs;
+    return normalize(raw, null);
+  }
+
+  /** designStats(data) -> per data.designs entry, its own numbers (API §2c). */
+  function designStats(data) {
+    var d = isObj(data) ? data : {};
+    var ch = chartCells(d.chart);
+    var list = normalizeDesigns(d.designs, ch);
+    if (!list) return [];
+    return list.map(function (b, k) {
+      var c = cropDesign(d, b), st = progressStats(c), t = totals(c), bd = st.breakdown;
+      return {
+        i: k, name: b.name, box: { x: b.x, y: b.y, w: b.w, h: b.h },
+        squares: { done: bd.cross.done, total: bd.cross.total },
+        total: { done: t.done, total: t.total, pct: t.pct, pctText: t.pctText },
+        colours: colourProgress(c),
+        back: { done: bd.back.done, total: bd.back.total }, knots: { done: bd.knots.done, total: bd.knots.total },
+        part: { done: bd.part.done, total: bd.part.total },
+        text: b.name + ' · ' + b.w + ' × ' + b.h + ' squares · ' + t.text
+      };
+    });
+  }
+
+  /* ================================================================== *
    * 11. Exports and registration
    * ================================================================== */
 
@@ -11531,6 +12278,12 @@
     drawnChartFromPages: drawnChartFromPages,
     symbolChartFromPage: symbolChartFromPage,
     symbolChartFromPages: symbolChartFromPages,
+    glyphRunPieces: glyphRunPieces,
+    styledBackstitch: styledBackstitch,
+    halfSquareParts: halfSquareParts,
+    designsFromMotifs: designsFromMotifs,
+    cropDesign: cropDesign,
+    designStats: designStats,
     keyTextFromItems: keyTextFromItems,
     colourProgress: colourProgress,
     timeText: timeText,

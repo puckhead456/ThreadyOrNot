@@ -1214,7 +1214,10 @@
         lens.push(gl.length);
         var key = gl.map(function (g) { return g.cl; }).join(',');
         seqs[key] = (seqs[key] || 0) + 1;
-        gl.forEach(function (g) { var K = cl[g.cl]; if (K.tpl) { dig += K.digitness > -0.02 ? 1 : 0; n++; } });
+        /* wave M: a letter in front of digits (B5200, E3852) is a code's prefix, not a word */
+        var lead = gl.length >= 4 && cl[gl[0].cl].tpl && cl[gl[0].cl].digitness <= -0.02 &&
+          gl.slice(1).every(function (g) { var K = cl[g.cl]; return K.tpl && K.digitness > -0.02; }) ? 1 : 0;
+        gl.forEach(function (g, gi) { var K = cl[g.cl]; if (K.tpl && !(lead && gi === 0)) { dig += K.digitness > -0.02 ? 1 : 0; n++; } });
       }
       c.digitShare = n ? dig / n : 0;
       c.maxLen = Math.max.apply(null, lens.concat([0]));
@@ -1294,6 +1297,25 @@
       table.forEach(function (t, i) { if (/^\d+$/.test(t.code)) valid[t.code] = i; });
       /* 2017 colours print as '04' as well as '4' */
       table.forEach(function (t, i) { if (/^\d$/.test(t.code)) valid['0' + t.code] = i; });
+      /* wave M: a letter before the digits (DMC B5200, Light Effects E130 ... E3852) */
+      table.forEach(function (t, i) { if (/^[BE]\d{3,4}$/.test(t.code)) valid[t.code] = i; });
+      var tpP = o.tpl;
+      function prefixOf(g) {
+        if (!tpP || !g || g.length < 4 || g.length > 5) return '';
+        var K = cl[g[0].cl];
+        if (!K || !K.tpl) return '';
+        for (var q = 1; q < g.length; q++) { var Kq = cl[g[q].cl]; if (!Kq || !Kq.tpl || !(Kq.digitness > 0)) return ''; }
+        var L = ['B', 'E'];
+        for (var li = 0; li < L.length; li++) {
+          if (L[li] === 'B' && g.length !== 5) continue;
+          var idx = tpP.chars.indexOf(L[li]);
+          if (idx < 0) continue;
+          var v = K.tpl[idx];
+          /* the letter is the glyph's best letter, a clear match, and beats every digit (B against 8) */
+          if (letterRank(K, tpP, L[li]) === 0 && v >= (o.loose ? 0.45 : 0.55) && v - K.bestDigit >= 0.03) return L[li];
+        }
+        return '';
+      }
       /* colour evidence only from a key printed in colour: a black-and-white sheet's "swatches" are symbols */
       var chromatic = swatches.filter(function (s) { return Math.sqrt(s.lab[1] * s.lab[1] + s.lab[2] * s.lab[2]) >= 12; }).length;
       var colourful = swatches.length >= 2 && chromatic >= Math.max(2, 0.5 * swatches.length);
@@ -1323,10 +1345,12 @@
         plan.numeric.forEach(function (c) {
           var g = tokOf(c, ri);
           if (!g || !g.length) return;
-          if (c.kind === 'code' && letterish(g, cl)) return;      // a word code, read apart
+          var pre0 = c.kind === 'code' ? prefixOf(g) : '';
+          if (pre0) g = g.slice(1);      // B5200, E130: the letter is not a digit
+          else if (c.kind === 'code' && letterish(g, cl)) return;      // a word code, read apart
           if (g.length > 6 || (rows[ri].extra && g.length > 5)) return;   // prose, not a number
           var ids = g.map(function (x) { return x.cl; });
-          toks.push({ kind: c.kind, col: c.i, cl: ids });
+          toks.push({ kind: c.kind, col: c.i, cl: ids, pre: pre0 });
           ids.forEach(function (id) { if (!used[id]) { used[id] = 1; list.push(id); } });
         });
         return { toks: toks, ri: ri };
@@ -1411,7 +1435,7 @@
           for (var i = 0; i < toks.length; i++) {
             var t = toks[i], v = strs[i];
             if (t.kind === 'code') {
-              var cs = codeScore(ri, v);
+              var cs = codeScore(ri, (t.pre || '') + v);
               s += cs.s;
               if (cs.ok) {
                 var key = table[cs.ti].code;
@@ -1468,8 +1492,11 @@
         var rd = { status: 'blank', text: '', candidates: [], evidence: [], confidence: 0, code: null, swatchHex: r.swatch ? r.swatch.hex : null, countRead: null, dE: null };
         if (!t) { rd.why = 'no code in this row'; return rd; }
         var g = tokGlyphs(t);
+        /* wave M: a letter before the digits (B5200, E-numbers) */
+        var pre = prefixOf(g);
+        if (pre) { g = g.slice(1); rd.prefix = pre; }
         /* a code written as a word (White, Blanc, Ecru) */
-        if (letterish(g, cl)) {
+        if (!pre && letterish(g, cl)) {
           var wc = wordCode(g, cl, o.tpl);
           if (!wc) { rd.why = 'a word, not a number'; return rd; }
           var wti = -1;
@@ -1489,12 +1516,18 @@
         if (!near.length || g.length > 5) { rd.why = 'no reading fits'; return rd; }
         var codes = {}, strs = [];
         near.forEach(function (l) {
-          var s = g.map(function (x) { return l.asg[x.cl]; }).join('');
+          var s = pre + g.map(function (x) { return l.asg[x.cl]; }).join('');
           if (!codes.hasOwnProperty(s)) { codes[s] = l.s; strs.push(s); }
         });
         var validStrs = strs.filter(function (s) { return valid[s] !== undefined; });
-        var bestStr = g.map(function (x) { return near[0].asg[x.cl]; }).join('');
+        var bestStr = pre + g.map(function (x) { return near[0].asg[x.cl]; }).join('');
         var bestValid = valid[bestStr] !== undefined;
+        /* an E-number the app's DMC list does not hold (Light Effects threads): the code as printed, never a colour guess */
+        if (pre === 'E' && !validStrs.length && strs.length === 1) {
+          rd.status = 'partial'; rd.text = bestStr; rd.candidates = []; rd.evidence = ['letter E'];
+          rd.why = 'a Light Effects thread (' + bestStr + '): its colour is not in the app\x27s DMC list'; rd.confidence = 0.5;
+          return rd;
+        }
         if (strs.length === 1 && bestValid) {
           var ti = valid[bestStr], ev = ['table'];
           var cs = codeScore(ri, bestStr);

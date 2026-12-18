@@ -70,6 +70,9 @@ function unitMeanings() {
   eq([m.kind, m.rs.stitch, m.ws.stitch], ['stitch', 'k', 'p'], 'side-dependent "k on RS; p on WS"');
   m = KC.parseMeaning('p on RS; k on WS');
   eq([m.rs.stitch, m.ws.stitch], ['p', 'k'], 'side-dependent "p on RS; k on WS"');
+  // wave M (knit-engine, knit-ux walk): the side first, "RS: k; WS: p"
+  m = KC.parseMeaning('RS: k; WS: p');
+  eq(m && [m.kind, m.rs && m.rs.stitch, m.ws && m.ws.stitch], ['stitch', 'k', 'p'], 'side first: "RS: k; WS: p" is k on RS, p on WS (it was written out as "RS: k; WS: p 6 times")');
   eq(KC.parseMeaning('yo').stitch, 'yo', 'yo');
   eq([KC.parseMeaning('k2tog').stitch, KC.parseMeaning('ssk').stitch, KC.parseMeaning('k3tog').stitch], ['k2tog', 'ssk', 'k3tog'], 'decreases');
   m = KC.parseMeaning('sl 1, k2tog, psso');

@@ -578,6 +578,50 @@ journey('Cascade colour yoke 42": picture charts found, and the border rows name
     eq(ci && [ci.name, ci.row], ['Lower Body', 1], 'Lower Body Border row 1 is Lower Body chart row 1 ("beg at right of Lower Body chart ... rnd 1")');
     var c5 = lb ? Store.chartInfo(at(r.project, lb, 5)) : null;
     eq(c5 && [c5.name, c5.row], ['Lower Body', 5], '... "until 16 rnds of chart are complete" is chart rows 2-16 of that chart (round 5 = chart row 5)');
+    // wave M (knit-engine, Knitting 5)
+    eq(lb && [Store.targetFor(lb, 1), Store.targetFor(lb, 16)], [210, 210], 'Knitting 5: round 1 (the chart\'s 6-st repeat round the 210 sts, "work even") keeps 210; 210 at round 16');
+    var r17 = lb ? Store.lineForRow(lb, 17) : null;
+    ok(r17 && /^K 1 rnd, dec/.test(r17.text) && Store.targetFor(lb, 17) === 210 && /^Next rnd \(RS\)/.test((Store.lineForRow(lb, 18) || {}).text || ''),
+      'Knitting 5: "K 1 rnd, dec 2 (0, ...) sts evenly spaced - 190 (210, ...) sts." is round 17 with its 210 (was a note between rounds)', r17 && r17.text);
+    // wave M (knit-engine), knit-ux's walk of the colour yoke, 42"
+    var rb2 = partNamed(r.project, /^Ribbing 2$/), u2 = rb2 ? Store.untilInfo(rb2, 3) : null;
+    eq(u2 && [u2.value, u2.unit, u2.targetRow], [1.5, 'in', 11], 'walk 1: "until rib measures 1-1/2" from CO edge" is 1½ in (was ½), ≈ round 11 from the cast-on');
+    var lsb = partNamed(r.project, /^Lower Sleeve Border$/);
+    ok(lsb && /^Start with 42 \(48,/m.test(lsb.patternText) && Store.targetFor(lsb, 1) === 48, 'walk 3: "inc 0 (6, ...) sts / evenly spaced - 42 (48, ...) sts." is one round: the border starts on 48 (it said 6)', lsb && lsb.patternText.slice(0, 60));
+    var c9 = lsb ? Store.chartInfo(at(r.project, lsb, 9)) : null;
+    eq(lsb && [c9 && c9.row, /inc rnd/.test((Store.lineForRow(lsb, 10) || {}).text || ''), Store.targetFor(lsb, 10), (Store.chartInfo(at(r.project, lsb, 15)) || {}).row],
+      [9, true, 50, 15], 'walk 3: "Work even until Rnd 9 of chart" is rounds 2-9; the inc round is round 10 (was 2); "Rnds: 13-17" are chart rounds 13-17 (were lost)');
+    var sab = partNamed(r.project, /^Sleeve Above Border$/);
+    var chipsS = []; for (var sr = 1; sab && sr <= 14; sr++) { var cs = Store.chartInfo(at(r.project, sab, sr)); if (cs) chipsS.push(sr); }
+    eq(chipsS, [], 'walk 3: no Upper Yoke chart chip on the sleeve');
+    var sl2 = sab ? Store.stretchList(sab).map(function (x) { return x.line && x.line.stretch && x.line.stretch.count; }) : null;
+    ok(sl2 && sl2.indexOf(52) < 0 && sl2.indexOf(70) >= 0, 'walk 4: the stretch after "until there are 64 (70, ...) sts" is on 70 (it said 52)', JSON.stringify(sl2));
+    var yk = partNamed(r.project, /^Yoke$/);
+    ok(yk && /Join Body and Sleeves/.test(yk.patternText) && !/^Start with/m.test(yk.patternText) && Store.targetFor(yk, 1) === 310, 'walk 2: the yoke is its own part, from "Join Body and Sleeves" (310 sts, no "Start with" one sleeve\'s 60)');
+    var cy = yk ? Store.chartInfo(at(r.project, yk, 21)) : null;
+    eq(yk && [cy && cy.row, cy && cy.name, Store.targetFor(yk, 46), Store.targetFor(yk, 63)], [2, 'Lower Yoke', 228, 120], 'walk 2: Lower Yoke chart rounds (round 21 is chart round 2), the dec rounds 228 and 120');
+    eq(yk && [4, 5, 6, 7, 8, 9].map(function (n) { return Store.targetFor(yk, n); }), [294, 294, 286, 286, 278, 278], 'walk (re-walk): the raglan repeat goes 294, 286, 278 (it held 302)');
+    var srl = yk ? Store.lineForRow(yk, 10) : null;
+    eq(srl && [srl.row, srl.rowEnd, (srl.shortRows || []).map(function (x) { return x.side; }).join('')], [10, 16, 'rswsrswsrsws'], 'walk (re-walk): the Back short rows are six rows, RS and WS in turn, then the round (were "Short row 1 of 1")');
+    var sab2 = partNamed(r.project, /^Sleeve Above Border$/);
+    eq(sab2 && [Store.targetFor(sab2, 7), Store.targetFor(sab2, 8), Store.targetFor(sab2, 15), Store.targetFor(sab2, 64)], [52, 54, 56, 70], 'walk (re-walk): the sleeve increase schedule - 6 plain rounds, then every 7th, 52 to 70 by round 64');
+    var lbS = partNamed(r.project, /^Lower Body Border$/), ub = lbS ? Store.untilInfo(lbS, 19) : null;
+    eq(ub && [ub.value, ub.beforeRows, ub.targetRow], [16, 14, 98], 'walk 5: "until Body measures 16" from CO" less the rib\'s ≈ 14 rounds (2" from CO) in the part before it: ≈ round 98 of this part');
+    // wave M round 3 (knit-ux walk, colour yoke 42")
+    var us16 = sab2 ? Store.untilInfo(sab2, 65) : null;
+    eq(us16 && [us16.value, us16.beforeRows, us16.targetRow], [16, 28, 84],
+      'round 3: "K until sleeve measures 16 (...)", or" / "to desired length, from CO edge." is one sentence, so Ribbing 2 (≈ 11) and Lower Sleeve Border (17) come off: ≈ round 84, 20 left after round 64 (it said ≈ 48)');
+    var rbc = partNamed(r.project, /^Ribbing 2$/);
+    eq(rbc && [Store.targetFor(rbc, 1), Store.targetFor(rbc, 2), ((Store.stretchList(rbc)[0] || {}).line || {}).stretch && Store.stretchList(rbc)[0].line.stretch.count], [42, 42, 42],
+      'round 3: Ribbing 2 rounds 1-2 and its 1½" rib are on 42 - the inc round\'s "inc 0 (6, ...) sts evenly spaced - 42 (48, ...)" less its 6 (the sleeve cast-on prints 5 numbers for 6 sizes)');
+    var y1 = yk ? Store.lineForRow(yk, 1) : null;
+    ok(y1 && /place NEW BEG OF RND marker/.test(y1.text) && /Right sleeve sts to end/.test(y1.text), 'round 3: yoke round 1 reads to its end (it was cut at "place NEW BEG")', y1 && y1.text);
+    eq(yk && [57, 58, 59, 60, 61, 62].map(function (n) { return Store.targetFor(yk, n); }), [170, 170, 170, 170, 170, 120],
+      'round 3: the colour round (58), "Rep the last rnd 2 more times" (59-60) and the K 1 rnd (61) keep 170; 120 at 62 (58 and 61 had no count, 59-60 were not rounds)');
+    var rp59 = yk ? Store.lineForRow(yk, 59) : null;
+    ok(rp59 && /^Rep the last rnd/.test(rp59.text), 'round 3: round 59 is "Rep the last rnd 2 (2, ...) more times." (it repeated round 44)', rp59 && rp59.text);
+    var un = yk ? Store.untilInfo(yk, 63) : null;
+    eq(un && [un.value, un.unit, un.fromRow, un.targetRow > 63], [0.75, 'in', 62, true], 'round 3: the neck rib "for ¾"" is ¾ in, worked from round 63 on (it was ¾" from the cast-on, which ended long before: no estimate shown)');
   });
 });
 journey('Red Heart toe-up socks, size 1: every part reachable, rounds say no side (walk, knit-ux)', function () {
@@ -603,6 +647,51 @@ journey('Saddle cardigan 36": prose pieces offered, never a wrong total (wave L)
     var all = [];
     r.project.parts.forEach(function (q) { Store.lineForRow(q, 1); (Store.stretchList(q) || []).forEach(function (s) { if (s.line && s.line.stretch) all.push(s.line.stretch.count); }); });
     ok(all.indexOf(57) < 0, 'no stretch says "57 sts" (the centre panel) on a 67-st row', JSON.stringify(all));
+    return importFixture('knit-cascade-saddle-cardigan.pdf', { size: 1 });
+  }).then(function (r) {
+    if (!r) return;
+    // wave M (knit-engine, Knitting 9)
+    var bk = partNamed(r.project, /^Back$/), sl = partNamed(r.project, /^Sleeves$/);
+    var u = bk ? Store.untilInfo(bk, 1) : null;
+    eq(u && [u.value, u.unit, u.rows, u.beforeRows], [15, 'in', 66, 24], 'Knitting 9, 40": "When back measures 14" (15, 16)" from beginning" is 15" (was 14), less the first 4" worked before row 1 ("until piece measures 4" (4, 4.5)""): ≈ 66 rows at 6 rows/in');
+    var us = sl ? Store.untilInfo(sl, 1) : null;
+    // knit-ux walk 4 and 6
+    eq(r.project.parts[0].name, 'Back', 'walk 6: "Pattern Stitch:" (Row 1 knit, Row 2 (K1, P1)) is the stitch the pieces work, not the first part');
+    // (wave M round 3: the increases are counted rows now - row 1 is 37, never the 71 they end on)
+    eq(sl && [1, 4, 5, 9, 10, 15, 80, 85].map(function (n) { return Store.targetFor(sl, n); }), [37, 37, 39, 39, 41, 43, 69, 71],
+      'round 3, Sleeves 40": "Increase 1 st at each end of the 5th row and every following 6 (5, 5) row, 13 (16, 17) times. 63 (71, 75) sts." is rows 1-85 from the 37 cast on: 39 on row 5, then +2 every 5th row, 71 on row 85 (was one step before row 1)');
+    var lf = partNamed(r.project, /^Left Front$/);
+    ok(lf && !Store.linesFor(lf).some(function (l) { return l && (l.count === 1 || (l.stretch && l.stretch.count === 1)); }), 'walk 4: no "1" count on the Left Front (the 1 of "decrease 1 st" is no total)');
+    us = sl ? Store.untilInfo(sl, 86) : null;
+    eq(us && [us.value, us.fromRow, us.beforeRows, us.targetRow, (Store.stretchList(sl)[0] || {}).line && Store.stretchList(sl)[0].line.stretch.count], [18.75, 0, 9, 104, 71],
+      'round 3, Sleeves 40": "When sleeve measures 18" (18.75, 19)" from beginning" (18.75) is worked on 71 from row 86, ≈ row 104 in all: 113 rows at 6 rows/in less the 9 rows of "CO35 (37,39) sts ..., K9 rows."');
+    at(r.project, sl, 105); Store.endStretch(r.project.id, sl.id);
+    sl = fresh(r.project, sl);
+    var bo = Store.lineForRow(sl, 105);
+    eq([bo && /^BO26/.test(bo.text), Store.targetFor(sl, 105), Store.targetFor(sl, 106), (Store.stretchInfo(at(r.project, sl, 107), 107) || {}).count], [true, 41, 11, 11],
+      'round 3, Sleeves 40": the stretch ended after row 104, "BO26 (30, 32) sts at the beginning of the next 2 rows" is rows 105-106 (41, 11), then the saddle stretch on 11');
+    // Back: the bind-off rows and the armhole are rows and a stretch (it said "All 65 rows done")
+    ok(!Store.linesFor(bk).some(function (l) { return l && /^Eco\s*\+$/.test(String(l.text || '').trim()); }), 'round 3, Back: the yarn\'s name "Eco +" left between two sentences is no line of the Back (step 3 read "Eco +: Change to larger needles.")');
+    // wave M round 4 (knitter tester #11, #8)
+    eq([Store.currentTarget(fresh(r.project, bk)), Store.currentTarget(fresh(r.project, lf))], [null, 46],
+      'round 4: before row 1 of the Back (cast-on, garter, "Increase 1 st at each side" still to come) no count is shown, never row 1\'s 77; the Left Front starts on its 46 cast on');
+    var mi0 = Store.markerInfo(fresh(r.project, bk));
+    ok(mi0 && !mi0.total && !mi0.shifted, 'round 6: before row 1 of the Back the marker strip has no total and says no "this row makes 77" (the count is blank)', JSON.stringify(mi0 && [mi0.basis, mi0.total, mi0.shifted]));
+    var shp = Knits.shaping('When side seams measures same as back, BO7 (7, 9) sts at armhole edge and at the same time decrease 1 st', { size: 1, sizeCount: 3, start: 47 });
+    ok(shp && !shp.readable && !shp.clauses.length, 'round 4: "When side seams measures same as back, BO7 ... and at the same time decrease 1 st" is no shaping from the stretch\'s first row (the card said "Armhole bind off 1 of 1 · ≈ 38")', JSON.stringify(shp && shp.clauses));
+    var sb = Store.stretchList(bk)[0];
+    eq(sb && sb.line && sb.line.stretch && sb.line.stretch.count, 77, 'round 3, Back 40": the 15" stretch is worked on 77 (75 cast on, "Increase 1 st at each side")');
+    at(r.project, bk, 67); Store.endStretch(r.project.id, bk.id);
+    bk = fresh(r.project, bk);
+    var bb = Store.lineForRow(bk, 67), ab = Store.stretchInfo(at(r.project, bk, 69), 69), ua = Store.untilInfo(fresh(r.project, bk), 69);
+    eq([bb && /^BO 7/.test(bb.text), Store.targetFor(bk, 67), Store.targetFor(bk, 68), ab && ab.state, ab && ab.count, ua && ua.value, ua && ua.fromRow, ua && ua.targetRow],
+      [true, 70, 63, 'open', 63, 8, 68, 116],
+      'round 3, Back 40": after the 15" stretch (66 rows) "BO 7 (7 ,9) sts at beginning of next 2 rows" is rows 67-68 (70, 63), then "until armhole measures 7" (8, 8.5)"" is a stretch on 63 measured from the bind-off (≈ 48 rows, row 116)');
+    var lfs = Store.stretchInfo(at(r.project, lf, 1), 1);
+    eq(lfs && [lfs.count, lfs.endCount], [46, 47], 'round 3, Left Front 40": the 4" stretch is on the 46 cast on and leaves 47 ("increase 1 st at side seam"; it said no count)');
+    at(r.project, lf, 25); Store.endStretch(r.project.id, lf.id);
+    var lf2 = Store.stretchInfo(at(r.project, lf, 25), 25);
+    ok(lf2 && lf2.count === null && lf2.endCount === null, 'round 3, Left Front 40": after "BO7 ... and at the same time decrease 1 st ... 12 (14, 14) times" no stretch says a count (it said "46 sts at the end" at the shoulder)', lf2 && JSON.stringify([lf2.count, lf2.endCount, lf2.line && lf2.line.text]));
   });
 });
 journey('Pieces and roles for the whole-piece view (wave L)', function () {
@@ -798,6 +887,44 @@ journey('Tester W16/W17/W8: lace border marker bar withheld; Bernat Neckband rou
     eq(alt && [2, 4, 6].map(function (n) { return Store.targetFor(p1, n); }), [38, 46, 54], 'W8: "2nd and alt rows: Purl." is 38, 46, 54 row by row (line.counts)');
   });
 });
+journey('Knitting 9: the Red Heart hat\'s sizes by their names', function () {
+  return importFixture('knit-redheart-fair-isle-hat.pdf', { size: 1, appPath: true }).then(function (r) {
+    if (!r) { skip('knit-redheart-fair-isle-hat.pdf is not in tmp-pdf'); return; }
+    eq(r.project.sizes, ['Small', 'Medium', 'Large', 'X-Large'], '"Directions are for sizes Small, Medium, Large and X-Large.": the sizes say so (were Size 1 ... 4)');
+    eq(r.project.size && r.project.size.label, 'Medium', 'size 2 is Medium');
+    var hn = r.project.parts.map(function (q) { return q.name; });
+    ok(hn[0] === 'Hat' && hn.indexOf('Stockinette') < 0, 'walk 6: the Stockinette Stitch pattern is no part; the hat comes first', JSON.stringify(hn));
+    var hat = r.project.parts[0];
+    eq([Store.targetFor(hat, 1), Store.targetFor(hat, 2)], [74, 74], 'walk: Hat rows 1-2 ("work Row 1 of 1x1 Rib Pattern") keep the 74 cast on');
+    var hc = partNamed(r.project, /^Hat \(continued\)$/);
+    var hcs = hc ? Store.stretchList(hc)[0] : null;
+    eq(hc && [Store.targetFor(hc, 1), Store.targetFor(hc, 2), hcs && hcs.line && hcs.line.stretch && hcs.line.stretch.count], [74, 74, 74], 'round 3: Hat (continued) rows 1-2 (Row 1 and 2 of Stockinette Stitch Pattern) and the 7" stretch carry the 74 on (it said "count unknown?")');
+  });
+});
+journey('Knitting 3 (App path): the lace shawl opens on the cast-on; border row k of 18; the diamonds in their order', function () {
+  return importFixture('knit-cascade-japanese-lace-shawl.pdf', { size: 0, appPath: true }).then(function (r) {
+    if (!r) { skip('knit-cascade-japanese-lace-shawl.pdf is not in tmp-pdf'); return; }
+    var names = r.project.parts.map(function (q) { return q.name; });
+    eq(names, ['Border', 'Part 2'], 'two parts to knit, the Border (with the cast-on) first; Beginning Border / Diamond One / Two are not parts');
+    var b = partNamed(r.project, /^Border$/), d = r.project.parts[1];
+    ok(b && /Diamond|Beginning Border/.test(b.patternText) && /Diamond One \(multiple of 20 sts\): Row 1:/.test(d.patternText), 'each part carries the stitch patterns it names');
+    var li = b ? Store.lineInfo(b, 3) : null, l18 = b ? Store.lineInfo(b, 18) : null;
+    eq([li && [li.pattern, li.k, li.n], l18 && [l18.k, l18.n]], [['Beginning Border', 3, 18], [18, 18]], 'Border rows 3-18: row k of 18 of the Border Pattern');
+    var c3 = b ? Store.chartInfo(at(r.project, b, 3)) : null;
+    ok(c3 && c3.name === 'Beginning Border' && c3.row === 3 && c3.of === 18 && /\byo\b/i.test(c3.text || ''), 'Border row 3: the chip 3 of 18 with the row\'s words from the definition', JSON.stringify(c3 && [c3.name, c3.row, c3.of, c3.text]));
+    var co0 = b ? Store.linesFor(b).filter(function (l) { return l && l.kind === 'setup'; })[0] : null;
+    ok(co0 && /Begin Border Pattern\.$/.test(co0.text) && c3 && c3.textSource === 'pattern', 'round 3: the cast-on step ends "Begin Border Pattern." (the last word was lost at the wrap); row 3 shows the printed words (textSource pattern)', co0 && co0.text);
+    eq(b && [Store.targetFor(b, 17), Store.targetFor(b, 18), b.targetRows], [114, 108, 18], 'Border: 114, then 108 on row 18, 18 rows');
+    ok(/^Start with 108 sts\./m.test(d.patternText), 'Part 2 starts on 108');
+    var at2 = function (n) { var x = Store.lineInfo(d, n); return x ? [x.pattern, x.k, x.cycle, x.of] : null; };
+    eq([at2(3), at2(29), at2(57), at2(97), at2(153), at2(173), at2(249), at2(266)],
+      [['Diamond One', 3, 1, 2], ['Diamond One', 1, 2, 2], ['Diamond Two', 1, 1, 2], ['Diamond One', 1, 1, 2], ['Diamond Two', 1, 1, 2], ['Diamond Two', 21 - 20, 2, 2], ['Beginning Border', 1, 1, 1], ['Beginning Border', 18, 1, 1]],
+      'Part 2: D1 x2 (from row 3), D2 x2, D1 x2, D2 x2, D1 x2, the border');
+    eq(d && [Store.targetFor(d, 100), Store.targetFor(d, 249), d.targetRows], [108, 114, 267], 'Part 2: 108 in the diamonds, 114 from the border\'s row 1; 266 knitted rows and the bind-off row 267 (wave M round 5: the part ends on "Bind off, weave in ends.")');
+    var c57 = Store.chartInfo(at(r.project, d, 57));
+    ok(c57 && c57.name === 'Diamond Two' && c57.row === 1 && c57.of === 20 && c57.seq && c57.seq.index >= 1, 'row 57: Diamond Two chip 1 of 20, with its place in the order', JSON.stringify(c57 && [c57.name, c57.row, c57.of, c57.seq]));
+  });
+});
 journey('Round 8: no first row carries the step before it as a note (Flying Trapeze flap, both options; every ledger part)', function () {
   return importFixture('knit-interweave-8-socks.pdf', { size: 3, group: 'flying', appPath: true }).then(function (r) {
     if (!r) { skip('knit-interweave-8-socks.pdf is not in tmp-pdf'); return; }
@@ -823,9 +950,70 @@ journey('Tester W15: Bernat M body rib: "Change to smaller circular needle" is t
   });
 });
 
+// ------------------------------------------- wave M round 4: the fresh-eyes knitter (docs/wave-m/testers/knitter.md)
+journey('Round 4 (knitter): Boyfriend L Sleeves (continued) goes on from 51, not the 57 after the raglan cast-off', function () {
+  return importFixture('knit-patons-boyfriend-cable.pdf', { size: 2 }).then(function (r) {
+    if (!r) { skip('knit-patons-boyfriend-cable.pdf is not in tmp-pdf'); return; }
+    var sc = partNamed(r.project, /^Sleeves \(continued\)$/);
+    eq(sc && [Store.targetFor(sc, 1), Store.targetFor(sc, 2), Store.targetFor(sc, 3), Store.targetFor(sc, 42)], [49, 49, 47, 9],
+      '#1: "1st row: (RS). K2. ssk. ..." is also the first raglan row of the part before: the place whose next row matches is the one - 51 less 2 = 49 ... 9 ("Leave rem 9"; it said 55 ... 15)');
+  });
+});
+journey('Round 4 (knitter): Basic Socks - the gusset is 14 printed rows, no count borrowed', function () {
+  return importFixture('knit-cascade-basic-socks.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-cascade-basic-socks.pdf is not in tmp-pdf'); return; }
+    var gu = partNamed(r.project, /^Gusset Decreasing$/), hf = partNamed(r.project, /Heel$/), toe = partNamed(r.project, /^Toe$/), ht = partNamed(r.project, /^Heel$/);
+    var rp = gu ? Store.linesFor(gu).filter(function (l) { return l && l.kind === 'repeat'; })[0] : null;
+    eq(gu && [rp && rp.repeatTo, !!(rp && rp.until), Store.stretchList(gu).length], [14, false, 0], '#2: "Repeat rows 1 & 2 until you have 18 stitches on each of needles 1 & 3 (This should be 14 rows.)" is rows 3-14, never "until 2½ in" (the Foot\'s length glued on after it)');
+    ok(hf && !/Start with 72/.test(hf.patternText) && !(Store.targetFor(hf, 1) === 72), '#7: the heel flap is not on 72, the whole sock (it is worked on needle 2)', hf && hf.patternText.slice(0, 40));
+    ok(toe && !/Start with 18 sts/.test(toe.patternText), '#2: the toe does not start on 18 (18 is the count on each of needles 1 and 3)', toe && toe.patternText.slice(0, 40));
+    eq(gu && [3, 13, 14].map(function (w) { return Store.targetFor(gu, w); }), [null, null, null], 'round 6: no row of the gusset repeat says "of 18" (18 is the count on each of needles 1 and 3, not the round)');
+    var hs = ht ? Store.stretchList(ht)[0] : null;
+    eq(hs && hs.line && hs.line.stretch && [hs.line.stretch.parser && hs.line.stretch.parser.endCount, hs.line.stretch.count], [14, null], '#9: the heel turn "Repeat rows 1 & 2 until all stitches have been knit. End with 14 stitches." is a stretch that ends on 14 (it ran to short row 200)');
+  });
+});
+journey('Round 4 (knitter): Fair Isle sock M - the 3rd needle, the toe and the instep end on their counts; the flap is not on 48', function () {
+  return importFixture('knit-patons-fair-isle-sock.pdf', { size: 1 }).then(function (r) {
+    if (!r) { skip('knit-patons-fair-isle-sock.pdf is not in tmp-pdf'); return; }
+    var ps = r.project.parts;
+    var flap = ps.filter(function (q) { return /\(continued\)$/.test(q.name); })[0];
+    ok(flap && !/Start with 48/.test(flap.patternText) && Store.targetFor(flap, 1) !== 48, '#7: the heel flap ("Slip last 12 sts ... onto needle for heel") is not on 48', flap && flap.patternText.slice(0, 40));
+    var ins = partNamed(r.project, /^Heel$/), toe = ps.filter(function (q) { return /\(continued 3\)$/.test(q.name); })[0];
+    var r1 = ins ? Store.lineForRow(ins, 1) : null, t1 = toe ? Store.lineForRow(toe, 1) : null;
+    ok(r1 && /3rd needle: K1\. Sl1\. K1\. psso\. Knit to end of needle\./.test(r1.text) && t1 && /3rd needle: K1\. Sl1\. K1\. psso/.test(t1.text), '#4: the instep and toe decrease rounds read on round the 3rd needle', r1 && r1.text);
+    var si = ins ? Store.stretchList(ins)[0] : null, st = toe ? Store.stretchList(toe)[0] : null;
+    eq([si && si.line.stretch.parser && si.line.stretch.parser.endCount, st && st.line.stretch.parser && st.line.stretch.parser.endCount], [48, 20], '#3, #10: "Rep last 2 rnds to 48 sts" and the toe\'s "to 20 (20-24) sts" are stretches that end on 48 and 20 (the toe said "All 2 rounds done"; the instep ran on)');
+  });
+});
+journey('Round 5 (knitter #13): the last lines a part prints are rows at its end', function () {
+  var lastRows = function (prt, n) { return Store.linesFor(prt).filter(function (l) { return l && !l.consumed && l.kind === 'row'; }).slice(-n).map(function (l) { return String(l.text).trim(); }); };
+  return importFixture('knit-cascade-brioche-cowl.pdf', { size: 0 }).then(function (r) {
+    if (!r) { skip('knit-cascade-brioche-cowl.pdf is not in tmp-pdf'); return; }
+    var p = r.project.parts[r.project.parts.length - 1];
+    eq(lastRows(p, 2), ['With CC, work 1 brioche purl rnd (Round 1).', 'Knit 1 round and BO loosely.'], 'brioche: the edge round and the bind-off are the last rounds (it was "All parts done" after the stretch)');
+    return importFixture('knit-cascade-japanese-lace-shawl.pdf', { size: 0 });
+  }).then(function (r) {
+    if (!r) return;
+    var p = partNamed(r.project, /^Part 2$/);
+    eq(p && [lastRows(p, 1)[0], Store.lineForRow(p, 267) && Store.lineForRow(p, 267).text], ['Bind off, weave in ends.', 'Bind off, weave in ends.'], 'lace: "Bind off" is row 267, after the final border');
+    return importFixture('knit-cascade-saddle-cardigan.pdf', { size: 1 });
+  }).then(function (r) {
+    if (!r) return;
+    var bk = partNamed(r.project, /^Back$/), sl = partNamed(r.project, /^Sleeves$/);
+    eq([lastRows(bk, 1)[0], lastRows(sl, 1)[0]], ['BO all sts.', 'BO all sts.'], 'saddle: "BO all sts." ends the Back and the Sleeves');
+    return importFixture('knit-cascade-color-yoke.pdf', { size: 1 });
+  }).then(function (r) {
+    if (!r) return;
+    var lb = partNamed(r.project, /^Lower Body Border$/), yk = partNamed(r.project, /^Yoke$/);
+    ok(lb && /^Reserve Underarm Sts: Sl first 5 .* - 85 \(95, 105, 113, 123, 133\) sts rem each Front and Back\.$/.test(lastRows(lb, 1)[0]), 'colour yoke: the body\'s "Reserve Underarm Sts" sentence is its last step', lb && lastRows(lb, 1)[0]);
+    eq(yk && lastRows(yk, 2), ['Change to T and continue rib as established for 2 rnds.', 'BO in rib.'], 'colour yoke: the neck rib in T and "BO in rib." end the yoke');
+  });
+});
+
 function runAll() {
   var chain = Promise.resolve();
   JOURNEYS.forEach(function (j) {
+    if (Q.only && j.title.toLowerCase().indexOf(String(Q.only).toLowerCase()) < 0) return;   // (?only=<words>: one journey, for a quick look)
     chain = chain.then(function () {
       group(j.title);
       try { return Promise.resolve(j.fn()).catch(function (e) { log(false, j.title + ' threw', String(e && e.stack || e)); }); }

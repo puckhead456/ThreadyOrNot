@@ -3477,6 +3477,47 @@ group('wave I: the counter counts a round in its repeat groups');
   }
 } catch (eL) { log(false, 'wave L block threw', String(eL && eL.stack || eL)); } })();
 
+// ---------------------------------------------------------------- wave M (crochet-engine)
+// A side-to-side garment whose lists are three LENGTHS against five body sizes
+// (synthetic, our own numbers).
+(function () { try {
+  group('wave M: a garment\'s lengths beside its sizes (Patterns.lengths, opts.lengthPick)');
+  var W = 'Sizes: XS (S, M, L, XL)\n' +
+    'Body\n' +
+    'For 20 (22, 24)", chain 101 (111, 121); sc in the second ch from the hook and in each across, turn. | 100 (110, 120) sts\n' +
+    'Row 1: Ch 1, blo sc in each st across, turn.\n' +
+    'Row 2: Ch 1, sc in each st across, turn. 100 (110, 120) sts\n' +
+    'Row 3: Ch 1, sc 40 (44, 48, 52, 56), turn. 40 (44, 48, 52, 56) sts\n';
+  assertEqual(P.lengths(W, 5), { count: 3, names: ['20"', '22"', '24"'] }, 'Patterns.lengths: "For 20 (22, 24)", chain ..." beside 5 sizes');
+  assertEqual(P.lengths(W, 3), null, '...not when the list is one number per size');
+  assertEqual(P.lengths('Work even for 2 (3, 4)" more.', 5), null, '...nor for "work even for 2 (3, 4)"" (no chain: a per-size length)');
+  assertEqual(P.lengths('A: Length of Cardigan (from shoulder down): 23 (26, 28)"', 9), { count: 3, names: ['23"', '26"', '28"'] },
+    'Patterns.lengths: the schematic\'s "Length ...: 23 (26, 28)""');
+  function rowOf(L, n) { for (var i = 0; i < L.length; i++) if (L[i].row === n) return L[i]; return null; }
+  var none = P.parse(W, { size: 1, sizeCount: 5 });
+  assertEqual([rowOf(none, 2).count, rowOf(none, 2).sizeUnresolved], [null, true], 'no length picked: the three-length list gives no count (as before)');
+  var picked = P.parse(W, { size: 1, sizeCount: 5, lengthCount: 3, lengthPick: 2 });
+  assertEqual([rowOf(picked, 2).count, rowOf(picked, 2).forLength, !!rowOf(picked, 2).sizeUnresolved], [120, 2, false], 'the 24" length picked: row 2 reads 120, marked forLength');
+  assertEqual([rowOf(picked, 1).count, rowOf(picked, 3).count], [120, 44], 'row 1 carries 120 from the set-up; a five-size list still reads the body size (S: 44)');
+  var same = P.parse(W, { size: 1, sizeCount: 3, lengthCount: 3, lengthPick: 2 });
+  assertEqual(rowOf(same, 2).count, 110, 'when sizes and lengths have the same count the list is the size\'s (never guessed)');
+} catch (eM) { log(false, 'wave M block threw', String(eM && eM.stack || eM)); } })();
+
+(function () { try {
+  group('wave M: a book of designs names each one from its contents');
+  var B = '=== PAGE 1 ===\nContents\nAfghan Patterns ........ 2\nRipple Throw ........ 2\nToy Patterns ........ 3\nLittle Owl ........ 3\nBig Bear ........ 4\n' +
+    '=== PAGE 2 ===\nRipple Throw\nBorder\nRow 1: Ch 1, sc in each st across, turn. 40 sts\nRow 2: Ch 1, sc in each st across, turn. 40 sts\n' +
+    '=== PAGE 3 ===\nLittle Owl\nHead\nRnd 1: 6 sc in magic ring. (6)\nRnd 2: Inc in each st around. (12)\n' +
+    '=== PAGE 4 ===\nBig Bear\nHead\nRnd 1: 6 sc in magic ring. (6)\nRnd 2: Inc in each st around. (12)\nRnd 3: (Sc, inc) around. (18)\n';
+  var S = P.splitSections(B);
+  var got = S.map(function (s) { return [s.design && s.design.name, s.name]; });
+  assertEqual(S.filter(function (s) { return /magic ring/.test(s.text); }).map(function (s) { return s.design && s.design.name; }), ['Little Owl', 'Big Bear'],
+    'the owl\'s and the bear\'s heads are told apart by their design (the contents\' entries, chapter headings skipped)', JSON.stringify(got));
+  assertTrue(S.some(function (s) { return s.design && s.design.name === 'Ripple Throw'; }), 'the throw\'s part is the Ripple Throw\'s', JSON.stringify(got));
+  var one = P.splitSections('Little Owl\nHead\nRnd 1: 6 sc in magic ring. (6)\nRnd 2: Inc in each st around. (12)\n');
+  assertEqual(one.map(function (s) { return s.design || null; }), [null], 'a single pattern has no design field');
+} catch (eB) { log(false, 'wave M book block threw', String(eB && eB.stack || eB)); } })();
+
 var summaryEl = document.getElementById('summary');
 var finalLine = passed + ' passed, ' + failed + ' failed';
 summaryEl.textContent = finalLine;

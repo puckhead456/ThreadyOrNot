@@ -725,12 +725,13 @@
 
   function rowNode(p, d, r, sys, isSub, rerender) {
     var live = findRow(d, r.id);
-    var done = live ? live.cutCount >= live.qty : false;
+    var printed = !!(live && (!(live.qty > 0) || /shown as printed/i.test(live.unsure || '')));   // Wave M: a qty 0 row is a printed line, never "0 of 0"
+    var done = live && !printed ? live.cutCount >= live.qty : false;
     var A1 = app();
     var off = !!(A1 && typeof A1.cutSkipped === 'function' && A1.cutSkipped(p)[r.id]);
     var node = el('div', 'list-item swx-row' + (isSub ? ' is-sub' : '') + (done ? ' is-done' : '') + (off ? ' is-alt-off' : ''));
     var main = el('div', 'swx-row-main');
-    main.appendChild(el('span', 'swx-piece', r.piece));
+    main.appendChild(el('span', 'swx-piece', (printed ? '? ' : '') + r.piece));
     var sub = [];
     var dt = dimsText(r.dims, sys);
     if (dt) sub.push(dt);
@@ -746,6 +747,11 @@
     var own = rowNote(live || r);
     if (own) sub.unshift(own);
     if (sub.length) main.appendChild(el('span', 'swx-sub', sub.join(' · ')));
+    var A6 = app(), rbw = live && A6 && A6.blockWords ? A6.blockWords(live) : '';
+    // Wave M round 6: which block(s) the piece is for, as on the cutting list
+    if (rbw) main.appendChild(el('span', 'swx-sub swx-blocks' + (/^\?/.test(rbw) ? ' is-unsure-word' : ''), rbw));
+    var rbn = A6 && A6.brandNote ? A6.brandNote(r.piece + ' ' + ((live && live.product) || '')) : '';
+    if (rbn) main.appendChild(el('span', 'swx-sub swx-brand-note', rbn));
     var f = null;
     if (r.check) {
       var ck = r.check;
@@ -756,8 +762,9 @@
 
     }
     node.appendChild(main);
-    if (!live) {
-      node.appendChild(el('span', 'swx-sub swx-notion', 'on the notions list'));
+    if (!live || printed) {
+      if (printed && !live.unsure) { node.classList.add('is-unsure'); main.appendChild(el('span', 'swx-sub', '? not sure · shown as printed: check the booklet')); }
+      if (!live) node.appendChild(el('span', 'swx-sub swx-notion', 'on the notions list'));
       if (f) node.appendChild(f);
       return node;
     }
@@ -792,7 +799,7 @@
         var k = r.piece.toLowerCase().replace(/\b(?:stabili[sz]er|interfacing)\b/g, '').replace(/[^a-z0-9]+/g, ' ').replace(/^\s+|\s+$/g, '') || r.piece.toLowerCase();
         if (at[k] === undefined) { at[k] = order.length; order.push({ name: r.piece, parts: [] }); }
         var lab = g.kind === 'interfacing' ? (g.product || g.label) + (g.application ? ' (' + g.application + ')' : '') : g.label;
-        order[at[k]].parts.push(r.qty + ' ' + lab);
+        order[at[k]].parts.push((r.qty > 0 && !/shown as printed/i.test(r.unsure || '') ? r.qty : '?') + ' ' + lab);
       });
     });
     var list = el('div', 'list swx-list swx-bypiece');
@@ -978,14 +985,47 @@
     var NS = 'http://www.w3.org/2000/svg';
     var colours = coloursOf(p, d);
     var rows = top.rows;
+    var pm = function (s) { return s && hasQ('parseMeasure') ? window.SewQuilt.parseMeasure(String(s).replace(/["”]/g, '').replace(/^\s+|\s+$/g, '')) : null; };
+    // Wave M (sewist #6): a cell with no size in the row list (Catwalk's sashing L) never borrows its
+    // neighbour's width. Its width comes from the cutting list: the one piece of that fabric whose other
+    // side is the row's height (L: 1 1/4" x 2 1/2"). Found nowhere: drawn dashed at a nominal width and said.
+    var cutW = {};
+    (d.cutting || []).forEach(function (cr) {
+      var fm = /\bfabric\s+([A-Z]{1,2})\b/i.exec(String(cr.note || '') + ' ' + String(cr.piece || ''));
+      var dm = /^(.+?)\s*["”]?\s*x\s*(.+?)\s*["”]?$/i.exec(String(cr.dims || ''));
+      if (!fm || !dm) return;
+      var a = pm(dm[1]), b = pm(dm[2]);
+      if (!a || !b) return;
+      (cutW[fm[1].toUpperCase()] = cutW[fm[1].toUpperCase()] || []).push({ w: a, h: b });
+    });
+    var rowH = null;
+    var hs = {};
+    rows.forEach(function (r) { r.cells.forEach(function (c) {
+      var list = cutW[c.fabric] || [], v = pm(c.size);
+      list.forEach(function (x) { if (v && Math.abs(x.w - v) < 0.01) hs[x.h] = (hs[x.h] || 0) + 1; });
+    }); });
+    Object.keys(hs).forEach(function (h) { if (rowH === null || hs[h] > hs[rowH]) rowH = h; });
+    rowH = rowH === null ? null : +rowH;
+    var unknown = 0, fromCut = {};
     var widths = rows.map(function (r) {
-      var last = 1;
       return r.cells.map(function (c) {
-        var v = c.size && hasQ('parseMeasure') ? window.SewQuilt.parseMeasure(String(c.size).replace(/["”]/g, '')) : null;
-        if (v) last = v;
-        return v || last;
+        var v = pm(c.size);
+        if (v) return v;
+        var cands = (cutW[c.fabric] || []).filter(function (x) { return rowH !== null && Math.abs(x.h - rowH) < 0.01; })
+          .map(function (x) { return x.w; }).filter(function (w, i, a) { return a.indexOf(w) === i; });
+        if (cands.length === 1) { fromCut[c.fabric] = cands[0]; return cands[0]; }
+        unknown++;
+        return null;
       });
     });
+    // a nominal width for what could not be found: half the narrowest known piece
+    var minKnown = Infinity;
+    widths.forEach(function (w) { w.forEach(function (x) { if (x && x < minKnown) minKnown = x; }); });
+    var nominal = isFinite(minKnown) ? minKnown / 2 : 1;
+    var unknownAt = widths.map(function (w) { return w.map(function (x) { return !x; }); });
+    // sewn widths: the cut size less the pattern's own seam allowance each side, when it prints one
+    var saIn = d.seamAllowance && typeof d.seamAllowance.mm === 'number' && d.seamAllowance.mm > 0 ? d.seamAllowance.mm / 25.4 : 0;
+    widths = widths.map(function (w) { return w.map(function (x) { return x ? Math.max(x - 2 * saIn, x / 4) : nominal; }); });
     var W = 0;
     widths.forEach(function (w) { var s = 0; w.forEach(function (x) { s += x; }); if (s > W) W = s; });
     var RH = W / Math.max(6, rows.length * 1.1);
@@ -1005,7 +1045,7 @@
         var rect = document.createElementNS(NS, 'rect');
         rect.setAttribute('x', x); rect.setAttribute('y', ri * RH);
         rect.setAttribute('width', w); rect.setAttribute('height', RH);
-        rect.setAttribute('class', 'swx-cell');
+        rect.setAttribute('class', 'swx-cell' + (unknownAt[ri][ci] ? ' swx-cell-unknown' : ''));
         if (idx >= 0 && colours[idx]) rect.style.fill = colours[idx];
         g.appendChild(rect);
         if (w > RH * 0.6) {
@@ -1022,7 +1062,10 @@
       svg.appendChild(g);
     });
     stage.appendChild(svg);
-    note.textContent = 'Drawn from the rows the pattern lists in words (' + plural(rows.length, 'row') + ', cell widths from its sizes). ' +
+    var cutWords = Object.keys(fromCut).map(function (L) { return L + ' (' + inchText(fromCut[L]) + ' wide)'; });
+    note.textContent = 'Drawn from the rows the pattern lists in words (' + plural(rows.length, 'row') + ', cell widths from its cut sizes' + (d.seamAllowance && d.seamAllowance.mm ? ' less the seam allowances' : '') +
+      (cutWords.length ? '; ' + cutWords.join(', ') + ' from the cutting list, since the row list gives no size' : '') + '). ' +
+      (unknown ? plural(unknown, 'piece') + ' with no size anywhere ' + (unknown === 1 ? 'is' : 'are') + ' drawn dashed and narrow: the real width is not known. ' : '') +
       '≈ The rows light up in order as you go; the pattern does not say which step makes which row.' +
       (Object.keys(colours).length ? '' : ' Set fabric colours to see it in your fabrics.');
   }
@@ -1469,7 +1512,9 @@
       a.appendChild(el('span', 'swx-sub', ' of ' + l.printedWidth + ' wide'));
     });
     n.appendChild(a);
-    n.setAttribute('aria-label', g.name + ': ' + altWords(g) + '. Buy one, not both.');
+    var gu = g.lines.filter(function (l) { return l.unsure; })[0];
+    if (gu) { n.classList.add('is-unsure'); n.appendChild(el('p', 'field-hint swx-unsure-why', '? Not sure · ' + gu.unsure)); }
+    n.setAttribute('aria-label', g.name + ': ' + altWords(g) + '. Buy one, not both.' + (gu ? ' Not sure: ' + gu.unsure : ''));
     return n;
   }
   /** The shopping list says the same "or" (never both widths as two things to buy). */
@@ -1486,7 +1531,8 @@
               placed[g.key] = true;
               out.push({ section: 'fabric', text: g.name + (size ? ' (size ' + size + ')' : '') + ': ' +
                 g.lines.map(function (l) { return l.amount.text + ' of ' + l.printedWidth + ' wide'; }).join(' OR ') + ' (buy one)',
-                have: false, id: null, page: null, why: null });
+                have: false, id: null, page: null, why: null,
+                unsure: (g.lines.filter(function (l) { return l.unsure; })[0] || {}).unsure || it.unsure || '' });
             }
             return;
           }
@@ -1510,6 +1556,7 @@
     if (l.printedWidth && opts.width) a.appendChild(el('span', 'swx-sub', ' · the pattern’s figure for ' + l.printedWidth + ' fabric'));
     n.appendChild(a);
     if (l.why) n.appendChild(el('p', 'field-hint', l.why));
+    if (l.unsure) { n.classList.add('is-unsure'); n.appendChild(el('p', 'field-hint swx-unsure-why', '? Not sure · ' + l.unsure)); }
     if (l.shrink && l.shrink.amount) {
       var s = el('p', 'swx-result');
       s.appendChild(document.createTextNode('With ' + l.shrink.pct + '% shrinkage: '));
@@ -1581,7 +1628,24 @@
         var sub = [];
         if (all && it.fromNames && it.fromNames.length) sub.push(it.fromNames.join(', '));
         if (it.page) sub.push(pageText(it.page));
+        // sew-engine wave M §4: a fabric or notion line the engine doubts says why (fabric advice, cut-off
+        // text). Several in a row with one reason (Belle's 12 lines of fabric advice): the reason once, above them.
+        if (it.unsure) {
+          n.classList.add('is-unsure');
+          var ri = rows.indexOf(it);
+          var prevSame = ri > 0 && rows[ri - 1].unsure === it.unsure;
+          var nextSame = ri < rows.length - 1 && rows[ri + 1].unsure === it.unsure;
+          if (!prevSame && nextSame) {
+            var runN = 0;
+            for (var rj = ri; rj < rows.length && rows[rj].unsure === it.unsure; rj++) runN++;
+            list.appendChild(el('div', 'swx-unsure-head', '? Not sure, the next ' + runN + ': ' + it.unsure));
+          }
+          if (prevSame || nextSame) { sub.push('? not sure (see above)'); n.setAttribute('aria-description', 'Not sure: ' + it.unsure); }
+          else sub.push('? not sure · ' + it.unsure);
+        }
         if (sub.length) m.appendChild(el('span', 'swx-sub', sub.join(' · ')));
+        var A5 = app(), sbn = A5 && A5.brandNote ? A5.brandNote(it.text) : '';
+        if (sbn) m.appendChild(el('span', 'swx-sub swx-brand-note', sbn));
         n.appendChild(m);
         list.appendChild(n);
       });
@@ -1609,7 +1673,7 @@
       var rows = items.filter(function (it) { return (it.section || 'other') === k && !it.have; });
       if (!rows.length) return;
       out.push('', SECTION_NAMES[k]);
-      rows.forEach(function (it) { out.push('- ' + it.text); });
+      rows.forEach(function (it) { out.push('- ' + it.text + (it.unsure ? ' (not sure: check the pattern)' : '')); });
     });
     return out.join('\n');
   }

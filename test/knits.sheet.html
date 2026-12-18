@@ -50,7 +50,8 @@ async function viaSheet(w, name, opts) {
   dt.items.add(new w.File([blob], name, { type: 'application/pdf' }));
   input.files = dt.files;
   input.dispatchEvent(new w.Event('change', { bubbles: true }));
-  await until(function () { return sheet.querySelector('.size-chip') || sheet.querySelector('.pdf-error, .drop-error'); }, 120000);
+  if (opts.noSize) await until(function () { var rl = sheet.querySelector('.dz-result:not(.dz-empty)'); return (rl && !rl.hidden && /What it found/.test(tx(rl))) || sheet.querySelector('.pdf-error, .drop-error'); }, 120000), await sleep(800);
+  else   await until(function () { return sheet.querySelector('.size-chip') || sheet.querySelector('.pdf-error, .drop-error'); }, 120000);
   // (a book: let it finish reading every page before the tab is picked)
   await until(function () { return !/still reading/i.test(tx(sheet.querySelector('.new-pdf'))); }, 120000);
   if (opts.pattern) {
@@ -60,7 +61,7 @@ async function viaSheet(w, name, opts) {
   }
   if (opts.sizeText) {
     var chip = Array.prototype.filter.call(sheet.querySelectorAll('.size-chip'), function (c) { return tx(c) === opts.sizeText; })[0];
-    if (!chip) { ok(false, name + ': a size chip ' + opts.sizeText); return null; }
+    if (!chip) { ok(false, name + ': a size chip ' + opts.sizeText, JSON.stringify(Array.prototype.map.call(sheet.querySelectorAll('.size-chip'), tx))); return null; }
     chip.click(); await sleep(400);
   }
   var save = Array.prototype.filter.call(sheet.querySelectorAll('button'), function (b) { return tx(b) === 'Save'; });
@@ -118,6 +119,72 @@ async function run(w) {
   else {
     var body = partOf(S, p, /^Body$/);
     ok(body && S.linesFor(body).some(function (l) { return l && /Change to smaller circular/.test(l.leadNote || ''); }), 'Body: the needle change leads the first rib round');
+  }
+  // wave M (knit-engine): knit-ux's walk of the colour yoke, through the real sheet
+  group('Cascade colour yoke 42" (knit-ux walk: rib 1-1/2", the yoke a part, sleeve rounds, counts)');
+  p = await viaSheet(w, 'knit-cascade-color-yoke.pdf', { sizeText: '42"' });
+  if (!p) skip('knit-cascade-color-yoke.pdf');
+  else {
+    var rb2 = partOf(S, p, /^Ribbing 2$/), u2 = rb2 ? S.untilInfo(rb2, 3) : null;
+    ok(u2 && u2.value === 1.5, '"1-1/2"" is 1.5 in (was ½)', JSON.stringify(u2 && u2.value));
+    var yk = partOf(S, p, /^Yoke$/);
+    ok(yk && S.targetFor(yk, 1) === 310 && !/^Start with/m.test(yk.patternText), 'the yoke is its own part, 310 sts at the join');
+    eq(yk && [4, 6, 8].map(function (n) { return S.targetFor(yk, n); }), [294, 286, 278], 'raglan rounds 294, 286, 278');
+    var lsb = partOf(S, p, /^Lower Sleeve Border$/);
+    eq(lsb && [S.targetFor(lsb, 1), S.targetFor(lsb, 10)], [48, 50], 'Lower Sleeve Border starts on 48; the inc round is round 10');
+    var sab = partOf(S, p, /^Sleeve Above Border$/);
+    eq(sab && [S.targetFor(sab, 8), S.targetFor(sab, 64)], [54, 70], 'Sleeve Above Border increase schedule 52 -> 70 by round 64');
+    var lfC = partOf(S, p, /^Lower Body Border$/);
+    eq(lfC && [S.targetFor(lfC, 1), S.targetFor(lfC, 17)], [210, 210], 'Lower Body Border round 1 and the "K 1 rnd, dec" round 17: 210');
+  }
+  group('Saddle cardigan 40" and Red Heart hat Medium (knit-ux walk: stitch patterns are no parts; wrong counts gone)');
+  p = await viaSheet(w, 'knit-cascade-saddle-cardigan.pdf', { sizeText: '40"' });
+  if (!p) skip('knit-cascade-saddle-cardigan.pdf');
+  else {
+    var Pz = S.project(p.id);
+    eq(Pz.parts[0].name, 'Back', 'the project opens on Back, not "Part 1" (Pattern Stitch)');
+    var slz = partOf(S, p, /^Sleeves$/);
+    // (round 3: the increases are counted rows - row 1 on the 37 cast on, 71 at row 85)
+    eq(slz && [S.targetFor(slz, 1), S.targetFor(slz, 5), S.targetFor(slz, 85)], [37, 39, 71], 'Sleeves 40": the increase schedule is rows 1-85, 37 to 71 (row 1 said 71, then it was one step before row 1)');
+    var bkz = partOf(S, p, /^Back$/), lfz = partOf(S, p, /^Left Front$/);
+    var sbz = bkz ? S.stretchList(bkz)[0] : null;
+    eq([sbz && sbz.line && sbz.line.stretch && sbz.line.stretch.count, lfz && (S.stretchInfo(lfz, 1) || {}).count], [77, 46], 'Back\'s 15" stretch on 77, the Left Front\'s 4" stretch on 46 (no count before)');
+  }
+  p = await viaSheet(w, 'knit-redheart-fair-isle-hat.pdf', { sizeText: 'Medium' });
+  if (!p) skip('knit-redheart-fair-isle-hat.pdf');
+  else {
+    var Ph = S.project(p.id);
+    eq([Ph.parts[0].name, S.targetFor(Ph.parts[0], 1)], ['Hat', 74], 'the hat first (no Stockinette part), row 1 on the 74 cast on');
+    var hcz = partOf(S, p, /^Hat \(continued\)$/);
+    eq(hcz && [S.targetFor(hcz, 1), S.targetFor(hcz, 2)], [74, 74], 'round 3: Hat (continued) rows 1-2 carry the 74 on (it said "count unknown?")');
+  }
+  // wave M (knit-engine, Knitting 3): the Japanese lace shawl through the real sheet
+  group('Japanese lace shawl (Knitting 3: opens on the cast-on, border row k of 18, the order of the diamonds)');
+  p = await viaSheet(w, 'knit-cascade-japanese-lace-shawl.pdf', { noSize: true });
+  if (!p) skip('knit-cascade-japanese-lace-shawl.pdf');
+  else {
+    var P = S.project(p.id), names = P.parts.map(function (q) { return q.name; });
+    var act = P.parts.filter(function (q) { return q.id === P.activePartId; })[0];
+    eq([names[0], act && act.name], ['Border', 'Border'], 'the project opens on the Border, the part with the cast-on (it opened on "Part 1", Diamond One)');
+    ok(!names.some(function (n) { return /diamond/i.test(n); }) && names.length === 2, 'the stitch patterns (Beginning Border, Diamond One, Diamond Two) are not parts to knit', JSON.stringify(names));
+    var bd = partOf(S, p, /^Border$/), bdy = P.parts[1];
+    var li3 = bd ? S.lineInfo(bd, 3) : null;
+    eq(li3 && [li3.k, li3.n, li3.pattern], [3, 18, 'Beginning Border'], 'Border row 3: row 3 of 18 of the Border Pattern (it said only "Continue to follow Border Pattern ...")');
+    if (bd) S.jumpToRow(p.id, bd.id, 3);
+    var ci3 = bd ? S.chartInfo(S.part(S.project(p.id), bd.id)) : null;
+    ok(ci3 && ci3.row === 3 && ci3.of === 18 && /yo/i.test(ci3.text || ''), 'Border row 3: the chart chip "3 of 18" with the row\'s own words', JSON.stringify(ci3 && [ci3.name, ci3.row, ci3.of, ci3.text]));
+    // (round 3) the words the page prints win over the app's reading of a chart of the same name
+    if (bdy) S.jumpToRow(p.id, bdy.id, 3);
+    var cd3 = bdy ? S.chartInfo(S.part(S.project(p.id), bdy.id)) : null;
+    eq([ci3 && ci3.textSource, cd3 && cd3.textSource], ['pattern', 'pattern'], 'round 3: Border row 3 and Diamond One row 3 show the printed words (textSource "pattern"; was "chart" on this path)');
+    var co0 = bd ? S.linesFor(bd).filter(function (l) { return l && l.kind === 'setup'; })[0] : null;
+    ok(co0 && /Begin Border Pattern\.$/.test(co0.text), 'round 3: the cast-on step reads to "Begin Border Pattern."', co0 && co0.text);
+    eq(bd && [S.targetFor(bd, 17), S.targetFor(bd, 18), S.part(S.project(p.id), bd.id).targetRows], [114, 108, 18], 'Border: 114 sts to row 17, 108 on row 18 (the decrease), 18 rows');
+    ok(bdy && /^Start with 108 sts\./m.test(bdy.patternText), 'the diamonds part starts on 108 (it said 114)', bdy && bdy.patternText.slice(0, 40));
+    var at = function (r) { var x = S.lineInfo(bdy, r); return x ? [x.pattern, x.k, x.n, x.cycle, x.of] : null; };
+    eq([at(3), at(29), at(57), at(97), at(249)], [['Diamond One', 3, 28, 1, 2], ['Diamond One', 1, 28, 2, 2], ['Diamond Two', 1, 20, 1, 2], ['Diamond One', 1, 28, 1, 2], ['Beginning Border', 1, 18, 1, 1]],
+      'the order: Diamond One twice (rows 1-2 printed), Two twice, One twice, Two twice, One twice, then the border');
+    eq(bdy && [S.targetFor(bdy, 248), S.targetFor(bdy, 249), S.part(S.project(p.id), bdy.id).targetRows], [108, 114, 267], 'diamonds on 108; border row 1 increases to 114; 266 knitted rows (6 x 28 + 4 x 20 + 18) and the printed bind-off as row 267 (wave M round 5)');
   }
 }
 

@@ -2247,8 +2247,14 @@
           if (docSizes) popts.sizes = docSizes.slice();
           // wave L (crochet-engine): crochet reads "Size Small:" blocks by the project's size names
           else if (craft === DEFAULT_CRAFT) {
+            popts.counter = true; // wave M: the counter's counts (slip stitches the pattern says not to count)
             var cpj = projectOfPart(prt);
             if (cpj && Array.isArray(cpj.sizes) && cpj.sizes.length >= 2) popts.sizes = cpj.sizes.map(String);
+            // wave M (crochet-engine): the garment length the maker picked (a second list)
+            if (cpj && Array.isArray(cpj.lengths) && cpj.lengths.length >= 2 && typeof cpj.lengthPick === 'number') {
+              popts.lengthCount = cpj.lengths.length;
+              popts.lengthPick = cpj.lengthPick;
+            }
           }
           // wave L (knit-engine): the count the part starts on, read from the
           // whole document at import (Part.startCounts, one per size)
@@ -2256,6 +2262,7 @@
           if (craft === 'knitting' && Array.isArray(prt.joinStarts) && prt.joinStarts[size]) popts.joinStarts = prt.joinStarts[size];
           var out = api.parse(text, popts);
           if (Array.isArray(out)) lines = out;
+          if (craft === DEFAULT_CRAFT) crochetSetupCounted(lines, text);
           // wave L (knit-engine, tester W2): a part the reader offers as its
           // text (`unread`) is never counted from the one row it could number
           // (Red Heart Right Front opened on the shoulder bind-off): every row
@@ -2263,6 +2270,12 @@
           if (craft === 'knitting' && prt.unread === true) {
             lines.forEach(function (l) {
               if (!l || (l.kind !== 'row' && l.kind !== 'repeat')) return;
+              // (wave M round 3) rows the reader proved from the sentences ("Increase 1 st
+              // at each end of the 5th row and every following 5 row, 16 times. 71 sts.";
+              // "BO 7 sts at beginning of next 2 rows."): counted rows, with their counts
+              if (l.proseRows === true && l.kind === 'row' && l.row >= 1) return;
+              // (wave M: the length it read is kept aside, for "from beginning" later)
+              if (l.until && l.until.kind === 'length') l.untilRead = l.until;
               l.kind = 'note'; l.row = null; l.rowEnd = null; l.rowList = null; l.repeatOf = null; l.repeatFrom = null; l.repeatTo = null;
               l.repeatRows = null; l.count = null; l.stretch = null; l.until = null; l.notSure = true;
             });
@@ -2511,6 +2524,10 @@
             // Wave G: the size group's name ("Keyring" / "Medium" / "Big"),
             // null when the document has one size
             sec.group = normalizeGroupName(s && s.group);
+            // wave M (crochet-engine): the design of a book of patterns this section is from
+            if (s && s.design && typeof s.design.name === 'string' && s.design.name) {
+              sec.design = { name: s.design.name.slice(0, 80), index: clampInt(s.design.index, 0, 99, 0) };
+            }
             // wave H (knit-qa-2): the gauge lines the knitting reader carries for a group
             if (s && Array.isArray(s.gaugeLines) && s.gaugeLines.length) sec.gaugeLines = s.gaugeLines.slice(0, 6).map(String);
             return sec;
@@ -2663,6 +2680,12 @@
     }
     var lines = parseLoose(text, popts, craft);
     if (!lines.length) return null;
+    if (craftKeyOf(craft) === DEFAULT_CRAFT) {
+      crochetSetupCounted(lines, text);   // wave M (crochet-engine)
+      // (round 4: "Repeat Rows 2-3 around the sleeve edge" has no last row - the
+      // import sheet said "3 rows · target 3" for the Wheat cuff)
+      if (lines.some(function (l) { return l && !l.consumed && l.stretch && l.stretch.open && l.stretch.ends && l.stretch.ends.kind === 'around'; })) return null;
+    }
     // wave H (knit-qa): a knitting piece is a target only when every row of
     // it is counted. "Knit even until work measures 2½"" is rows nobody can
     // number without a gauge (the chip says "≈"), and a section whose own
@@ -3064,7 +3087,25 @@
     if (!prt) return null;
     // wave H: a short row is counted to the turn, not to a row total
     if (knitInShortRows(prt)) return null;
+    // (wave M round 4, knitter tester #11: saddle Back) a part told in sentences,
+    // not yet on row 1: the sentences before row 1 are worked first, and when one
+    // of them shapes ("Increase 1 st at each side ...") row 1's 77 is not what is
+    // on the needle during the cast-on and garter rows (75) - no count, not 77
+    if (prt.unread === true && isKnitPart(prt) && !(prt.row >= 1) && knitShapesBeforeRow1(prt)) return null;
     return targetFor(prt, repeatInfo(prt).patternRow);
+  }
+
+  /** wave M round 4: a sentence before row 1 that adds or takes away stitches. */
+  function knitShapesBeforeRow1(prt) {
+    var ls = linesFor(prt);
+    for (var i = 0; i < ls.length; i++) {
+      var l = ls[i];
+      if (!l || l.consumed) continue;
+      if (l.row >= 1) return false;
+      if (l.kind === 'note' && /\b(?:inc(?:rease)?s?|dec(?:rease)?s?|bind\s+off|bo|cast\s+off|k2tog|ssk|m1)\b/i.test(str(l.text, '')) &&
+          !/^\s*(?:co|cast\s+on)\b/i.test(str(l.text, ''))) return true;
+    }
+    return false;
   }
 
   /** { value, computed } — computed targets are shown as "≈ 24". */
@@ -4193,7 +4234,8 @@
     var src = g && g.source ? String(g.source) : '';
     var pref = (craftSettings(craft) || {}).unit === 'in' ? 'in' : 'cm';
     var cmAt = src.search(/\b10\s*cm\b/i);
-    var inAt = src.search(/\b4\s*(?:"|''|in\b|inch)/i);
+    // wave M: "= 4 ins [10 cm]" (Patons) is printed in inches too
+    var inAt = src.search(/\b4\s*(?:"|''|ins?\b|inch)/i);
     var printed = cmAt >= 0 && (inAt < 0 || cmAt < inAt) ? 'cm' : (inAt >= 0 ? 'in' : pref);
     return {
       sts: hasG ? round1(printed === 'in' ? g.stsPer4in : g.stsPer10cm) : null,
@@ -4494,6 +4536,10 @@
       var makeCount = clampInt(sec.makeCount, 1, 99, 1);
       var key = sectionImportKey(name, text, knitImport);
       var secGroup = normalizeGroupName(sec.group);
+      // wave M (crochet-engine): an ebook's designs each have their "Border": a
+      // part of one design never takes another design's text in the same import
+      var bookSec = !knitImport && sec.design && sec.design.name ? String(sec.design.name) : null;
+      if (bookSec && name && takenNow.some(function (tp) { return tp.name.toLowerCase() === name.toLowerCase(); })) name = sectionLabel(sec);
       if (secGroup && keepGroups && !keepGroups[secGroup]) continue;
       if (secGroup && importedGroups.indexOf(secGroup) < 0) importedGroups.push(secGroup);
       var existing = null;
@@ -4503,7 +4549,7 @@
       // within the section's own size)
       if (key) {
         for (j = 0; j < proj.parts.length; j++) {
-          if (proj.parts[j].importKey && proj.parts[j].importKey === key && !(knitImport && takenNow.indexOf(proj.parts[j]) >= 0) &&
+          if (proj.parts[j].importKey && proj.parts[j].importKey === key && !((knitImport || bookSec) && takenNow.indexOf(proj.parts[j]) >= 0) &&
               (proj.parts[j].group || null) === secGroup) {
             existing = proj.parts[j];
             break;
@@ -4512,7 +4558,7 @@
       }
       if (!existing && name) {
         for (j = 0; j < proj.parts.length; j++) {
-          if (proj.parts[j].name.toLowerCase() === name.toLowerCase() && !(knitImport && takenNow.indexOf(proj.parts[j]) >= 0) &&
+          if (proj.parts[j].name.toLowerCase() === name.toLowerCase() && !((knitImport || bookSec) && takenNow.indexOf(proj.parts[j]) >= 0) &&
               (proj.parts[j].group || null) === secGroup) {
             existing = proj.parts[j];
             break;
@@ -7347,6 +7393,8 @@
         // knit-3d-2: an unknown knitted row drawn at the count it carried (or none)
         if (knitUnknown && (knitCarried || !count)) roundRec.countless = true;
         if (knit && line) knitRoundFields(roundRec, line);
+        // wave M (diagram-3d): a crochet round turned and worked in rows (the bee's wing) is drawn open
+        if (!knit && mode === 'rounds' && rowWorkMode(prt, row, proj) === 'rows') roundRec.workedIn = 'rows';
         // wave H (knit-qa): a flat stretch inside a piece knitted in the
         // round takes its side by parity from the last stated tag — the
         // sock's "Rows 59-88: Rep Rows 57-58" states none, so 30 of its 32
@@ -8171,6 +8219,14 @@
       var base = nm.replace(/\s*\(continued(?:\s+\d+)?\)\s*$/i, '').replace(/\s+\d+$/, '').trim();
       var piece = null, role = null;
       if (/\(continued/i.test(nm) && base) { piece = base; role = knitRoleOfName(base); }
+      // (wave M, knit-ux walk) "Ribbing" / "Lower Body Border" / "Sleeve Above
+      // Border" after "Body" / "Sleeves" (Cascade colour yoke): sections of that
+      // piece, worked on from its cast-on, not pieces of their own
+      else if (lastPiece[g] && (/^(?:rib(?:bing)?|welt|hem|border|lower\s+[a-z]+\s+border|[a-z]+\s+(?:above|below|after)\s+(?:the\s+)?(?:border|rib(?:bing)?|cuff))(?:\s+\d+)?$/i.test(nm)) &&
+               !/\bneck/i.test(nm) && (!knitRoleOfName(nm) || knitRoleOfName(nm) === lastPiece[g].role ||
+               (/^lower\s+([a-z]+)\s+border$/i.test(nm) && knitRoleOfName(nm.replace(/^lower\s+|\s+border$/gi, '')) === lastPiece[g].role))) {
+        piece = lastPiece[g].name; role = lastPiece[g].role;
+      }
       else if (KNIT_SUBPART_RE.test(nm) && !knitRoleOfName(nm.replace(KNIT_SUBPART_RE, '')) && lastPiece[g]) {
         // "Shape Neck" right after the Front's parts: a section of the Front
         piece = lastPiece[g].name; role = lastPiece[g].role;
@@ -8602,6 +8658,8 @@
   /** A line the knitter ends by measuring (or by counting what is left). */
   function knitIsStretch(l) {
     if (!l || typeof l !== 'object' || l.shortRow) return false;
+    // (wave M) a schedule the reader worked out row by row is no open stretch
+    if (l.schedule && l.countsComputed && l.rowEnd > l.row) return false;
     // "CO 124 sts … Work in rib for 3/4"": the cast-on first, then the stretch (knit-parse §9)
     // (audit: a set-up line that IS the stretch, "Work 2½" in Twisted Ribbing …", is one too)
     if (l.kind === 'setup' && l.stretch && typeof l.stretch === 'object' && !l.stretch.key && l.stretch.open !== false) return true;
@@ -8643,6 +8701,10 @@
     }
     if (l.kind === 'note' && !(l.chart && typeof l.chart === 'object')) return null;
     if (knitLineStart(l) >= 1 || l.row === 0) return null;
+    // wave M (knit-engine, Knitting 3): the order named patterns are worked in
+    // ("Repeat Diamond Pattern One Twice, then ..."): one block, their rows in turn
+    var sq = knitChartSeqOf(l);
+    if (sq) return { rows: sq.rows, chart: { name: sq.segs[0].name, row: sq.segs[0].row, rowEnd: sq.segs[0].rowEnd }, seq: sq.segs };
     var t = str(l.text, '');
     var c = l.chart && typeof l.chart === 'object' ? knitChartPos(l) : null;
     if (c && c.row >= 1 && c.rowEnd > c.row && c.rowEnd - c.row < 400 && !/\bfor\s+(?:rows?|rnds?|rounds?)\s+\d/i.test(t)) {
@@ -8663,6 +8725,43 @@
     var u = untilOf(l);
     if (u && u.kind === 'rows' && u.value >= 1 && u.value < 400 && !/^\s*(?:[^:]{0,30}:\s*)?rep/i.test(t)) {
       return { rows: Math.round(u.value), chart: null };
+    }
+    return null;
+  }
+
+  /**
+   * wave M (knit-engine, Knitting 3): `Line.chartSeq` from the reader, checked:
+   * { rows, segs: [{ name, row, rowEnd, times, count, step, rows, at }] } with
+   * `at` = the segment's first row counted from 0 in the block; null when absent
+   * or unusable.
+   */
+  function knitChartSeqOf(l) {
+    if (!l || !Array.isArray(l.chartSeq) || !l.chartSeq.length || l.chartSeq.length > 40) return null;
+    var segs = [], at = 0;
+    for (var i = 0; i < l.chartSeq.length; i++) {
+      var s = l.chartSeq[i];
+      if (!s || !(s.row >= 1) || !(s.rowEnd >= s.row) || s.rowEnd > 400) return null;
+      var times = s.times >= 2 ? Math.min(40, Math.floor(s.times)) : 1;
+      var n = (Math.floor(s.rowEnd) - Math.floor(s.row) + 1) * times;
+      segs.push({ name: str(s.name, 'Chart'), row: Math.floor(s.row), rowEnd: Math.floor(s.rowEnd), times: times,
+        count: usableCount(s.count), step: s.step >= 1 ? Math.floor(s.step) : i + 1, rows: n, at: at,
+        passFrom: s.passFrom >= 1 ? Math.floor(s.passFrom) : 1, passes: s.passes >= 1 ? Math.floor(s.passes) : times });
+      at += n;
+    }
+    return at >= 1 && at < 2000 ? { rows: at, segs: segs } : null;
+  }
+
+  /** The segment of a chart sequence block row `r` (part numbering) is in: { seg, k (chart row), pass, passes } or null. */
+  function knitSeqAt(l, r) {
+    var segs = l && l.chartSeqAt;
+    if (!Array.isArray(segs) || !(l.row >= 1) || !(r >= l.row)) return null;
+    var off = r - l.row;
+    for (var i = 0; i < segs.length; i++) {
+      var s = segs[i];
+      if (off >= s.at && off < s.at + s.rows) {
+        var span = s.rowEnd - s.row + 1, q = off - s.at;
+        return { seg: s, index: i, k: s.row + (q % span), of: s.rowEnd, pass: s.passFrom + Math.floor(q / span), passes: s.passes };
+      }
     }
     return null;
   }
@@ -8778,7 +8877,9 @@
       if (list[i].block) { sig += list[i].key + (list[i].block.chart ? knitChartKey(knitPhaseMemo[prt.id] && knitPhaseMemo[prt.id].proj) : '') + ';'; continue; }
       var rec = ends ? ends[list[i].key] : null;
       if (rec && typeof rec.rows === 'number') { sig += list[i].key + '=' + rec.rows + (rec.planned ? 'p' : '') + ';'; continue; }
-      sig += list[i].key + '@' + ((prt.row || 0) + 1) + ';';
+      // (wave M, knit-engine: Knitting 6) an open stretch no longer depends on
+      // the row being worked (`openEnd`), so a tap inside it keeps the entry
+      sig += list[i].key + '@open;';
       break;
     }
     if (entry.phased && entry.phased.sig === sig) return entry.phased.entry;
@@ -8906,7 +9007,6 @@
 
   function knitBuildPhased(prt, entry, list, ends) {
     var lines = entry.lines;
-    var W = (prt.row || 0) + 1;
     var segs = [], stretchAt = {};
     var eff = 0, pc = 0, open = null, i;
     for (i = 0; i < list.length; i++) {
@@ -8957,7 +9057,32 @@
         c.repeatOf = null; c.repeatFrom = null; c.repeatTo = null; c.repeatRows = null;
         var run0 = knitRunningCount(lines, i);
         c.counts = null; c.countsFrom = null;
-        if (st.block.chart) {
+        if (st.block.seq) {
+          // wave M (knit-engine, Knitting 3): named patterns worked in turn;
+          // `chartSeqAt` places each in the block (knitSeqAt). Every row of
+          // them keeps its stitches (the reader checked each row's printed
+          // count), so the count before carries on, or the one a segment
+          // starts on ("for a total of 114 stitches on Row 1")
+          c.chart = { name: st.block.chart.name, row: st.block.chart.row, rowEnd: st.block.chart.rowEnd };
+          c.chartSeqAt = st.block.seq.map(function (sg) {
+            var o = {};
+            for (var sk2 in sg) if (Object.prototype.hasOwnProperty.call(sg, sk2)) o[sk2] = sg[sk2];
+            o.start = st.start + sg.at;
+            o.end = st.start + sg.at + sg.rows - 1;
+            return o;
+          });
+          c.count = null;
+          if (l.blockCount === 'keep') {
+            var runS = usableCount(run0), csq = [];
+            st.block.seq.forEach(function (sg) { if (sg.count) runS = sg.count; for (var q0 = 0; q0 < sg.rows; q0++) csq.push(runS || null); });
+            if (csq.some(function (x) { return x !== null; })) {
+              c.counts = csq; c.countsFrom = st.start;
+              c.count = csq[csq.length - 1];
+              c.countSource = 'computed';
+              c.countWhy = 'worked out by the app: each row of these stitch patterns keeps its stitches, so the count carries on';
+            }
+          }
+        } else if (st.block.chart) {
           c.chart = {};
           for (var ck in l.chart) if (Object.prototype.hasOwnProperty.call(l.chart, ck)) c.chart[ck] = l.chart[ck];
           c.chart.row = st.block.chart.row;
@@ -8977,11 +9102,18 @@
             if (typeof l.count === 'number' && l.count !== c.count) c.chartPrinted = l.count;   // the line's own total disagrees: keep both
           } else if (typeof l.count === 'number' && st.block.rows > 1) {
             // a printed end total and no per-row counts: only the last row has it
+            // (wave M, Knitting 3: the rows of a named pattern that keep their
+            // stitches carry the count before them, `blockCount: 'last'`)
+            var keepC = l.blockCount === 'last' ? usableCount(run0) : null;
             c.counts = [];
-            for (var cr = 0; cr < st.block.rows - 1; cr++) c.counts.push(null);
+            for (var cr = 0; cr < st.block.rows - 1; cr++) c.counts.push(keepC);
             c.counts.push(l.count);
             c.countsFrom = st.start;
             c.count = null;
+            if (keepC) { c.countSource = 'computed'; c.countWhy = 'worked out by the app: the pattern\'s rows keep their stitches until the last, which prints ' + l.count; }
+          } else if (l.blockCount === 'keep' && usableCount(run0)) {
+            c.count = usableCount(run0);
+            c.countSource = 'computed';
           }
         } else if (st.block.shaping) {
           // wave L (knit-engine, E19): the rows of a closed "AT SAME TIME"
@@ -9005,10 +9137,15 @@
         if (st.block.shaping) c.block.shaping = true;
         copies[i] = c;
       } else if (st) {
-        var n0 = st.end === null ? Math.max(st.start, W) : st.end;
+        // (wave M, knit-engine: Knitting 6) an OPEN stretch owns every row from
+        // its start (`openEnd`; lineForRow / targetFor answer them through
+        // `openStretch`): its rowEnd is its start, never the row being worked,
+        // so the entry stays the same across taps inside it
+        var n0 = st.end === null ? st.start : st.end;
         var kept = knitStretchCount(entry, st.s);
         c.row = st.end !== null && st.end < st.start ? null : st.start;
         c.rowEnd = c.row === null ? null : n0;
+        if (st.end === null && c.row !== null) c.openEnd = true; else delete c.openEnd;
         c.rowList = null;
         c.counts = null;
         c.countsFrom = null;
@@ -9173,7 +9310,34 @@
       out.estimate = { rows: ui.targetRow - st.start + 1, end: ui.targetRow, value: ui.value, unit: ui.unit,
         gaugeSource: ui.gaugeSource, fromRow: ui.fromRow, approx: true };
     }
+    // wave M (knit-engine, Knitting 2 / W14): "... ending with a WS row": the
+    // side the stretch must end on, and whether the last row worked is it
+    try { out.endSide = knitStretchWantSide(prt, l); } catch (eE) { out.endSide = null; }
     return out;
+  }
+
+  /**
+   * wave M (knit-engine, Knitting 2): { wanted: 'rs'|'ws', last: row, lastSide:
+   * 'rs'|'ws'|null, ok: true|false|null } for a stretch whose words say which
+   * side it ends on ("until piece measures 6", ending with a WS row"); null when
+   * they do not, or the work is in rounds. `last` is the last row worked (the
+   * counter's row); `ok` null when that row's side is not known.
+   */
+  function knitStretchWantSide(prt, l) {
+    if (!prt || !l || !isKnitPart(prt)) return null;
+    var st = l.stretch && l.stretch.parser ? l.stretch.parser : l.stretch;
+    var want = (st && st.ends && st.ends.endOn) || (l.until && l.until.endOn) || null;
+    if (!want) {
+      var m = /\bending\s+(?:with|on|after)\s+(?:a\s+|an\s+)?(rs|ws|right[\s-]+side|wrong[\s-]+side)\s+(?:row|rnd)\b/i.exec(str(l.text, ''));
+      if (m) want = /^(?:rs|right)/i.test(m[1]) ? 'rs' : 'ws';
+    }
+    if (want !== 'rs' && want !== 'ws') return null;
+    var proj = projectOfPart(prt);
+    var last = prt.row || 0;
+    var ps = last >= 1 ? patternSideAt(prt, last, proj) : null;
+    if (ps && ps.source === 'round') return null;
+    var lastSide = ps && (ps.side === 'rs' || ps.side === 'ws') ? ps.side : null;
+    return { wanted: want, last: last, lastSide: lastSide, ok: lastSide ? lastSide === want : null };
   }
 
   /** Every stretch of the part, in pattern order: [{ key, line, start, end, state }]. */
@@ -9225,6 +9389,19 @@
     for (var k = 0; k < segs.length; k++) {
       var g = segs[k];
       if (base >= g.pFrom && (g.pTo === null || base <= g.pTo)) { mapped = base + g.off; break; }
+    }
+    // (wave M, Knitting 3) the pattern's rows a part works by name right after
+    // the target the import read ("Repeat Diamond Pattern One Twice, then ...")
+    // are the part's too: the target goes to their end
+    if (mapped >= 1) {
+      var grew = true;
+      while (grew) {
+        grew = false;
+        for (var bi = 0; bi < ps.lines.length; bi++) {
+          var bl = ps.lines[bi];
+          if (bl && bl.block && (bl.namedStep || bl.chartSeqAt) && bl.row === mapped + 1 && bl.rowEnd > mapped) { mapped = bl.rowEnd; grew = true; break; }
+        }
+      }
     }
     prt.targetRows = mapped;
   }
@@ -9307,8 +9484,12 @@
       if (h) { h.kind = 'stretchEnd'; h.stretchRows = rows; }
       touch(proj);
       var p2 = part(proj, partId);
-      return { event: 'stretchEnd', key: si.key, start: si.start, end: si.start + rows - 1, rows: rows,
+      var res = { event: 'stretchEnd', key: si.key, start: si.start, end: si.start + rows - 1, rows: rows,
         next: lineForRow(p2, repeatInfo(p2).patternRow) };
+      // (wave M, Knitting 2) ended on the other side than the pattern says
+      // ("ending with a WS row" after a RS row): kept, and said, never blocked
+      if (si.endSide && si.endSide.ok === false) res.wrongSide = { wanted: si.endSide.wanted, got: si.endSide.lastSide, row: si.endSide.last };
+      return res;
     });
   }
 
@@ -9438,10 +9619,18 @@
     var proj = project(projectId);
     if (!proj || !(isKnitProject(proj) || isCrochetPhaseProject(proj))) return false;   // (wave L: crochet too)
     if (!!proj.rowPhases === !!on) return true;
+    // wave M (crochet-engine): an older crochet garment keeps the maker's place
+    var cPlace = null;
+    if (on && isCrochetPhaseProject(proj)) {
+      cPlace = {};
+      proj.parts.forEach(function (p) { try { cPlace[p.id] = crochetPlaceOf(p); } catch (e0) { /* none */ } });
+    }
     snapshot(proj);
+    if (cPlace && undoStack.length) undoStack[undoStack.length - 1].label = 'Switched to the new row rules';
     if (on) proj.rowPhases = true;
     else delete proj.rowPhases;
     knitPhaseMemo = Object.create(null);
+    if (cPlace) { try { crochetKeepPlace(proj, cPlace); } catch (e1) { /* the switch still stands */ } }
     proj.parts.forEach(function (p) {
       if (on) knitSyncTarget(p);
       else if (p.phaseTarget >= 1) { p.targetRows = p.phaseTarget; delete p.phaseTarget; }
@@ -9575,6 +9764,60 @@
    *   n:(number|null), cycle:(number|null), of:(number|null)}|null}
    */
   function lineInfo(prt, rowNumber) {
+    var out = lineInfoBase(prt, rowNumber);
+    // wave M (crochet-engine, round 4): a set of squares in the pattern's colour
+    // orders - which group this piece is, and the round's own colour
+    if (out && !isKnitPart(prt)) {
+      var pc = null;
+      try { pc = pieceColours(prt); } catch (eP) { pc = null; }
+      if (pc) {
+        out.pieceColours = pc;
+        var sh = out.shown, col = pc.colours && rowNumber >= 1 ? pc.colours[rowNumber - 1] : null;
+        if (col && sh && /this round's colour/.test(str(sh.text, ''))) {
+          var cp = {};
+          for (var k in sh) if (Object.prototype.hasOwnProperty.call(sh, k)) cp[k] = sh[k];
+          cp.text = str(sh.text, '').replace(/\b([Ww]ith|[Jj]oin|[Uu]sing) this round's colour\b/, '$1 ' + col);
+          out.shown = cp;
+          out.roundColour = col;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * wave M (crochet-engine, round 4): "Square 1 (Make 7 More): B, C, D, A, A." ...
+   * "Square 10 (Make 4): B, F, E, A, A." printed for a part made N times. When the
+   * printed counts add up to exactly the part's count, the piece being made
+   * decides the group, in the pattern's order:
+   *   { exact: true, label: 'Square 2', k: 1, of: 5, more: false, colours: ['C','D','E','A','A'] }
+   * otherwise { exact: false } (the list is in the pattern: point to it); null
+   * when the part prints no such list.
+   */
+  function pieceColours(prt) {
+    if (!prt || !(prt.makeCount >= 2)) return null;
+    var groups = [], seen = {}, m;
+    // (one per line as printed, or all on the "Colours - ..." line the reader puts first)
+    var re = /\b((?:squares?|motifs?|blocks?|hexagons?|grann(?:y|ies))\s+\d+)\s*\(\s*make\s+(\d+)(\s+more)?\s*\)\s*:\s*([A-Z](?:\s*,\s*[A-Z])+)\s*\./gi;
+    var txt = str(prt.patternText, '');
+    while ((m = re.exec(txt))) {
+      var key = m[1].replace(/\s+/g, ' ').toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      groups.push({ label: m[1].replace(/\s+/g, ' '), n: +m[2], more: !!m[3], colours: m[4].split(/\s*,\s*/) });
+    }
+    if (groups.length < 2) return null;
+    var sum = groups.reduce(function (a, g) { return a + g.n; }, 0);
+    if (sum !== prt.makeCount) return { exact: false };
+    var i = Math.max(0, Math.min(prt.makeCount - 1, prt.piecesDone || 0));
+    for (var g = 0; g < groups.length; g++) {
+      if (i < groups[g].n) return { exact: true, label: groups[g].label, k: i + 1, of: groups[g].n, more: groups[g].more, colours: groups[g].colours.slice() };
+      i -= groups[g].n;
+    }
+    return { exact: false };
+  }
+
+  function lineInfoBase(prt, rowNumber) {
     var l = lineForRow(prt, rowNumber);
     if (!l) return null;
     var out = { line: l, shown: l, via: null, k: null, n: null, cycle: null, of: null, unsure: false };
@@ -9592,9 +9835,41 @@
         return out;
       }
     }
+    // wave M (knit-engine, Knitting 3): rows worked from a named pattern
+    // ("Continue to follow Border Pattern until last Row (Row 18)"; the order
+    // "Repeat Diamond Pattern One Twice, then ..."): row k of N of that
+    // pattern (`pattern`), and which time through it (`cycle` of `of`)
+    if (isKnitPart(prt) && l.block && l.chart && (l.namedStep || l.chartSeqAt) && l.row >= 1 && rowNumber >= l.row && rowNumber <= l.rowEnd) {
+      var sqa = l.chartSeqAt ? knitSeqAt(l, rowNumber) : null;
+      if (sqa) {
+        out.k = sqa.k; out.n = sqa.of; out.pattern = sqa.seg.name; out.cycle = sqa.pass; out.of = sqa.passes;
+        out.step = { index: sqa.index, count: l.chartSeqAt.length };
+      } else if (!l.chartSeqAt) {
+        out.k = l.chart.row + (rowNumber - l.row); out.n = l.namedStep.of || l.chart.rowEnd; out.pattern = l.chart.name;
+      }
+      return out;
+    }
     var src = l.stretch && l.stretch.lead ? l.stretch.lead : l;
     var res = null;
     try { res = knitResolveRepeat(prt, src, rowNumber, 0); } catch (e) { res = null; }
+    // wave M (crochet-engine): "Rep 3rd Rnd 3 times changing colours ..." (each working's yarn)
+    if (!res && !isKnitPart(prt)) {
+      try { res = crochetOrdinalRepeat(prt, src, rowNumber); } catch (eO) { res = null; }
+      if (res) out.colourSwap = res.colourSwap || null;
+    }
+    // wave M: "Rnds 3-6: Repeat Rnd 2 with B, D, F, A." - each round's own colour
+    if (res && !isKnitPart(prt) && !res.colourSwap) {
+      try {
+        var cl = crochetColourList(src, res.shown, rowNumber);
+        if (cl) {
+          res.shown = cl.shown; out.colourSwap = cl.swap;
+          // round 4: one counter a person reads - the counter's own "Rnd 3 · 1 of 4"
+          // (which round of "Rnds 3-6"); no second "repeat 2 of 5" beside it
+          res.k = null; res.n = null; res.cycle = null; res.of = null;
+          out.stretchRound = { k: rowNumber - src.repeatFrom + 1, of: src.repeatTo - src.repeatFrom + 1 };
+        }
+      } catch (eC) { /* as shown */ }
+    }
     if (!res) {
       // wave L (crochet-engine): "Work a further 16 rows even in pat." - the
       // sentence itself, with its row k of N (`span`: N read for this size)
@@ -9631,6 +9906,138 @@
     return { k: row - l.repeatFrom + 1, of: of };
   }
 
+  /**
+   * wave M: "Rep 3rd Rnd 3 times changing from colours A to B alternately"
+   * (the Stylecraft hood motif): one written round, named by its ordinal, worked
+   * again. Its colour sentence decides the yarn of each working; the round's
+   * own "Using B" is swapped for that working's colour in a copy of the line
+   * (`colourSwap`). A colour sentence the store cannot read in full, or one that
+   * disagrees with "ending with A" on the next line, resolves nothing (the
+   * sentence is shown, as before).
+   * -> { shown, k: 1, n: 1, cycle, of } or null
+   */
+  function crochetOrdinalRepeat(prt, l, row) {
+    if (!l || l.kind !== 'repeat' || !Array.isArray(l.repeatOf) || l.repeatOf.length !== 1) return null;
+    var t = str(l.text, '');
+    var m = /\brep(?:eat)?\s+(?:the\s+)?(\d+)(?:st|nd|rd|th)\s+(?:rnd|round|row)\b(?:\s+(\d+)\s+times|\s+(once|twice))?/i.exec(t);
+    if (!m || +m[1] !== l.repeatOf[0]) return null;
+    var from = l.repeatFrom, to = l.repeatTo;
+    if (!(from >= 1) || !(to >= from) || row < from || row > to) return null;
+    var times = to - from + 1;
+    if (m[2] && +m[2] !== times) return null;
+    var ul = lineForRow(prt, l.repeatOf[0]);
+    if (!ul || ul === l) return null;
+    var cycle = row - from + 1, shown = ul, swap = null;
+    if (/\bcolou?rs?\b/i.test(t)) {
+      var cm = /\bchanging\s+(?:from\s+)?colou?rs?\s+([A-Z])\s+(?:to|and)\s+([A-Z])\s+alternately\b/.exec(t);
+      if (!cm) return null;
+      var seq = [cm[1], cm[2]];
+      var want = seq[(cycle - 1) % 2];
+      // "... ending with A." (on the line itself or the note after it) must agree
+      var lines = linesFor(prt), li = lines.indexOf(l), tail = t;
+      if (li >= 0 && lines[li + 1] && lines[li + 1].kind === 'note') tail += ' ' + str(lines[li + 1].text, '');
+      var em = /\bending\s+with\s+([A-Z])\b/.exec(tail);
+      if (em && em[1] !== seq[(times - 1) % 2]) return null;
+      var um = str(ul.text, '').match(/\busing\s+([A-Z])\b/ig);
+      if (!um || um.length !== 1) return null;
+      var have = /\busing\s+([A-Z])\b/i.exec(str(ul.text, ''))[1];
+      if (have !== want) {
+        var copy = {};
+        for (var k in ul) if (Object.prototype.hasOwnProperty.call(ul, k)) copy[k] = ul[k];
+        copy.text = str(ul.text, '').replace(/\b(using)\s+[A-Z]\b/i, '$1 ' + want);
+        shown = copy;
+      }
+      if (have !== want) swap = { from: have, to: want };
+    }
+    return { shown: shown, k: 1, n: 1, cycle: cycle, of: times, colourSwap: swap };
+  }
+
+  /**
+   * wave M: "Repeat Rows 5-8 until there are a total of 25 (29, ...) Rows. This
+   * will be 6 (7, ...) total stitch pattern repeats + the setup row." - the
+   * total the pattern prints counts its setup row, which the counter shows on
+   * its own before row 1: the numbered rows end one sooner (7 x 4 = 28, + the
+   * setup = 29; the Wheat Stitch First Section). Only when the part has a setup
+   * line and the sentence says so. In place on the parsed lines.
+   */
+  function crochetSetupCounted(lines, text) {
+    if (!Array.isArray(lines) || !/\+\s*the\s+setup\s+row\b/i.test(String(text || ''))) return;
+    if (!lines.some(function (l) { return l && !l.consumed && l.kind === 'setup'; })) return;
+    lines.forEach(function (l) {
+      if (!l || l.consumed || l.kind !== 'repeat' || !(l.repeatUntil >= 2) || l.repeatTo !== l.repeatUntil) return;
+      if (!/\btotal\s+of\b/i.test(String(l.text || ''))) return;
+      l.repeatTo = l.repeatUntil - 1;
+      if (l.repeatRows === l.repeatUntil) l.repeatRows = l.repeatTo;
+      l.setupCounted = true;
+    });
+  }
+
+  /**
+   * wave M: "Rnds 3-6: Repeat Rnd 2 with B, D, F, A." (AllFree granny border):
+   * one colour per repeated round, in order; the repeated round's own "join E"
+   * becomes that round's colour in a copy. Only when the list has exactly one
+   * colour per round and the round names exactly one colour.
+   * -> { shown, swap: { from, to } | null } or null
+   */
+  function crochetColourList(l, shown, row) {
+    if (!l || !shown || shown === l || !(l.repeatFrom >= 1) || !(l.repeatTo > l.repeatFrom)) return null;
+    var m = /\b(?:[Rr]ep(?:eat)?|[Ww]ork)\b[^.]*?\bwith\s+((?:[A-Z]\s*,\s*)+(?:and\s+)?[A-Z])\s*\.?\s*$/.exec(str(l.text, ''));
+    if (!m) return null;
+    var cols = m[1].replace(/\band\b/g, ',').split(/\s*,\s*/).filter(Boolean);
+    if (cols.length !== l.repeatTo - l.repeatFrom + 1 || row < l.repeatFrom || row > l.repeatTo) return null;
+    var want = cols[row - l.repeatFrom];
+    var t = str(shown.text, ''), hits = t.match(/\b(?:join|with|using)\s+[A-Z]\b/g);
+    if (!hits || hits.length !== 1) return null;
+    var have = /\b(?:join|with|using)\s+([A-Z])\b/.exec(t)[1];
+    if (have === want) return { shown: shown, swap: null };
+    var copy = {};
+    for (var k in shown) if (Object.prototype.hasOwnProperty.call(shown, k)) copy[k] = shown[k];
+    copy.text = t.replace(/\b(join|with|using)\s+[A-Z]\b/, '$1 ' + want);
+    return { shown: copy, swap: { from: have, to: want } };
+  }
+
+  /**
+   * wave M: why a crochet row has no count, in a maker's words, or null (it
+   * has one, or the app has no reason to give). -> { kind, text }
+   * kind: 'length' (pick a length) | 'size' (the list is not one number per
+   * size) | 'shell' (groups into spaces) | 'per-working' (only each working's
+   * last row is printed) | 'half' (the words stop mid-instruction)
+   */
+  function countBlankWhy(prt, row) {
+    if (!prt) return null;
+    try { if (craftKeyOf(prt) !== DEFAULT_CRAFT) return null; } catch (e) { return null; }
+    var W = typeof row === 'number' ? row : repeatInfo(prt).patternRow;
+    if (targetFor(prt, W)) return null;
+    var l = lineForRow(prt, W);
+    if (!l) return null;
+    var li = null;
+    try { li = lineInfo(prt, W); } catch (e1) { li = null; }
+    var src = li && li.shown && li.shown !== l ? li.shown : l;
+    var proj = projectOfPart(prt);
+    function why(x) {
+      if (x.sizeUnresolved && proj && Array.isArray(proj.lengths) && x.sizes && x.sizes.length === proj.lengths.length && typeof proj.lengthPick !== 'number') {
+        return { kind: 'length', text: 'This number depends on the length you make (' + proj.lengths.join(', ') + '). Pick your length and the count shows.' };
+      }
+      if (x.sizeUnresolved) return { kind: 'size', text: 'The pattern’s list here does not give one number per size, so the app does not guess which is yours.' };
+      if (x.countUnsure === 'shell') return { kind: 'shell', text: 'The pattern prints no count here, and the row works groups into spaces (shells, clusters, chain spaces). The app does not count those without the pattern’s number.' };
+      return null;
+    }
+    if (l.kind === 'repeat' && (l.countsWhy === 'per-working' || l.countsWhy === 'printed-end') && Array.isArray(l.counts) && l.countsFrom >= 1) {
+      var c = l.counts[W - l.countsFrom];
+      if (c === null || c === undefined) {
+        return l.countsWhy === 'per-working'
+          ? { kind: 'per-working', text: 'The pattern prints the count only at the end of each repeat; the rows inside it change by amounts it does not give, so there is no count to vouch for.' }
+          : { kind: 'repeat-end', text: 'The pattern prints the count only after the repeat’s last row, and the rows before it change by amounts it does not give.' };
+      }
+    }
+    var r = why(l) || (src !== l ? why(src) : null);
+    if (r) return r;
+    if (l.kind === 'row' && typeof l.rowDelta !== 'number' && /,\s*$|\b(?:and|in|of|the|to)\s*$/i.test(str(l.text, ''))) {
+      return { kind: 'half', text: 'The pattern’s line breaks off mid-instruction here, so the app does not count it from half a row.' };
+    }
+    return null;
+  }
+
   /** Crochet parts resolve "Rep last 2 rows ..." to the row they mean (lineInfo). */
   function crochetResolves(prt) {
     // (new imports only, like the stretch numbering: an older project reads as it did)
@@ -9641,12 +10048,19 @@
   function crochetNormalizePhases(np, raw) {
     if (!np || !raw || !isCrochetPhaseProject(np)) return;
     if (raw.rowPhases === true) np.rowPhases = true;
+    // wave M: the garment lengths the pattern lists beside its sizes, and the one picked
+    if (Array.isArray(raw.lengths) && raw.lengths.length >= 2 && raw.lengths.length <= 6) {
+      np.lengths = raw.lengths.slice(0, 6).map(function (x) { return str(x, '').slice(0, 24); });
+      if (typeof raw.lengthPick === 'number' && raw.lengthPick >= 0 && raw.lengthPick < np.lengths.length) np.lengthPick = Math.floor(raw.lengthPick);
+    }
     var lg = normalizeGauge(raw.lengthGauge);
     if (lg && !gaugeIsEmpty(lg)) np.lengthGauge = lg;
     var rawParts = Array.isArray(raw.parts) ? raw.parts : [];
     np.parts.forEach(function (prt, i) {
       var rp = rawParts[i] && typeof rawParts[i] === 'object' ? rawParts[i] : {};
       var sts = normalizeStretchEnds(rp.stretches);
+      // wave M: a stretch ended by the switch to the row-phase rules says so
+      if (sts) Object.keys(sts).forEach(function (k) { if (rp.stretches[k] && rp.stretches[k].kept === true) sts[k].kept = true; });
       if (sts) prt.stretches = sts;
       if (typeof rp.phaseTarget === 'number' && rp.phaseTarget >= 1) prt.phaseTarget = clampInt(rp.phaseTarget, 1, 99999, 1);
       if (rp.phaseTargetAuto === true) prt.phaseTargetAuto = true;
@@ -9662,6 +10076,13 @@
    */
   function crochetAfterImport(proj, sections, fullText) {
     if (!proj) return;
+    // wave M: "For 23 (26, 28)", chain ..." beside nine body sizes - the
+    // lengths (a second list); its counts read once the maker picks one
+    if (fullText && !Array.isArray(proj.lengths) && Array.isArray(proj.sizes) && proj.sizes.length >= 2) {
+      var api0 = patternsApi(DEFAULT_CRAFT), ln = null;
+      try { ln = api0 && typeof api0.lengths === 'function' ? api0.lengths(String(fullText), proj.sizes.length) : null; } catch (eL) { ln = null; }
+      if (ln && ln.names && ln.names.length >= 2 && ln.names.length <= 6) proj.lengths = ln.names.slice();
+    }
     // a NEW import (nothing counted on the project yet) numbers its stretches
     // on their own; a project with progress keeps its numbering (⋯ offers the
     // switch, Store.setRowPhases)
@@ -9686,6 +10107,149 @@
       delete lineCache[p.id];
       if (p.targetRows >= 1) delete p.phaseTarget;
       try { knitSyncTarget(p); } catch (e2) { /* keep it */ }
+    });
+  }
+
+  /* ---- wave M (crochet-engine): an older crochet garment opts in to the row-phase rules ---- */
+
+  /** The line the counter shows for the row being worked, and where it sits in the raw parse. */
+  function crochetPlaceOf(prt) {
+    var W = (prt.row || 0) + 1;
+    var l = null;
+    try { l = lineForRow(prt, W); } catch (e) { l = null; }
+    if (!l) return { row: W, line: null, text: null, nth: -1, off: 0 };
+    var raw = lineCache[prt.id] && lineCache[prt.id].lines ? lineCache[prt.id].lines : linesFor(prt);
+    var t = str(l.text, ''), nth = 0, found = -1;
+    for (var i = 0; i < raw.length; i++) {
+      if (!raw[i] || str(raw[i].text, '') !== t) continue;
+      if (raw[i] === l || (raw[i].row === l.row && raw[i].repeatFrom === l.repeatFrom)) { found = nth; break; }
+      nth++;
+    }
+    var s0 = knitLineStart(l);
+    return { row: W, line: l, text: t, nth: found, off: s0 >= 1 && W >= s0 ? W - s0 : 0 };
+  }
+
+  /**
+   * ⋯ "Use the new row rules": what switching this older crochet project would
+   * change, or null (not crochet, already on, or nothing would change).
+   * -> { stretches, repeats, keeps: [{ partId, partName, row, line }] }
+   */
+  function rowPhasesOffer(projectId) {
+    var proj = project(projectId);
+    if (!proj || proj.rowPhases || !isCrochetPhaseProject(proj) || !Array.isArray(proj.parts)) return null;
+    var stretches = 0, repeats = 0, keeps = [];
+    proj.parts.forEach(function (prt) {
+      var lines = [];
+      try { lines = linesFor(prt); } catch (e) { lines = []; }
+      lines.forEach(function (l) {
+        if (!l || l.consumed) return;
+        if (knitIsStretch(l)) stretches++;
+        else if (l.kind === 'repeat' && Array.isArray(l.repeatOf) && l.repeatOf.length && l.repeatFrom >= 1) repeats++;
+      });
+      if (prt.row > 0) {
+        var pl = crochetPlaceOf(prt);
+        keeps.push({ partId: prt.id, partName: str(prt.name, ''), row: prt.row, line: pl.text });
+      }
+    });
+    if (!stretches && !repeats) return null;
+    return { stretches: stretches, repeats: repeats, keeps: keeps };
+  }
+
+  /**
+   * wave M: the garment lengths a crochet pattern lists beside its sizes
+   * ("For 23 (26, 28)", chain ...") and the one picked, or null.
+   * -> { names: ['23"', '26"', '28"'], pick: index | null, unread: n }
+   * `unread`: rows with a printed number the app cannot use until a length is picked.
+   */
+  function lengthChoice(projectId) {
+    var proj = project(projectId);
+    if (!proj || !isCrochetPhaseProject(proj) || !Array.isArray(proj.lengths) || proj.lengths.length < 2) return null;
+    var pick = typeof proj.lengthPick === 'number' ? proj.lengthPick : null, unread = 0;
+    if (pick === null) {
+      proj.parts.forEach(function (prt) {
+        try { linesFor(prt).forEach(function (l) { if (l && !l.consumed && l.sizeUnresolved && l.sizes && l.sizes.length === proj.lengths.length) unread++; }); } catch (e) { /* none */ }
+      });
+    }
+    return { names: proj.lengths.slice(), pick: pick, unread: unread };
+  }
+
+  /** wave M: "Squares Throw · Border" for a section of a book's design (the name alone otherwise). */
+  function sectionLabel(sec) {
+    if (!sec) return '';
+    var n = str(sec.name, '').trim(), d = sec.design && sec.design.name ? str(sec.design.name, '').trim() : '';
+    if (!d) return n;
+    if (!n || n.toLowerCase() === d.toLowerCase()) return d;
+    return d + ' · ' + n;
+  }
+
+  /** Pick the garment length (index into lengthChoice().names, or null to clear). One undo step. */
+  function setProjectLength(projectId, index) {
+    var proj = project(projectId);
+    if (!proj || !Array.isArray(proj.lengths) || proj.lengths.length < 2) return false;
+    var v = typeof index === 'number' && index >= 0 && index < proj.lengths.length ? Math.floor(index) : null;
+    if ((typeof proj.lengthPick === 'number' ? proj.lengthPick : null) === v) return true;
+    snapshot(proj);
+    if (undoStack.length) undoStack[undoStack.length - 1].label = v === null ? 'Cleared the length' : 'Picked the ' + proj.lengths[v] + ' length';
+    if (v === null) delete proj.lengthPick; else proj.lengthPick = v;
+    knitPhaseMemo = Object.create(null);
+    proj.parts.forEach(function (p) { delete lineCache[p.id]; try { knitSyncTarget(p); } catch (e) { /* keep it */ } });
+    touch(proj);
+    return true;
+  }
+
+  /**
+   * setRowPhases(id, true) for crochet, after the flag is set: every stretch the
+   * maker has already worked past (old numbering) ends with the rows the old
+   * numbering gave it (`kept: true`), so the row being worked shows the same
+   * line; anything else that renumbers moves the counter to that line. Also the
+   * pattern's gauge from the parts' text for a stretch's ≈ estimate.
+   * `before`: { partId: crochetPlaceOf(part) } taken while the flag was off.
+   */
+  function crochetKeepPlace(proj, before) {
+    if (!proj || !proj.rowPhases) return;
+    if (!normalizeGauge(proj.lengthGauge)) {
+      var txt = proj.parts.map(function (p) { return str(p.patternText, ''); }).join('\n');
+      var g = null;
+      try { g = /\S/.test(txt) ? readImportGauge(txt, patternsApi(DEFAULT_CRAFT), DEFAULT_CRAFT) : null; } catch (e) { g = null; }
+      if (g && g.rows) { var ng = normalizeGauge(g); if (ng && !gaugeIsEmpty(ng)) proj.lengthGauge = ng; }
+    }
+    proj.parts.forEach(function (prt) {
+      var was = before[prt.id];
+      if (!was || !(prt.row > 0)) return;
+      var raw = lineCache[prt.id];
+      if (!raw || !raw.lines) { partLines(prt); raw = lineCache[prt.id]; }
+      var scan = raw && raw.stretchScan;
+      if (!scan) { try { scan = knitScanStretches(raw.lines); } catch (e) { scan = []; } }
+      var W = was.row;
+      scan.forEach(function (s) {
+        if (s.block || s.nextFirst === null) return;
+        var oldEnd = Math.max(s.nextFirst - 1, knitLineEnd(s.line), s.prevEnd);
+        // done only once the maker has COUNTED a row after it; inside it, before
+        // it or standing on the row just after it (nothing of the next step
+        // counted yet): open / ahead, as a new import
+        if (!(W > oldEnd + 1)) return;
+        if (!prt.stretches || typeof prt.stretches !== 'object') prt.stretches = {};
+        if (prt.stretches[s.key] && typeof prt.stretches[s.key].rows === 'number') return;
+        prt.stretches[s.key] = { rows: oldEnd - s.prevEnd, planned: false, at: now(), kept: true };
+      });
+      knitPhaseMemo = Object.create(null);
+      var now0 = crochetPlaceOf(prt);
+      if (!was.line || now0.text === was.text) return;
+      // renumbered by something else (a block of known length): find the same line again
+      var lines = linesFor(prt), nth = 0;
+      for (var i = 0; i < lines.length; i++) {
+        var l = lines[i];
+        if (!l || str(l.text, '') !== was.text) continue;
+        if (nth++ !== was.nth) continue;
+        var s0 = knitLineStart(l);
+        if (s0 >= 1) {
+          var to = s0 + was.off;
+          prt.row = Math.max(0, to - 1);
+          prt.stitch = 0;
+          trimRowStitches(prt, prt.row);
+        }
+        break;
+      }
     });
   }
 
@@ -10534,6 +11098,9 @@
     if (!out.markers.length) return out;
     var total = null;
     try { total = knitInShortRows(prt) ? null : usableCount(targetFor(prt, repeatInfo(prt).patternRow)); } catch (e2) { total = null; }
+    // (wave M round 6: before row 1 of a part whose steps shape - the saddle Back's
+    // "Increase 1 st at each side" - the count is blank, so the strip says no "makes 77" either)
+    try { if (prt.unread === true && !(prt.row >= 1) && knitShapesBeforeRow1(prt)) total = null; } catch (e3) { /* as read */ }
     out.total = total;
     // markers set on a row of another size: the stitch counts to them are not this row's
     out.shifted = !!(out.basis && total && out.basis !== total);
@@ -11003,6 +11570,9 @@
         if (!l) return null;
         var t = str(l.text, '').replace(/^\s*[^:]{0,40}:\s*/, '').replace(/\s*\(\s*(?:rs|ws)\s*\)\s*\.?\s*/i, ' ').trim();
         var as = /^as\s+(\d+)(?:st|nd|rd|th)\s+(?:to\s+(\d+)(?:st|nd|rd|th)\s+)?rows?\b/i.exec(t);
+        // (wave M, Knitting 3) "Rows 9-14: Repeat rows 3-8." in a named pattern: the row it works again
+        var rp = !as && l.row >= 1 ? /^rep(?:eat)?\s+(?:rows?|rnds?|rounds?)\s+(\d+)\s*[-–‐]\s*(\d+)\s*\.?$/i.exec(t) : null;
+        if (rp && +rp[2] >= +rp[1] && +rp[1] < l.row) { r = +rp[1] + ((r - l.row) % (+rp[2] - +rp[1] + 1)); continue; }
         if (!as) return t || null;
         var from = +as[1];
         r = as[2] && l.row >= 1 ? from + (r - l.row) : from;
@@ -11139,10 +11709,16 @@
           if (s.end !== null && s.start !== null) { maxR = Math.max(maxR, s.end); return; }
           var ui = null;
           try { ui = untilInfo(pp, s.start !== null ? s.start : maxR + 1); } catch (e) { ui = null; }
-          if (ui && ui.rows >= 1) { extra += ui.rows; approx = true; } else okE = false;
+          // (wave M) an estimate that says the row it ends on ("2" from CO": its
+          // numbered rounds are part of it) ends there, not that many rows later
+          if (ui && ui.targetRow >= 1 && ui.fromRow === 0) { maxR = Math.max(maxR, ui.targetRow); approx = true; }
+          else if (ui && ui.rows >= 1) { extra += ui.rows; approx = true; } else okE = false;
         });
         if (!okE) return false;
         n = maxR + extra;
+        // (wave M, knit-ux walk) a part that only casts on ("Body: With size 7
+        // circ needle, CO 192 ...", colour yoke) has worked no rows: nothing to take off
+        if (n === 0 && !(stretchList(pp) || []).length && !linesFor(pp).some(function (l) { return l && l.row >= 1; })) continue;
       }
       if (!(n >= 1)) return false;
       sum += n; from.push(pp.name);
@@ -11205,6 +11781,14 @@
     // Bernat body's 2" of rib said "≈ row 9" when it starts at round 2)
     var stretchOnly = !!u.relative || /\b(?:a\s+)?further\b/i.test(text) ||
       /\b(?:rib(?:bing)?|border|band|hem|cuff|edging|garter\s+(?:st(?:itch)?\s+)?(?:section|border))\s+measures?\b/i.test(text);
+    // (wave M, knit-ux walk: "until rib measures 1-1/2" from CO edge" is from the
+    // cast-on, the rib's numbered rounds included - it said ≈ 13 for ≈ 11)
+    if (stretchOnly && fromRow !== null && isKnitPart(prt) && !u.relative && FROM_START_RE.test(tail)) stretchOnly = false;
+    // (wave M round 3, colour yoke neck: "With MC, work in rnds of k2, P2 rib for
+    // ¾"." after round 62 is ¾" from round 63, not ¾" from the cast-on - which
+    // ended before it began: no estimate at all)
+    if (!stretchOnly && isKnitPart(prt) && fromRow >= 1 && mIdx < 0 && u.kind === 'length' &&
+        /\bfor\s+(?:\d[\d\s\/.,-]*|[¼½¾]|\d+\s*[¼½¾])\s*(?:"|”|in(?:ches)?\b|cm\b)/i.test(text) && !FROM_ANY_RE.test(text)) stretchOnly = true;
     if (!(stretchOnly && fromRow !== null) && (FROM_START_RE.test(tail) || !FROM_ANY_RE.test(tail))) fromRow = 0;
     var out = {
       kind: u.kind === 'rows' ? 'rows' : 'length', value: u.value, unit: u.unit || null,
@@ -11268,6 +11852,51 @@
       } else if (bp === false) {
         // (an earlier part of the piece whose rows are not known: no estimate)
         out.rows = null;
+      }
+    }
+    // wave M (knit-engine, Knitting 9): "When back measures 14" (15, 16)" from
+    // beginning" (Cascade saddle cardigan Back), numbered from row 1 of a part
+    // whose own unnumbered lines before it worked the first inches ("K9 rows.",
+    // "... until piece measures 4" (4, 4.5)" from bottom"): those are already
+    // part of the length. The last such length is taken off; with work before
+    // it that says no length or rows, no estimate.
+    if (out.rows && out.kind === 'length' && fromRow === 0 && isKnitPart(prt) && FROM_START_RE.test(tail) && !out.beforeRows) {
+      var ixO = lines.indexOf(own), preLen = null, preRows = 0, unknownPre = false;
+      for (i = 0; i < ixO; i++) {
+        l = lines[i];
+        if (!l || l.row >= 1 || l.kind === 'header') continue;
+        var ptx = str(l.text, '');
+        // (wave M round 3) "CO35 (37,39) sts with US 9 needles, K9 rows." - a
+        // cast-on and so many rows: those rows, said (saddle Sleeves)
+        var k9 = !untilOf(l) && /^\s*(?:CO|cast\s+on)\s*\d[^.]*[,;]\s*k\s?(\d+)\s+rows?\s*\.?\s*$/i.exec(ptx);
+        if (k9 && +k9[1] >= 1 && +k9[1] < 100) { preRows += +k9[1]; continue; }
+        // rows worked before row 1 that no length or count says ("CO35 sts, K9
+        // rows." inside a note; "Increase ... every following 6 row, 13 times"):
+        // how much of the length they are is not known (Sleeves: no estimate)
+        if (/\bevery\s+(?:following\s+)?\d*(?:st|nd|rd|th)?\s*(?:other\s+)?(?:rows?|rnds?)\b|\b\d+\s+times\b/i.test(ptx) ||
+            (/[,;.]\s*k\s?\d+\s+(?:rows?|rnds?)\b/i.test(ptx) && !untilOf(l))) { unknownPre = true; break; }
+        if (l.kind === 'setup') continue;
+        var pu = untilOf(l) || (l.notSure && l.untilRead) || null;
+        if (!pu) { if (/\bmeasures?\s+\d/i.test(str(l.text, ''))) { unknownPre = true; break; } continue; }
+        if (pu.kind === 'length' && !pu.relative && pu.value > 0) {
+          if ((pu.unit || null) !== (u.unit || null)) { unknownPre = true; break; }
+          preLen = pu.value; preRows = 0;
+        } else if (pu.kind === 'rows' && pu.value >= 1) preRows += pu.value;
+        else { unknownPre = true; break; }
+      }
+      if (unknownPre) out.rows = null;
+      else if (preLen !== null && preLen < u.value) {
+        var gP = gaugeOf(projectOfPart(prt));
+        var leftRows = lengthToRows(gP, u.value - preLen, u.unit, out.gaugeSource === 'swatch' ? 'swatch' : 'pattern');
+        if (leftRows >= 1) {
+          out.beforeRows = out.rows - leftRows;
+          out.rows = Math.max(1, leftRows - preRows);
+          out.beforeWhy = 'less the first ' + preLen + (u.unit === 'cm' ? ' cm' : '"') + ' worked before row 1';
+        }
+      } else if (preLen !== null) out.rows = null;
+      else if (preRows >= 1 && preRows < out.rows) {
+        out.rows -= preRows; out.beforeRows = preRows;
+        out.beforeWhy = 'less the ' + preRows + ' rows worked before row 1';
       }
     }
     if (out.rows && fromRow !== null) {
@@ -11604,6 +12233,7 @@
       if (row) { text = panelRowText(patternsApi(prt), pdef, row); if (text) textSource = 'pattern'; }
     }
     var KC = window.KnitChart;
+    var chartText = null;
     if (chart && chart.cells && !chart.image && row && KC && typeof KC.rowText === 'function') {
       try {
         var side = sideInfo(prt, proj);
@@ -11613,7 +12243,14 @@
         if (typeof t === 'string' && t.trim()) { text = t.trim(); textSource = 'chart'; }
       } catch (e) { /* keep the panel's words */ }
     }
-    return { name: name, page: page, chart: chart, of: of, panel: !!pdef, text: text, textSource: textSource };
+    // (wave M round 3) the words the pattern prints for the row win over the
+    // chart's reading of the same name (kept as `chartText`)
+    var pdefC = chart && pdefs && typeof pdefs === 'object' ? pdefs[str(name, '').toLowerCase().trim()] : null;
+    var printedC = pdefC && row ? panelRowText(patternsApi(prt), pdefC, row) : null;
+    if (printedC) { if (text) chartText = text; text = printedC; textSource = 'pattern'; }
+    var outM = { name: name, page: page, chart: chart, of: of, panel: !!pdef, text: text, textSource: textSource };
+    if (chartText) outM.chartText = chartText;
+    return outM;
   }
 
   function chartInfo(prt) {
@@ -11644,7 +12281,11 @@
           var probeRow = prevN ? prevN + prow : 9999;
           var lp = linesFor(prevP), lastL = null;
           for (var li2 = lp.length - 1; li2 >= 0; li2--) if (lp[li2] && lp[li2].row >= 1) { lastL = lp[li2]; break; }
-          var carried = lastL ? knitPanelsAt(prevP, probeRow, { text: 'pat', kind: 'row', row: probeRow }, pagesK) : null;
+          // (wave M, knit-ux walk) a chart the earlier part worked to a stated
+          // round ("work Rnds 13-17 of Lower Sleeve Chart") is finished there:
+          // it does not run on into the plain sleeve above it
+          var doneChart = lastL && lastL.chart && typeof lastL.chart === 'object' && lastL.chart.rowEnd >= 1;
+          var carried = lastL && !doneChart ? knitPanelsAt(prevP, probeRow, { text: 'pat', kind: 'row', row: probeRow }, pagesK) : null;
           if (carried) {
             running = carried.map(function (p) { return { name: p.name, row: prevN ? p.row : null, of: p.of, origin: null, continued: true, fromPart: prevP.name }; });
           }
@@ -11682,6 +12323,10 @@
     }
     var ch = line && line.chart && typeof line.chart === 'object' ? line.chart : null;
     var gapRow = null;
+    // wave M (knit-engine, Knitting 3): named patterns worked in turn: the one
+    // this row is in, and its row
+    var seqAt = !sr && prow >= 1 && line && line.chartSeqAt ? knitSeqAt(line, prow) : null;
+    if (seqAt) { ch = { name: seqAt.seg.name, row: seqAt.k, rowEnd: seqAt.seg.rowEnd }; gapRow = seqAt.k; }
     if (!ch && !sr && prow >= 1) {
       // "Work Rows 1-61 of Lace chart" written as a sentence, not as numbered
       // rows (the Interweave hat): the rows after the last written one are
@@ -11740,6 +12385,11 @@
       if (pc && pc.rows) of = pc.rows;
       if (row) panelText = panelRowText(patternsApi(prt), pdef, row);
     }
+    // (wave M round 3, lace shawl through the real sheet: a chart of the same
+    // name read off the page hid the rows the pattern prints in words - every
+    // Border / Diamond row said "written out from the chart by the app")
+    var pdefC = chart && pdefs && typeof pdefs === 'object' ? pdefs[str(name, '').toLowerCase().trim()] : null;
+    if (pdefC && row) panelText = panelRowText(patternsApi(prt), pdefC, row);
     if (!of && !/\bpanel\b/i.test(name)) {
       // the highest row of this chart any line names (wave K: never for a
       // panel - its placing rows say nothing about its length)
@@ -11767,9 +12417,16 @@
       } catch (e) { text = null; }
     }
     var textSource = text ? 'chart' : null;
+    // (wave M, knit-ux walk) where the pattern prints the row in words, its words
+    // win over the app's own writing-out of the chart (kept as `chartText`)
+    var chartText = null;
+    if (panelText && text) { chartText = text; text = null; }
     if (!text && panelText) { text = panelText; textSource = 'pattern'; }
     var outInfo = { name: name, row: row, of: of, page: page, chart: chart, text: text, textSource: textSource,
       panel: !!pdef, repeat: repeat, line: line };
+    if (chartText) outInfo.chartText = chartText;
+    // (wave M, Knitting 3) which of the patterns worked in turn, and which time through it
+    if (seqAt) outInfo.seq = { index: seqAt.index, count: line.chartSeqAt.length, step: seqAt.seg.step, pass: seqAt.pass, passes: seqAt.passes };
     // wave K (P3): a row that places several panels lists every one of them
     if (Array.isArray(ch.also) && ch.also.length) {
       var shift = row && ch.row >= 1 ? row - Math.floor(ch.row) : 0;
@@ -11977,6 +12634,11 @@
     api.useStretchEstimate = useStretchEstimate;
     api.reopenStretch = reopenStretch;
     api.setRowPhases = setRowPhases;
+    api.rowPhasesOffer = rowPhasesOffer;   // wave M (crochet-engine): ⋯ "Use the new row rules" for an older crochet garment
+    api.lengthChoice = lengthChoice;       // wave M (crochet-engine): a garment's lengths beside its sizes
+    api.setProjectLength = setProjectLength;
+    api.countBlankWhy = countBlankWhy;
+    api.sectionLabel = sectionLabel;       // wave M (crochet-engine): "Design · Part" for a book of designs (countBlankWhy above: why a crochet row has no count)
     api.measureInfo = measureInfo;       // wave K (knit-store, P10)
     api.addMeasurement = addMeasurement;
     api.partSections = partSections;     // wave L (crochet-engine): sections inside a one-piece part

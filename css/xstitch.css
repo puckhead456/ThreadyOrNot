@@ -1219,3 +1219,68 @@ html[data-theme="dragon-pixel"] #screen-craft.work-mode .work-cell.xs-work-cell 
 .xs-key-have { flex-direction: column; font-size: 11px; line-height: 1; }
 .xs-key-have[aria-checked="false"]::after { content: 'own'; font-size: 11px; color: var(--text-muted); }
 .xs-key-have[aria-checked="true"]::after { content: '✓ own'; font-size: 11px; }
+
+/* ---- wave M (xs-ux): contrast, measured on the real pixels ------------------
+   (test/xstitch.gallery.html?measure=bg; docs/wave-m/xs-ux.md has the numbers)
+   1. The big button: "STITCHES", the count and "tap" sat in white with only a
+      glow over the pale stitched picture (1.7:1 / 1.9:1 / 1.6:1 in Pelican Town
+      Spring). They now sit on a solid pill of the theme's own button colour,
+      so each is the theme's primary-text on primary (4.5:1 or more in every
+      theme) whatever the picture under it. */
+#xs-stitch-btn.has-diagram .stitch-head {
+  width: auto;
+  max-width: calc(100% - 16px);
+  align-self: center;
+  margin-top: 6px;
+  padding: 0 14px 2px;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+#xs-stitch-btn.has-diagram .stitch-caption {
+  font-size: 12px;
+  opacity: 1;
+  text-shadow: none;
+}
+#xs-stitch-btn.has-diagram .stitch-number { text-shadow: none; }
+#xs-stitch-btn.has-diagram .stitch-hint {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  padding: 2px 12px;
+  border-radius: 999px;
+  background: var(--primary);
+  font-size: 12px;
+  opacity: 1;
+  text-shadow: none;
+}
+/* 2. Stitch mode's header and readout: the shell's panels are the button colour
+      at 82 % over the chart's pale fabric, which made white text 3.2-3.4:1
+      (Pelican Town Spring and Stardrop Night). Solid here, and the "/ 553" and
+      caption lose their 0.92 / 0.95 fade. */
+#screen-craft.work-under-hud .xs-work-hud .work-head,
+#screen-craft.work-under-hud .xs-work-hud .work-stack:not(:empty),
+#screen-craft.work-under-hud .xs-work-hud .work-foot:not(:empty) {
+  background: var(--primary);
+}
+.xs-work-hud .work-cap,
+.xs-work-hud .work-of { opacity: 1; }
+/* 3. The chart's position label: the muted line was faded to 0.94 over the chart (4.1:1) */
+.xs-coord { opacity: 1; }
+.xs-coord-centre { font-size: 12px; }
+
+/* ---- wave M (xs-ux): separate designs on one page (the review's choice) ---- */
+.xs-designs { margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.xs-designs-text { margin: 0 0 4px; font-weight: 700; }
+.xs-designs-printed { margin: 0 0 6px; }
+.xs-designs-pick { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.xs-designs-pick > legend { padding: 0; margin-bottom: 4px; font-weight: 700; font-size: 14px; }
+.xs-design-opt { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 8px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
+.xs-design-opt:has(input:checked) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.xs-design-opt input { width: 22px; height: 22px; flex: 0 0 auto; margin: 0; accent-color: var(--primary); }
+.xs-design-opt-text { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.xs-design-opt-sub { font-size: 13px; }
+.xs-designs-progress { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px;
+  font-size: 14px; color: var(--text-muted); text-align: center; overflow-wrap: anywhere; }
+.xs-designs-progress[hidden] { display: none; }

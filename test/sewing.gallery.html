@@ -356,6 +356,13 @@ async function scene(w, d, KEY, made, blobs) {
     zone.take(new w.File([buf], PDF + '.pdf', { type: 'application/pdf' }));
     while (!dlg.querySelector('.sw-review-list') && Date.now() - t0r < 60000) await sleep(200);
     w.__galleryTimes = { text: Date.now() - t0r };
+    // Wave M: the tables read from the page layout land a moment later (sew-engine §1)
+    var hk = SA.__test.importSheet ? SA.__test.importSheet() : null;
+    var t5 = Date.now();
+    while (hk && hk.pending() && Date.now() - t5 < 10000) await sleep(100);
+    w.__galleryTimes.layout = Date.now() - t0r;
+    w.__galleryTimes.layoutRead = hk && hk.layoutRead() ? hk.layoutRead().map(function (b) { return b.kind + ' p' + b.page; }).join(', ') : '';
+    if (Q.get('scroll')) { var sb = dlg.querySelector('.sheet-body'); if (sb) sb.scrollTop = +Q.get('scroll'); }
     if (STAGE !== 'review') {
       if (Q.get('pages') === '0') {
         Array.prototype.forEach.call(dlg.querySelectorAll('.sw-pages-row .check, .sw-figs-row .check'), function (b) { b.click(); });
@@ -389,17 +396,19 @@ async function scene(w, d, KEY, made, blobs) {
       if (Q.get('alldone')) Store.updateCraftData(p.id, function (cd) { (cd.steps || []).forEach(function (s) { s.done = true; }); }, { undo: false });
       var madeN = parseInt(Q.get('made') || '0', 10);
       if (madeN) Store.updateCraftData(p.id, function (cd) { (cd.units || []).slice(0, madeN).forEach(function (u) { u.done = u.target; }); }, { undo: false });
-      var at = parseInt(Q.get('at') || '0', 10);
+      var at = Q.get('at') === 'gap' ? ((Store.project(p.id).craftData.steps || []).map(function (s) { return !!s.textGap; }).indexOf(true)) : parseInt(Q.get('at') || '0', 10);
       if (at) toStep(Store.project(p.id), at);
       show(Store.project(p.id));
       await sleep(400);
       if (STAGE === 'ready') { SA.openSheet('ready', p.id); await sleep(300); }
       if (STAGE === 'cutting') { SA.openSheet('cutting', p.id); await sleep(300); }
+      if (STAGE === 'cutting' && Q.get('bigtap')) { var bg = d.querySelector('dialog[open] .sw-count-big'); if (bg) { bg.click(); await sleep(300); } }
+      if (STAGE === 'blocks') { SA.__test.openBlockSheet(p.id, 'Block ' + (Q.get('blk') || '1')); await sleep(300); }
       if (STAGE === 'size') { SA.openSheet('size', p.id); await sleep(300); }
       if (STAGE === 'menu') { d.getElementById('c-menu').click(); await sleep(300); }
       if (STAGE === 'work') { d.querySelector('.sw-work-open').click(); await sleep(400); }
       if (STAGE === 'board' || STAGE === 'quilttop' || STAGE === 'fabric') { w.SewingExtras.open(STAGE, Store.project(p.id)); await sleep(1500); }
-      if (Q.get('size')) { SA.__test.chooseSize(p.id, Q.get('size')); App.closeAllSheets(); if (STAGE === 'fabric') { w.SewingExtras.open('fabric', Store.project(p.id)); await sleep(800); } }
+      if (Q.get('size')) { SA.__test.chooseSize(p.id, Q.get('size')); App.closeAllSheets(); if (STAGE === 'fabric') { w.SewingExtras.open('fabric', Store.project(p.id)); await sleep(800); } if (STAGE === 'size') { SA.openSheet('size', p.id); await sleep(300); } }
       // Get ready → Print: the pattern-sheet PDF (&sheetpdf=<fixture>) through "Add the pattern sheets"
       if (STAGE === 'addsheet' || STAGE === 'sheet' || STAGE === 'sheetreview') {
         var SPDF = Q.get('sheetpdf');
@@ -428,10 +437,25 @@ async function scene(w, d, KEY, made, blobs) {
           }
         } else if (STAGE === 'sheet') { SA.openSheet('sheet', p.id); await sleep(400); }
       }
+      // &sscroll=<px>: scroll the open sheet (the size chart, the fabric table) to look further down
+      if (Q.get('sscroll')) { var odl = d.querySelectorAll('dialog[open] .sheet-body'); if (odl.length) odl[odl.length - 1].scrollTop = +Q.get('sscroll'); await sleep(200); }
+      // &dumpsheet=1: the open sheet's tables, row by row, to check every number against the page
+      if (Q.get('dumpsheet')) {
+        var odd = d.querySelectorAll('dialog[open]');
+        var dl = odd.length ? odd[odd.length - 1] : null;
+        w.__galleryTimes.sheet = dl ? Array.prototype.map.call(dl.querySelectorAll('tr, .sw-res-row, .swx-row, .sw-advice-why li, .sw-advice-ease'), function (r) {
+          return Array.prototype.map.call(r.children.length ? r.children : [r], function (c) { return c.textContent.trim(); }).join(' | ');
+        }) : null;
+      }
+      // &dumpstep=1: the step text box measured (why a line is or is not shown)
+      if (Q.get('dumpstep')) { var stx = d.querySelector('.sw-step-text'), cs = stx && w.getComputedStyle(stx); w.__galleryTimes.stepBox = stx ? { mh: cs.maxHeight, fs: cs.fontSize, lh: cs.lineHeight, ch: stx.clientHeight, sh: stx.scrollHeight, card: d.querySelector('.sw-step-card').className, cardH: d.querySelector('.sw-step-card').clientHeight, text: stx.textContent.slice(0, 80) } : null; }
       var pr = Store.project(p.id);
       var pd = S.normalize(pr.craftData, pr);
       (pd.pages || []).forEach(function (pg) { blobs.push(pg.blobKey); });
       (pd.steps || []).forEach(function (s) { if (s.fig && s.fig.blobKey) blobs.push(s.fig.blobKey); });
+      if (Q.get('dumprows') && S.quiltTop) { var qt = S.quiltTop(pd); w.__galleryTimes.rows = (qt.rows || []).map(function (r) { return r.n + ': ' + r.cells.map(function (c) { return c.fabric + (c.size ? '(' + c.size + ')' : ''); }).join(','); }); w.__galleryTimes.cutRows = pd.cutting.map(function (c) { return c.piece + ' x' + c.qty + ' [' + (c.note || '') + '|' + c.material + '|' + (c.dims || '') + ']'; }).slice(0, 70); }
+      // &dumpblocks=12,9,17: those blocks' cutting from S.blockCutting (to check against the block pages)
+      if (Q.get('dumpblocks') && S.blockCutting) { var wantB = Q.get('dumpblocks').split(','); w.__galleryTimes.blocks = S.blockCutting(pd).filter(function (b) { return wantB.indexOf(b.block.replace(/\D+/g, '')) >= 0; }).map(function (b) { return b.block + ': ' + b.rows.map(function (r) { return r.fabric + ' (' + r.qty + ') ' + r.piece + (r.unsure ? ' ?' : ''); }).join(' ; '); }); }
       w.__galleryTimes.pages = (pd.pages || []).length;
       w.__galleryTimes.steps = pd.steps.length;
       w.__galleryTimes.cutting = pd.cutting.length;

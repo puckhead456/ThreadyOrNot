@@ -40,6 +40,8 @@
 
   /** The shell's ctx, captured from whichever entry point runs first. */
   var C = null;
+  /* wave M round 5: the open chart sheet's view, so XStitchApp.centerOn moves it too */
+  var sheetChart = null;
   function useCtx(ctx) { if (ctx && ctx.el) C = ctx; return C; }
 
   function el(t, c, x) { return C.el(t, c, x); }
@@ -138,6 +140,58 @@
   /* wave L (xs-ux, xs-core §1): every brand as printed. A key row's brand is
      kept ('Anchor', 'AuriFloss', …); an unknown printed brand lives in
      `brandPrinted` with brand ''; only a row with neither is the DMC default. */
+  /* wave M (stitcher): XStitch.positionLabel's "1 left · on the centre row from
+     centre" reads as "1 left from centre, on the centre row" */
+  /** 'dashed' | 'dotted' | '' for a key row whose backstitch the key draws dashed or dotted
+      (xs-core's backNote "Backstitch drawn dashed in the key, …"; normalize keeps no style field) */
+  function backStyleOf(pe) {
+    var m = pe && typeof pe.backNote === 'string' ? /^Backstitch drawn (dashed|dotted)\b/.exec(pe.backNote) : null;
+    return m ? m[1] : '';
+  }
+  /* wave M round 5: the Back layer's lines. WCAG relative luminance and contrast. */
+  function relLum(rgb) {
+    function ch(v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+  }
+  function contrastOf(a, b) {
+    var la = relLum(a), lb = relLum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+  /** Black or white casing, whichever stands out most from the thread; the halo is the other. */
+  function backCasing(rgb) {
+    var t = rgb || [128, 128, 128];
+    var dark = contrastOf(t, [0, 0, 0]) >= contrastOf(t, [255, 255, 255]);
+    /* the halo is only needed for a mid-tone thread: below luminance 0.067 the thread itself is 3:1
+       from any square its white casing is not, and above 0.4 the same for a black casing */
+    var L = relLum(t), halo = L > 0.0667 && L < 0.4;
+    return { casing: dark ? '#000000' : '#ffffff', halo: halo ? (dark ? '#ffffff' : '#000000') : null };
+  }
+  /** Line widths in CSS px at `z` px a square: still to stitch (core, casing, halo) and stitched. */
+  function backFocusWidths(z) {
+    /* small charts (the main screen, about 6 px a square) get proportionally thinner lines */
+    var core = Math.max(Math.min(2.5, z * 0.3), z * 0.13);
+    var casing = core + 2 * Math.max(Math.min(1.5, z * 0.15), z * 0.05);
+    var halo = casing + 2 * Math.max(Math.min(2, z * 0.2), z * 0.05);
+    var done = Math.max(1.25, z * 0.055);
+    return { core: core, casing: casing, halo: halo, done: done, doneCasing: done + 2 };
+  }
+  /** wave M round 6: the step being counted: 1.6 × the line, and a ring round each end */
+  function backCountWidths(W) {
+    var core = W.core * 1.6, casing = core + (W.casing - W.core), halo = casing + (W.halo - W.casing) + 1;
+    return { core: core, casing: casing, halo: halo, ring: Math.max(4, halo * 0.9), ringW: Math.max(1.5, W.core * 0.6) };
+  }
+  /** The dash pattern and line cap of a row drawn solid, dashed or dotted, wide enough
+      that the casing never fills the gaps. */
+  function backDash(sty, W) {
+    if (sty === 'dashed') return { dash: [Math.max(W.halo * 1.4, W.halo + 4), Math.max(W.halo * 0.9, 5)], cap: 'butt' };
+    if (sty === 'dotted') return { dash: [0, Math.max(W.halo * 1.9, W.halo + 5)], cap: 'round' };
+    return { dash: [], cap: 'round' };
+  }
+  function centreWords(s) {
+    return String(s || '')
+      .replace(/^(.+?) · (on the centre (?:row|column)) from centre$/, '$1 from centre, $2')
+      .replace(/^(on the centre (?:row|column)) · (.+?) from centre$/, '$2 from centre, $1');
+  }
   function brandOf(e) {
     if (!e) return 'DMC';
     if (e.brand) return String(e.brand);
@@ -831,7 +885,8 @@
          are how a stitcher counts, so they stay while a block is ~5 px. */
       else if (z * 10 >= 5) drawGrid(g, s, z, false);
       if (z >= GRID_MIN_PX * 1.5) drawSymbols(g, s, z);
-      if (z >= GRID_MIN_PX) drawExtras(g, s, z);
+      /* wave M round 6: backstitch being counted is drawn even on a small chart */
+      if (z >= GRID_MIN_PX || (z >= 3 && opts.backFocus && opts.backFocus())) drawExtras(g, s, z);
       if (opts.pages !== false) drawPages(g, s, z);
       if (z >= GRID_MIN_PX) drawParking(g, s, z);
       drawCentreLines(g, s, z);
@@ -869,7 +924,7 @@
       coordKey = key;
       var lab = X.positionLabel(c.x, c.y, view.w, view.h);
       coordGrid.textContent = lab.grid;
-      coordCentre.textContent = lab.centre;
+      coordCentre.textContent = centreWords(lab.centre);
       coord.title = lab.text + ' · ' + lab.block;
       canvas.setAttribute('aria-label', 'Chart, ' + view.w + ' by ' + view.h + ' stitches. Current stitch ' +
         lab.text + '.' + kbHelp);
@@ -1045,6 +1100,16 @@
 
       var back = chart.back, bbits = view.backBits;
       g.lineCap = 'round';
+      /* wave M round 4: a key row told apart by its dashes is drawn the way the key draws it */
+      var bStyle = pal.map(backStyleOf);
+      /* wave M round 5: in the Back layer (the stitcher is there to mark backstitch) every
+         line still to stitch is drawn at full strength in a two-tone casing: the casing is
+         black or white, whichever stands out most from the thread, and a thin halo of the
+         other one goes round it. Any square beneath (empty fabric, light or dark crosses)
+         is then at least 4.6:1 from black or from white, so the line always has an edge
+         that reads. A stitched line is drawn thin with a single thin casing: told apart by
+         its width, not by colour alone. Dashed / dotted rows keep their pattern. */
+      if (opts.backFocus && opts.backFocus()) { drawBackFocus(g, s, z, back, bbits, bStyle, pal, opts.countStep ? opts.countStep() : -1); return drawKnots(); }
       for (i = 0; i < back.length; i++) {
         var b = back[i];
         var x1 = st.ox + b.x1 * z, y1 = st.oy + b.y1 * z;
@@ -1055,28 +1120,92 @@
         g.beginPath();
         g.lineWidth = bd ? Math.max(2, z * 0.18) : Math.max(1, z * 0.085);
         g.strokeStyle = ink(b.i, bd);
+        var bsty = b.i >= 0 ? bStyle[b.i] : '';
+        if (bsty === 'dashed') g.setLineDash([Math.max(2, z * 0.42), Math.max(2, z * 0.22)]);
+        else if (bsty === 'dotted') g.setLineDash([0.01, Math.max(3, z * 0.25)]);
+        else g.setLineDash([]);
         g.moveTo(x1, y1);
         g.lineTo(x2, y2);
         g.stroke();
       }
+      g.setLineDash([]);
+      drawKnots();
 
-      var knots = chart.knots, kbits = view.knotBits;
-      for (i = 0; i < knots.length; i++) {
-        var k = knots[i];
-        var kx = st.ox + k.x * z, ky = st.oy + k.y * z;
-        if (kx < -z || ky < -z || kx > s.w + z || ky > s.h + z) continue;
-        var kd = kbits ? ((kbits.bytes[i >> 3] >> (i & 7)) & 1) : 0;
-        g.beginPath();
-        g.arc(kx, ky, Math.max(2, z * 0.26), 0, Math.PI * 2);
-        if (kd) {
-          g.fillStyle = ink(k.i, 1);
-          g.fill();
-        } else {
-          g.lineWidth = Math.max(1, z * 0.09);
-          g.strokeStyle = ink(k.i, 0);
-          g.stroke();
+      function drawKnots() {
+        var knots = chart.knots, kbits = view.knotBits;
+        for (var ki = 0; ki < knots.length; ki++) {
+          var k = knots[ki];
+          var kx = st.ox + k.x * z, ky = st.oy + k.y * z;
+          if (kx < -z || ky < -z || kx > s.w + z || ky > s.h + z) continue;
+          var kd = kbits ? ((kbits.bytes[ki >> 3] >> (ki & 7)) & 1) : 0;
+          g.beginPath();
+          g.arc(kx, ky, Math.max(2, z * 0.26), 0, Math.PI * 2);
+          if (kd) {
+            g.fillStyle = ink(k.i, 1);
+            g.fill();
+          } else {
+            g.lineWidth = Math.max(1, z * 0.09);
+            g.strokeStyle = ink(k.i, 0);
+            g.stroke();
+          }
         }
       }
+    }
+
+    /** wave M round 5: the Back layer's lines (see drawExtras). Three passes, so one
+        line's halo never cuts into the next line's core where they meet. */
+    function drawBackFocus(g, s, z, back, bbits, bStyle, pal, countIdx) {
+      var W = backFocusWidths(z), list = [], i;
+      for (i = 0; i < back.length; i++) {
+        var b = back[i];
+        var x1 = st.ox + b.x1 * z, y1 = st.oy + b.y1 * z;
+        var x2 = st.ox + b.x2 * z, y2 = st.oy + b.y2 * z;
+        if (Math.max(x1, x2) < -W.halo || Math.max(y1, y2) < -W.halo ||
+            Math.min(x1, x2) > s.w + W.halo || Math.min(y1, y2) > s.h + W.halo) continue;
+        var rgb = (b.i >= 0 && b.i < pal.length && X.hexToRgb(pal[b.i].hex)) || null;
+        list.push({ x1: x1, y1: y1, x2: x2, y2: y2, done: bbits ? ((bbits.bytes[i >> 3] >> (i & 7)) & 1) : 0,
+          sty: b.i >= 0 ? bStyle[b.i] : '', rgb: rgb, cas: backCasing(rgb), k: i });
+      }
+      /* wave M round 6: the step the big button counts next is drawn last, wider,
+         with a black-and-white ring at each end: it stands out by shape, not by colour */
+      var counted = null;
+      for (i = 0; i < list.length; i++) if (list[i].k === countIdx) { counted = list.splice(i, 1)[0]; break; }
+      function stroke(L, width, colour, which) {
+        var pat = backDash(L.sty, W, L.done);
+        g.beginPath();
+        g.lineCap = pat.cap;
+        g.setLineDash(pat.dash);
+        g.lineWidth = width;
+        g.strokeStyle = colour;
+        g.moveTo(L.x1, L.y1);
+        g.lineTo(L.x2, L.y2);
+        g.stroke();
+      }
+      for (i = 0; i < list.length; i++) if (!list[i].done && list[i].cas.halo) stroke(list[i], W.halo, list[i].cas.halo, 'halo');
+      for (i = 0; i < list.length; i++) stroke(list[i], list[i].done ? W.doneCasing : W.casing, list[i].cas.casing, 'casing');
+      for (i = 0; i < list.length; i++) {
+        var L = list[i];
+        /* a line with no key row ("colour not known") is drawn mid grey in its casing, never white */
+        var c = L.rgb ? 'rgb(' + L.rgb[0] + ',' + L.rgb[1] + ',' + L.rgb[2] + ')' : 'rgb(128,128,128)';
+        stroke(L, L.done ? W.done : W.core, c, 'core');
+      }
+      if (counted) {
+        var cc = counted.rgb ? 'rgb(' + counted.rgb[0] + ',' + counted.rgb[1] + ',' + counted.rgb[2] + ')' : 'rgb(128,128,128)';
+        var wide = { sty: counted.sty, done: 0, x1: counted.x1, y1: counted.y1, x2: counted.x2, y2: counted.y2 };
+        var cw = backCountWidths(W);
+        stroke(wide, cw.halo, counted.cas.halo || (counted.cas.casing === '#000000' ? '#ffffff' : '#000000'), 'halo');
+        stroke(wide, cw.casing, counted.cas.casing, 'casing');
+        stroke(wide, cw.core, cc, 'core');
+        g.setLineDash([]);
+        [[counted.x1, counted.y1], [counted.x2, counted.y2]].forEach(function (q) {
+          g.beginPath(); g.arc(q[0], q[1], cw.ring, 0, Math.PI * 2);
+          g.lineWidth = cw.ringW + 2; g.strokeStyle = '#000000'; g.stroke();
+          g.beginPath(); g.arc(q[0], q[1], cw.ring, 0, Math.PI * 2);
+          g.lineWidth = cw.ringW; g.strokeStyle = '#ffffff'; g.stroke();
+        });
+      }
+      g.setLineDash([]);
+      g.lineCap = 'round';
     }
 
     /**
@@ -1655,6 +1784,8 @@
       n.chart = makeChartView({
         cls: 'xs-strip',
         interactive: false,
+        backFocus: backCounting,
+        countStep: countedBackStep,
         onMove: function (c) {
           setCrosshair(c.x, c.y);
           // a view detail: remembered, never undoable
@@ -1782,7 +1913,11 @@
     n.progress.appendChild(barWrap);
     n.barLabel = el('div', 'bar-label');
     n.progress.appendChild(n.barLabel);
+    /* wave M: a page of separate designs kept together shows each design's own progress */
+    n.designsLine = el('ul', 'xs-designs-progress');
+    n.designsLine.hidden = true;
     section.appendChild(n.progress);
+    section.appendChild(n.designsLine);
 
     var actions = el('div', 'xs-tap-actions');
     n.minus = button('btn ghost', '−1', 'Unmark the last stitch of this colour');
@@ -1906,6 +2041,54 @@
       Math.max(0, c.part.total - c.part.done);
   }
 
+  /** wave M round 7: "52 backstitch lines", "1 knot", "3 crosses" (the thing counted, by layer) */
+  function layerCount(layer, n, e) {
+    var one = n === 1, word = layer === 'back' ? (one ? 'backstitch line' : 'backstitch lines')
+      : layer === 'knots' ? (e && e.kind === 'bead' ? (one ? 'bead' : 'beads') : (one ? 'knot' : 'knots'))
+      : layer === 'part' ? (one ? 'part stitch' : 'part stitches')
+      : (one ? 'cross' : 'crosses');
+    return comma(n) + ' ' + word;
+  }
+  /** wave M round 7: the colour bar's line. It leads with what is left of the thing the big
+      button counts (crosses, or backstitch / knots / part stitches once a colour has no
+      crosses left); crosses are named only when the colour has crosses; no word twice. */
+  function colourBarWords(c, e) {
+    c = c || { done: 0, total: 0 };
+    var layer = displayLayer(c), bits = [];
+    if (layer === 'cross') {
+      if (c.total) bits.push(comma(c.total) + ' sts');
+      bits.push(comma(Math.max(0, c.total - c.done)) + ' left');
+      extraBits(c).forEach(function (b) { bits.push(b); });
+    } else {
+      var t = layerTally(c, layer) || { done: 0, total: 0 };
+      bits.push(layerCount(layer, Math.max(0, t.total - t.done), e) + ' left');
+      bits.push(comma(t.done) + ' of ' + comma(t.total) + ' done');
+      if (c.total) bits.push(c.done >= c.total ? 'crosses done' : layerCount('cross', c.total - c.done) + ' left');
+      extraBits(c).forEach(function (b) {
+        if (layer === 'back' && /backstitch$/.test(b)) return;
+        if (layer === 'knots' && /knots?$/.test(b)) return;
+        if (layer === 'part' && /parts?$/.test(b)) return;
+        bits.push(b);
+      });
+    }
+    var said = bits.join(' · ').toLowerCase();
+    var kl = e && KIND_LABEL[e.kind];
+    if (kl && said.indexOf(kl.toLowerCase().replace(/^french /, '')) < 0) bits.push(kl);
+    if (e && e.hexFrom === 'none') bits.push('colour not known');
+    return bits.join(' · ');
+  }
+  /** wave M round 7: items of one extra layer of colour `pi` still to do in the 10 × 10 block at (bx, by). */
+  function layerLeftInBlock(layer, pi, bx, by) {
+    var items = layerItems(view.data, layer), state = view[LAYER_BITS[layer]], n = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (layerColours(layer, items[i]).indexOf(pi) < 0) continue;
+      if (state && ((state.bytes[i >> 3] >> (i & 7)) & 1)) continue;
+      var a = layerAnchor(layer, items[i]);
+      if (a.x >= bx && a.x < bx + 10 && a.y >= by && a.y < by + 10) n++;
+    }
+    return n;
+  }
+
   /**
    * '2 of 6 backstitch', '0 of 2 knots', '1 of 3 parts' — only for the layers
    * this colour actually has.
@@ -1950,6 +2133,7 @@
       var srcBits = [e.qtyUnit && e.qtyUnit !== 'skein' ? qtyText(e) : '', colourSource(e), altLine(e),
         e.fromMaterials ? 'from the materials list: check its symbol and stitch type on the key' : ''].filter(Boolean);
       if (srcBits.length) text.appendChild(el('span', 'xs-key-src', srcBits.join(' · ')));
+      if (e.backNote) text.appendChild(el('span', 'xs-key-src xs-key-backnote', e.backNote));
       if (e.hexFrom === 'none') sw.classList.add('is-unknown');
       text.appendChild(prog);
       mainBtn.appendChild(sw);
@@ -2007,13 +2191,7 @@
       n.cbSwatch.style.color = X.symbolInk(e.hex) === 'light' ? '#fff' : '#111';
       n.cbCode.textContent = paletteLabel(e);
       var c = stats.byColor[cur] || { done: 0, total: 0 };
-      var bits = [];
-      if (c.total) bits.push(comma(c.total) + ' sts');
-      bits.push(comma(Math.max(0, c.total - c.done)) + ' left');
-      extraBits(c).forEach(function (b) { bits.push(b); });
-      if (KIND_LABEL[e.kind]) bits.push(KIND_LABEL[e.kind]);
-      if (e.hexFrom === 'none') bits.push('colour not known');
-      n.cbSub.textContent = bits.join(' · ');
+      n.cbSub.textContent = colourBarWords(c, e);
       n.colourBar.hidden = false;
     } else {
       n.cbSwatch.textContent = '';
@@ -2032,8 +2210,11 @@
     var tally = layerTally(colourStat, layer) || { done: 0, total: 0 };
     if (cur >= 0 && (view.tapLayer !== layer || view.tapLayerColour !== cur)) {
       var switched = view.tapLayerColour === cur && view.tapLayer !== layer;
+      var wasBack = view.tapLayer === 'back';
       view.tapLayer = layer;
       view.tapLayerColour = cur;
+      /* wave M round 6: the main screen and Stitch mode bring backstitch forward while it is counted */
+      if (wasBack || layer === 'back') redrawAll();
       if (switched) {
         C.announce(layer === 'cross'
           ? 'The button is counting stitches again'
@@ -2088,6 +2269,7 @@
       n.progress.setAttribute('aria-valuenow', String(stats.done || 0));
       n.progress.setAttribute('aria-valuetext', n.barLabel.textContent);
     }
+    scheduleDesignsLine(n, project.id, data);
 
     /* key rows */
     for (var r = 0; r < n.rows.length; r++) {
@@ -2301,6 +2483,8 @@
         cls: 'xs-full xs-work',
         keyboard: false,
         interactive: true,
+        backFocus: backCounting,
+        countStep: countedBackStep,
         paintMode: function () { return sm.tool === 'paint'; },
         paintEvery: function () { return false; },
         safe: function () { return sm.safe; },
@@ -2510,7 +2694,17 @@
     var e = cur >= 0 ? pal[cur] : null;
     var c = cur >= 0 ? (stats.byColor[cur] || { done: 0, total: 0 }) : { done: 0, total: 0 };
     var where = '';
-    if (view.cells && cur >= 0 && !c.fromKey) {
+    /* wave M round 7: once a colour has no crosses left to count, the header counts what the
+       big button counts (backstitch lines, knots, part stitches), and "this block" is about those */
+    var hudLayer = cur >= 0 && !c.fromKey ? displayLayer(c) : 'cross';
+    if (hudLayer !== 'cross') {
+      var lt = layerTally(c, hudLayer) || { done: 0, total: 0 };
+      var lbx = Math.floor(view.cx / 10) * 10, lby = Math.floor(view.cy / 10) * 10;
+      var lhere = layerLeftInBlock(hudLayer, cur, lbx, lby);
+      where = lhere ? layerCount(hudLayer, lhere, e) + ' left in block ' + X.positionLabel(view.cx, view.cy, view.w, view.h).block.replace(/^block\s*/, '')
+        : 'none of this colour in this block';
+      c = { done: lt.done, total: lt.total, fromKey: false, noun: layerCount(hudLayer, lt.total, e).replace(/^[\d,]+ /, '') };
+    } else if (view.cells && cur >= 0 && !c.fromKey) {
       var bx = Math.floor(view.cx / 10) * 10, by = Math.floor(view.cy / 10) * 10, here = 0;
       var bb = view.bits.bytes;
       for (var yy = by; yy < by + 10 && yy < view.h; yy++) {
@@ -2536,13 +2730,13 @@
           /* round 3: the thread's colour as a chip (counter-ux.md §5); the code names it, so never colour alone */
           swatch: e && e.hexFrom !== 'none' && /^[0-9a-f]{6}$/i.test(e.hex || '') ? '#' + e.hex : undefined,
           sub: [where, isl].filter(Boolean).join('\n'), cls: 'xs-work-cell',
-          label: e ? paletteLabel(e) + ': ' + comma(c.done) + ' of ' + comma(c.total) + ' stitches' + (where ? ', ' + where : '') : 'No colour' },
+          label: e ? paletteLabel(e) + ': ' + comma(c.done) + ' of ' + comma(c.total) + ' ' + (c.noun || 'stitches') + (where ? ', ' + where : '') : 'No colour' },
         { cap: 'ALL', big: pctOf(stats.done, stats.total), of: '',
           sub: [comma(stats.done) + ' of ' + comma(stats.total), pg].filter(Boolean).join('\n'), cls: 'xs-work-cell xs-work-all',
           label: 'All colours: ' + comma(stats.done) + ' of ' + comma(stats.total) + ' stitches' + (pg ? ', ' + pg : '') }
       ],
       tip: stats.done ? null : 'Tap a stitch to mark it · Options ▾ for tools',
-      say: (e ? paletteLabel(e) + ', ' + comma(c.done) + ' of ' + comma(c.total) + '. ' : '') +
+      say: (e ? paletteLabel(e) + ', ' + comma(c.done) + ' of ' + comma(c.total) + (c.noun ? ' ' + c.noun : '') + '. ' : '') +
         comma(stats.done) + ' of ' + comma(stats.total) + ' stitches in all.'
     };
   }
@@ -2915,6 +3109,16 @@
    * with work left; when a colour is completely finished we keep showing the
    * layer it actually has, so a backstitch-only colour never reads "STITCHES 0".
    */
+  /** wave M round 6: the big button (and so Stitch mode) is counting backstitch of the current colour. */
+  function backCounting() {
+    if (!view || view.destroyed || view.tapLayer !== 'back') return false;
+    var cur = view.data && view.data.current ? view.data.current.paletteIndex : -1;
+    return view.tapLayerColour === cur;
+  }
+  /** The backstitch step the big button marks next, or -1. */
+  function countedBackStep() {
+    return backCounting() ? nextLayerItemFor('back', view.tapLayerColour) : -1;
+  }
   function displayLayer(stat) {
     var l = X.tapLayer(stat);
     if (l) return l;
@@ -3582,6 +3786,8 @@
             layer = v;
             setHint();
             saveViewState(projectId, { layer: v });
+            /* wave M round 5: the Back layer brings its lines forward, Crosses keeps them quiet */
+            if (chart) chart.invalidate();
             C.announce('Marking ' + LAYER_NOUNS[layer]);
           });
           layerSeg.node.classList.add('xs-layer-seg');
@@ -3612,6 +3818,7 @@
           interactive: true,
           paintMode: function () { return tool === 'paint'; },
           paintEvery: function () { return layer !== 'cross'; },
+          backFocus: function () { return layer === 'back'; },
           onPaint: function (c) { paintAt(projectId, layer, c, !erase, true); },
           onTap: function (c) { findSeen = {}; applyTool(projectId, tool, layer, c, !erase); },
           onViewChange: function (v) {
@@ -3621,6 +3828,7 @@
           }
         });
         body.appendChild(chart.node);
+        sheetChart = chart;
 
         var zoomRow = el('div', 'xs-zoom');
         var zOut = button('btn ghost', '−', 'Zoom out');
@@ -3703,6 +3911,7 @@
       ],
       onClose: function () {
         flushView();
+        if (sheetChart === chart) sheetChart = null;
         if (chart) chart.destroy();
         chart = null;
       }
@@ -3822,7 +4031,7 @@
     var lab = X.positionLabel(x, y, view.w, view.h);
     var left = view.stats && view.stats.byColor[pi] ? Math.max(0, view.stats.byColor[pi].total - view.stats.byColor[pi].done) : null;
     toast(paletteLabel(entry) + ' · ' + lab.grid + (left !== null ? ' · ' + comma(left) + ' left' : ''));
-    C.announce(paletteLabel(entry) + ' at ' + lab.grid + ', ' + lab.centre);
+    C.announce(paletteLabel(entry) + ' at ' + lab.grid + ', ' + centreWords(lab.centre));
     fb('tap');
   }
 
@@ -6287,6 +6496,25 @@
     reader.readAsText(file);
   }
 
+  /* wave M (walk): a fresh chart starts on the first colour that has cross
+     stitches. The Ursa piggies' first key row is a backstitch-only thread, so
+     the big button opened on "BACKSTITCH" and its first ten taps counted lines,
+     not the crosses a new stitcher starts with. */
+  function startOnCrosses(cd) {
+    if (!cd || !cd.chart || !cd.chart.cells || !Array.isArray(cd.palette) || !cd.palette.length) return cd;
+    var cells;
+    try { cells = X.unpackCells(cd.chart.cells); } catch (e) { return cd; }
+    if (!cells) return cd;
+    var cur = cd.current && cd.current.paletteIndex >= 0 ? cd.current.paletteIndex : 0, first = -1;
+    for (var i = 0; i < cells.length; i++) {
+      var v = cells[i];
+      if (v === cur) return cd;                    // the current colour has crosses: keep it
+      if (v >= 0 && (first < 0 || v < first)) first = v;
+    }
+    if (first >= 0 && cd.current) cd.current.paletteIndex = first;
+    return cd;
+  }
+
   function applyOxs(projectId, d, warnings, fileName) {
     Store.updateCraftData(projectId, function (cd) {
       cd.design = d.design;
@@ -6310,7 +6538,7 @@
       cd.current.view = null;           // a new chart opens at Fit
       cd.sizeWarnedAt = 0;
       cd.source = { kind: 'oxs', fileName: fileName || '', importedAt: Date.now(), warnings: warnings.slice(0, 12) };
-      return X.normalize(cd, null);
+      return startOnCrosses(X.normalize(cd, null));
     });
     forgetCaches();
     C.closeAllSheets();
@@ -6482,6 +6710,10 @@
     }
     if (layoutKey) {
       try { key = X.betterKey(key, layoutKey) || key; } catch (eBK) { /* keep the text key */ }
+    }
+    /* wave M: the line the pattern prints its size in, to quote it on a page of separate designs */
+    if (!key.printedSize && typeof X.designSize === 'function') {
+      try { key.printedSize = X.designSize(res.text || ''); } catch (eDS) { key.printedSize = null; }
     }
     var soup = cleanKeyNames(key.entries);
     var edits = { entries: key.entries.slice(), fabric: key.fabric, design: key.design, strands: key.strandsDefault };
@@ -6740,6 +6972,10 @@
          for that technique ('Backstitch in one strand'), not the
          cross-stitch default. */
       var own = e.kind === 'back' ? key.bsStrands : e.kind === 'knot' ? key.knotStrands : null;
+      /* wave M round 4: a backstitch row's own strands come first (xs-core: "Backstitch in two
+         strands" gives the rows under it 2; kawaii prints 310 in one strand and in two, and
+         both were saved as the key's first "1") */
+      if (e.kind === 'back' && e.strands > 0) own = e.strands;
       return {
         i: i, symbol: e.symbol || '', brand: brandOf(e), code: e.code,
         name: e.name || '', hex: e.hex || '808080',
@@ -6767,6 +7003,8 @@
         cd.design.h = key.design.h;
       }
       if (key.design.title) cd.design.title = key.design.title;
+      /* wave M (xs-core §2e): the line the pattern prints its size in, kept as printed; never used to resize */
+      if (key.printedSize && key.printedSize.w && key.printedSize.h) cd.design.printed = key.printedSize;
       if (key.design.designer) cd.design.designer = key.design.designer;
       if (key.copyrightLines.length) cd.design.copyright = key.copyrightLines[0];
       if (key.fabric.count) { cd.fabric.count = key.fabric.count; cd.fabric.countY = key.fabric.count; }
@@ -6800,15 +7038,16 @@
           .slice(0, 12)
       };
       if (gridInfo) cd.source.check = gridInfo;
-      return X.normalize(cd, null);
+      return startOnCrosses(X.normalize(grid && grid.ok ? keepDesigns(cd, grid) : cd, null));
     });
 
+    if (grid && grid.ok) nameKeptDesign(projectId, grid.keepDesign);
     if (view) { view.img = null; view.cellsKey = null; view.doneKey = null; view.paletteKey = null; }
     C.render();
     /* xs-core round 3: a symbol-font chart keeps the key's own letters; its font's shapes cannot be drawn yet: said once */
     if (grid && grid.ok && grid.source === 'symbol-pdf') {
       window.setTimeout(function () {
-        firstUseOnce('symbol-font', 'The chart and key show the pattern’s own symbols as the letters its key prints (Z, J, Q …). The pattern draws them in its own symbol font, which cannot be shown yet, so a symbol may look different from your paper; the letter is the same.');
+        firstUseOnce('symbol-font', 'The app uses its own symbols for this chart: they are not the ones on your paper, because the pattern draws them in a font of its own that the app cannot show yet. Go by the thread number, not the symbol.');
       }, 4600);
     }
 
@@ -6829,14 +7068,16 @@
     fb('done');
     var bits0 = [];
     var threadKeys = {};
-    palette.forEach(function (pe) { if (!pe.unresolved && pe.code) threadKeys[(pe.brand || '') + ' ' + pe.code] = 1; });
+    var keptPal = grid && grid.ok && grid.keepDesign && dataOf(Store.project(projectId)) ? dataOf(Store.project(projectId)).palette : palette;
+    keptPal.forEach(function (pe) { if (!pe.unresolved && pe.code) threadKeys[(pe.brand || '') + ' ' + pe.code] = 1; });
     var nThreads = Object.keys(threadKeys).length;
     if (nThreads) bits0.push(plural(nThreads, 'thread'));
-    if (grid && grid.ok) bits0.push(grid.w + ' × ' + grid.h + ' stitches read from the chart');
+    if (grid && grid.ok && grid.keepDesign) bits0.push((grid.keepDesign.name || 'one design') + ', ' + grid.keepDesign.w + ' × ' + grid.keepDesign.h + ' stitches, kept from the chart');
+    else if (grid && grid.ok) bits0.push(grid.w + ' × ' + grid.h + ' stitches read from the chart' + (grid.designsFound ? ' (' + plural(grid.designsFound.length, 'design') + ')' : ''));
     else if (key.design.w) bits0.push(key.design.w + ' × ' + key.design.h + ' stitches');
-    toast((bits0.length ? 'Added ' + bits0.join(' · ') + '. ' : '') + 'Drawing the ' + plural(Math.min(totalPages, MAX_PAGES), 'page') + ' now; you can start stitching.', { ms: 4200 });
+    toast((bits0.length ? 'Added ' + bits0.join(' · ') + '. ' : '') + (Math.min(totalPages, MAX_PAGES) === 1 ? 'Drawing the page' : 'Drawing the ' + plural(Math.min(totalPages, MAX_PAGES), 'page')) + ' now; you can start stitching.', { ms: 4200 });
     return renderPages(projectId, handle, key, progressLine,
-      grid && grid.ok ? grid.regions : null).then(function (pages) {
+      grid && grid.ok ? (grid.keepDesign ? regionsForDesign(grid.regions, grid.keepDesign) : grid.regions) : null).then(function (pages) {
       if (C.render) C.render();
       if (!pages) return;
       var bits = [pages === 1 ? 'The chart page is drawn' : 'All ' + plural(pages, 'page') + ' drawn'];
@@ -7030,6 +7271,8 @@
     if (!out || !src) return out;
     if (typeof src.keyCount === 'number' && src.keyCount > 0) out.keyCount = src.keyCount;
     if (src.glyph && typeof src.glyph === 'object') out.glyph = src.glyph;
+    /* wave M (xs-core §3): what the key row says about its backstitch (told apart by dashes) */
+    if (typeof src.backNote === 'string' && src.backNote) out.backNote = src.backNote;
     if (Array.isArray(src.unresolved)) {
       out.unresolved = src.unresolved.slice();
       out.code = '';
@@ -7149,10 +7392,18 @@
   function ornamentsOf(res, palette) {
     /* round 4 (xs-core §2–3b): the symbol readers hand back backstitch,
        knots / beads and fractionals already matched to key rows (`i`) */
-    if (res && (Array.isArray(res.back) || Array.isArray(res.knots) || Array.isArray(res.part)) && !res.graphics) {
+    /* wave M round 4 (xs-core round 5 §3): (a) a symbol / drawn read also hands back
+       `graphics`, and its own matched lines (rows told apart by their dashes) were
+       dropped and re-matched by ink alone: rows sharing one ink gave nothing (tea
+       time saved 0 of 857 steps). Its own lines are used now. (b) each line kept its
+       row as `p`, which normalize does not keep (`i`), so every one saved as "colour
+       not known" (kawaii 442 of 442). */
+    var ownLines = res && (res.source === 'symbol-pdf' || res.source === 'drawn-pdf' || !res.graphics);
+    if (res && ownLines && (Array.isArray(res.back) || Array.isArray(res.knots) || Array.isArray(res.part))) {
+      var rowOf = function (o) { var v = typeof o.i === 'number' ? o.i : o.p; return typeof v === 'number' && v >= 0 ? v : -1; };
       var ob = {
-        back: (res.back || []).map(function (s) { return { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, p: typeof s.p === 'number' ? s.p : s.i }; }),
-        knots: (res.knots || []).map(function (k) { var o2 = { x: k.x, y: k.y, p: typeof k.p === 'number' ? k.p : k.i }; if (k.t) o2.t = k.t; return o2; }),
+        back: (res.back || []).map(function (s) { return { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, i: rowOf(s) }; }),
+        knots: (res.knots || []).map(function (k) { var o2 = { x: k.x, y: k.y, i: rowOf(k) }; if (k.t) o2.t = k.t; return o2; }),
         part: (res.part || []).slice(),
         unmatched: res.ornaments && res.ornaments.unmatched ? res.ornaments.unmatched : []
       };
@@ -7198,6 +7449,195 @@
       if (key.entries[i].stitchCount) withCounts++;
     }
     return withCounts >= Math.max(2, Math.ceil(key.entries.length * 0.6));
+  }
+
+  /* ---- wave M (xs-ux): separate designs on one page ----------------------
+     XSRead.motifs finds the separate designs in a read (the robin page: 23 × 29
+     and 18 × 19 squares); XStitch.designsFromMotifs grows each box to take in
+     its backstitch. The review says so, with each design's size, and lets the
+     stitcher keep both (one project, data.designs) or one (XStitch.cropDesign).
+     The size a pattern prints is never used to resize anything. */
+  function designsOfRead(cells, w, h, back) {
+    if (!cells || !w || !h || !window.XSRead || typeof window.XSRead.motifs !== 'function') return null;
+    var m;
+    try { m = window.XSRead.motifs(cells, w, h, { back: back || [] }); } catch (e) { return null; }
+    if (!m || !(m.count >= 2)) return null;
+    var dz = null;
+    if (typeof X.designsFromMotifs === 'function') {
+      try { dz = X.designsFromMotifs({ w: w, h: h, cells: cells, back: back || [] }, m); } catch (e2) { dz = null; }
+    }
+    var designs = dz && dz.designs && dz.designs.length ? dz.designs
+      : m.motifs.map(function (b, k) { return { x: b.x, y: b.y, w: b.w, h: b.h, squares: b.squares, name: 'Design ' + (k + 1) }; });
+    if (designs.length < 2) return null;
+    /* the sentence gives the designs' own stitched sizes (XSRead: 23 × 29 and 18 × 19);
+       the boxes grown to take in backstitch are only on the "keep" choices. When
+       designs were merged (their backstitch meets), xs-core's sentence says so. */
+    var text = designs.length === m.count && m.text ? m.text : ((dz && dz.text) || m.text || '');
+    if (dz && dz.loose && designs.length === m.count && m.text) text += ' ' + String(dz.text || '').replace(/^.*?squares\.\s*/, '');
+    return { designs: designs, motifs: m.motifs, text: text.trim(), cells: cells, w: w, h: h };
+  }
+
+  /** the line the pattern prints its size in, or the size alone (key.printedSize: { w, h, source }) */
+  function printedSizeWords(key) {
+    var ps = key && key.printedSize;
+    if (ps && ps.source) {
+      var mm = /(?:max(?:imum)?\s+)?stitch(?:es)?\s+count[^.;]*?\d+\s*\(?\s*[wh]\w*\s*\)?\s*(?:x|×|by)\s*\d+\s*\(?\s*[wh]\w*\s*\)?/i.exec(ps.source);
+      var s = mm ? mm[0] : ps.source;
+      if (s.length <= 70) return '“' + s.trim() + '”';
+    }
+    var d = key && key.design;
+    return d && d.w && d.h ? 'a size of ' + d.w + ' × ' + d.h + ' stitches' : '';
+  }
+
+  /**
+   * The designs block on a review: the sentence, the printed size when it fits
+   * none of them, and the choice. Returns { node, choice() -> null | box } or null.
+   */
+  function designsChoice(found, key) {
+    if (!found) return null;
+    var wrap = el('div', 'xs-designs');
+    wrap.setAttribute('role', 'group');
+    wrap.setAttribute('aria-label', 'Separate designs on this page');
+    var sentence = found.text || ('This chart has ' + found.designs.length + ' separate designs.');
+    wrap.appendChild(el('p', 'xs-designs-text', sentence));
+    var d = key && key.design;
+    if (d && d.w && d.h) {
+      var fits = found.designs.concat(found.motifs || []).some(function (b) {
+        return (b.w === d.w && b.h === d.h) || (b.w === d.h && b.h === d.w);
+      });
+      if (!fits) {
+        wrap.appendChild(el('p', 'muted xs-designs-printed', 'The pattern prints ' + printedSizeWords(key) +
+          ', which is not the size of any design on this page; the chart was read square by square, and nothing is resized to the printed number.'));
+      }
+    }
+    var fs = document.createElement('fieldset');
+    fs.className = 'xs-designs-pick';
+    var lg = document.createElement('legend');
+    lg.textContent = 'What to keep';
+    fs.appendChild(lg);
+    var name = 'xs-designs-' + Math.random().toString(36).slice(2, 8);
+    var opts = [{ id: 'both', label: (found.designs.length > 2 ? 'All ' + found.designs.length : 'Both') + ', as they sit on the page', sub: 'One project; each design’s own progress is shown' }]
+      .concat(found.designs.map(function (b, k) {
+        var mo = found.motifs && found.motifs.length === found.designs.length ? found.motifs[k] : null;
+        var grown = mo && (mo.w !== b.w || mo.h !== b.h);
+        var where = designWhere(b, found.designs);
+        return { id: String(k), label: 'Only ' + (b.name || ('Design ' + (k + 1))) + ' · ' + (mo ? mo.w + ' × ' + mo.h : b.w + ' × ' + b.h) + ' squares',
+          sub: (where ? where.charAt(0).toUpperCase() + where.slice(1) : '') + (grown ? (where ? '; ' : '') + 'kept as ' + b.w + ' × ' + b.h + ' so its backstitch comes too' : '') };
+      }));
+    var picked = 'both';
+    opts.forEach(function (o) {
+      var lab = el('label', 'xs-design-opt');
+      var r = document.createElement('input');
+      r.type = 'radio';
+      r.name = name;
+      r.value = o.id;
+      r.checked = o.id === 'both';
+      on(r, 'change', function () { if (r.checked) picked = o.id; });
+      lab.appendChild(r);
+      var tx = el('span', 'xs-design-opt-text');
+      tx.appendChild(el('span', 'xs-design-opt-label', o.label));
+      if (o.sub) tx.appendChild(el('span', 'muted xs-design-opt-sub', o.sub));
+      lab.appendChild(tx);
+      fs.appendChild(lab);
+    });
+    wrap.appendChild(fs);
+    /* wave M (stitcher #4): what the choice keeps, in numbers, updated as it changes */
+    var keepsP = el('p', 'xs-designs-keeps');
+    keepsP.setAttribute('aria-live', 'polite');
+    function keepsWords() {
+      var b = picked === 'both' ? null : found.designs[+picked];
+      var cells = found.cells, W = found.w, x0 = b ? b.x : 0, y0 = b ? b.y : 0, bw = b ? b.w : W, bh = b ? b.h : found.h;
+      var n = 0, cols = {};
+      if (cells && W) {
+        for (var yy = y0; yy < y0 + bh; yy++) for (var xx = x0; xx < x0 + bw; xx++) {
+          var v = cells[yy * W + xx];
+          if (v !== null && v !== undefined && v >= 0) { n++; cols[v] = 1; }
+        }
+      }
+      keepsP.textContent = (b ? 'Keeps ' + (b.name || 'this design') + ': ' : 'Keeps the whole page: ') +
+        comma(n) + ' ' + (n === 1 ? 'stitch' : 'stitches') + ' in ' + plural(Object.keys(cols).length, 'colour') +
+        ', ' + bw + ' × ' + bh + ' squares.';
+    }
+    Array.prototype.forEach.call(fs.querySelectorAll('input'), function (r) { on(r, 'change', function () { if (r.checked) keepsWords(); }); });
+    keepsWords();
+    wrap.appendChild(keepsP);
+    return {
+      node: wrap,
+      choice: function () { return picked === 'both' ? null : found.designs[+picked] || null; },
+      designs: found.designs
+    };
+  }
+
+  /** where a design sits, in words a stitcher can find on the paper */
+  function designWhere(b, all) {
+    var cx = b.x + b.w / 2, cy = b.y + b.h / 2, xs = [], ys = [];
+    all.forEach(function (o) { xs.push(o.x + o.w / 2); ys.push(o.y + o.h / 2); });
+    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs), minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+    var v = maxY - minY > 4 ? (cy === minY ? 'top' : cy === maxY ? 'bottom' : '') : '';
+    var hz = maxX - minX > 4 ? (cx === minX ? 'left' : cx === maxX ? 'right' : '') : '';
+    var w = (v && hz) ? v + ' ' + hz : (v || hz);
+    return w ? 'the one at the ' + w + ' of the page' : '';
+  }
+
+  /** after a read is used: keep one design (crop) or note both (data.designs) */
+  function keepDesigns(cd, res) {
+    var pick = res && res.keepDesign, list = res && res.designsFound;
+    if (!list || list.length < 2) return cd;
+    if (pick && typeof X.cropDesign === 'function') {
+      var crop = X.cropDesign(X.normalize(cd, null), pick);
+      crop.source.warnings = ['kept ' + (pick.name || 'one design') + ' (' + pick.w + ' × ' + pick.h + ' squares) of the ' +
+        list.length + ' on the page; the key’s printed counts are for the whole page'].concat(crop.source.warnings || []).slice(0, 12);
+      return crop;
+    }
+    if (typeof X.designStats === 'function') {
+      cd.designs = list.map(function (b) { return { x: b.x, y: b.y, w: b.w, h: b.h, name: b.name }; });
+    }
+    return cd;
+  }
+
+  /* the project screen: one line per kept design ("Design 1 · 23 × 29 squares ·
+     12 of 440 stitches · 3%"), worked out a moment after a tap so the tap stays fast */
+  var designsTimer = 0;
+  function scheduleDesignsLine(n, projectId, data) {
+    if (!n || !n.designsLine) return;
+    var has = data && Array.isArray(data.designs) && data.designs.length >= 2 && typeof X.designStats === 'function';
+    if (!has) { n.designsLine.hidden = true; return; }
+    if (designsTimer) window.clearTimeout(designsTimer);
+    designsTimer = window.setTimeout(function () {
+      designsTimer = 0;
+      var p = Store.project(projectId), d = p && dataOf(p);
+      if (!d || !n.designsLine.isConnected) return;
+      var list;
+      try { list = X.designStats(d); } catch (e) { list = []; }
+      clear(n.designsLine);
+      list.forEach(function (s) { n.designsLine.appendChild(el('li', null, s.text)); });
+      n.designsLine.hidden = !list.length;
+    }, n.designsLine.childNodes.length ? 250 : 0);
+  }
+
+  /* wave M (stitcher #5): two imports of one page that each keep a design were
+     both "Xs wocs robin"; the project's name now says which design it kept */
+  function nameKeptDesign(projectId, kd) {
+    if (!kd) return;
+    var p = Store.project(projectId);
+    if (!p || typeof Store.updateProject !== 'function') return;
+    var tag = (kd.name || 'one design');
+    if (String(p.name || '').indexOf(tag) >= 0) return;
+    try { Store.updateProject(projectId, { name: (String(p.name || 'Cross-stitch').trim() + ' · ' + tag).slice(0, 80) }); } catch (e) { /* the name is a nicety */ }
+  }
+
+  /** a read's page regions moved into a kept design's own squares (renderPages draws after the crop) */
+  function regionsForDesign(regions, b) {
+    if (!Array.isArray(regions) || !b) return regions;
+    return regions.map(function (g) {
+      var r = g && g.region;
+      if (!r) return g;
+      var x0 = Math.max(r.x, b.x), y0 = Math.max(r.y, b.y), x1 = Math.min(r.x + r.w, b.x + b.w), y1 = Math.min(r.y + r.h, b.y + b.h);
+      var q = {};
+      for (var k in g) if (Object.prototype.hasOwnProperty.call(g, k)) q[k] = g[k];
+      q.region = x1 > x0 && y1 > y0 ? { x: x0 - b.x, y: y0 - b.y, w: x1 - x0, h: y1 - y0 } : null;
+      return q;
+    }).filter(function (g) { return g && g.region; });
   }
 
   /**
@@ -7286,8 +7726,15 @@
           comma(res.verify.agree || 0) + ' of ' + comma(res.verify.cells) + ' squares: symbol and colour agree' +
           (res.verify.disagree ? '; ' + comma(res.verify.disagree) + ' do not (≠)' : '') + '.'));
       } else if (reader === 'drawn') {
-        box.appendChild(el('p', 'muted', 'Read square by square from the symbols the key draws. An Anchor key prints no colours, ' +
-          'so the swatches stay “colour not known”, and no stitch counts, so this read cannot be checked against it.'));
+        /* wave M (stitcher): the Tea time key prints a colour column and the app uses it: say what this key gave */
+        var dPal = (res.palette || []).filter(function (e) { return e && !e.unresolved; });
+        var dHex = dPal.filter(function (e) { return e.hex && e.hexFrom !== 'none'; }).length;
+        var dCnt = (key && key.entries || []).some(function (e) { return e.stitchCount > 0; });
+        box.appendChild(el('p', 'muted', 'Read square by square from the symbols the key draws. ' +
+          (dHex === 0 ? 'This key prints no colours, so the swatches stay “colour not known”'
+            : dHex < dPal.length ? 'The swatches use the colours this key prints; ' + plural(dPal.length - dHex, 'thread') + ' with none stay “colour not known”'
+              : 'The swatches use the colours this key prints') +
+          (dCnt ? '.' : ', and the key prints no stitch counts, so this read cannot be checked against it.')));
       }
       if (res.join && res.join.joined) {
         box.appendChild(el('p', res.join.sizeOk === false ? 'xs-size-doubt' : 'muted',
@@ -7297,9 +7744,17 @@
       }
       /* round 4: the size the pattern states, when the read differs (a drawn
          chart's read covers the stitched design, not the ruled margin) */
-      if (key && key.design && key.design.w && key.design.h && (res.w !== key.design.w || res.h !== key.design.h)) {
+      /* wave M: a page of separate designs says so, each with its own size, and asks what to keep */
+      var found = designsOfRead(res.cells, res.w, res.h, res.back);
+      var dch = designsChoice(found, key);
+      if (dch) box.appendChild(dch.node);
+      else if (key && key.design && key.design.w && key.design.h && (res.w !== key.design.w || res.h !== key.design.h)) {
         box.appendChild(el('p', 'muted', 'The pattern states ' + key.design.w + ' × ' + key.design.h + ' stitches; the stitches read cover ' +
           res.w + ' × ' + res.h + '. ' + (reader === 'drawn' ? 'The chart’s empty ruled margin is left out.' : 'Check the size on the chart before you use it.')));
+      }
+      /* wave M (stitcher): a symbol-font chart is shown with the font's letters, not the shapes on the paper */
+      if (reader === 'symbols') {
+        box.appendChild(el('p', 'xs-symbols-differ', 'The app uses its own symbols: they are not the ones on your paper. Go by the thread number, not the symbol.'));
       }
       box.appendChild(el('p', 'muted', 'Read in ' + secs + ' s. ' + (reader === 'grid'
         ? 'Using it replaces the colour key with the one read from the grid and switches counting to individual ' +
@@ -7334,7 +7789,8 @@
         order0.forEach(function (nm) { totalUr += byName[nm]; });
         var urP = el('p', 'xs-grid-unresolved', comma(totalUr) + ' ' + (totalUr === 1 ? 'square is' : 'squares are') +
           ' not clearly one key colour: ' + order0.slice(0, 4).map(function (nm) {
-            return comma(byName[nm]) + ' × ' + nm.charAt(0).toLowerCase() + nm.slice(1);
+            /* wave M (stitcher): "an unknown colour" reads mid-sentence; a thread ("DMC 783", "Anchor 0925") keeps its capital */
+            return comma(byName[nm]) + ' × ' + (/^(An?|The) [a-z]/.test(nm) ? nm.charAt(0).toLowerCase() + nm.slice(1) : nm);
           }).join('; ') + (order0.length > 4 ? '; and ' + (order0.length - 4) + ' more kinds' : '') +
           '. Using it keeps them marked “?” on the chart, and the key lets you choose which colour each is.');
         box.appendChild(urP);
@@ -7342,17 +7798,29 @@
       var orn0 = ornamentsOf(res, res.palette || []);
       if (orn0) box.appendChild(el('p', 'muted', ornamentWords(orn0) + '.'));
       if (res.warnings.length) box.appendChild(warningList('Notes', res.warnings.slice(0, 4), true));
-      var off = !!(gcheck && gcheck.verdict === 'off') ||
-        !!(res.verify && res.verify.cells && res.verify.disagree > res.verify.cells * 0.05) || !!(res.join && res.join.sizeOk === false);
+      /* wave M (stitcher): the confirm names the real reason. The robin (440 of 440
+         squares agree) was asked "colours that are off?" only because its printed
+         79 × 40 is not the read size; on a page of separate designs that is said
+         above and is no reason to hold back "Use it". */
+      var offColours = !!(gcheck && gcheck.verdict === 'off');
+      var offSquares = !!(res.verify && res.verify.cells && res.verify.disagree > res.verify.cells * 0.05);
+      var offSize = !!(res.join && res.join.sizeOk === false) && !dch;
+      var off = offColours || offSquares || offSize;
       var use = button('btn primary block', off ? 'Use it anyway…' : 'Use it');
       if (hasCheck && typeof C.check.demote === 'function') C.check.demote(use, gcheck);
       else if (off) use.classList.remove('primary');
       on(use, 'click', function () {
+        if (dch) { res.designsFound = dch.designs; res.keepDesign = dch.choice(); }
         if (!off) { onUse(res); return; }
         C.confirmSheet({
-          title: 'Use it with colours that are off?',
-          message: (gcheck.summary || '') + ' The chart may be wrong where those colours are. ' +
-            'You can fix them from the key afterwards.',
+          title: offColours ? 'Use it with colours that are off?'
+            : offSquares ? 'Use it with squares where symbol and colour disagree?'
+              : 'Use it at a size the pattern does not print?',
+          message: offColours ? ((gcheck && gcheck.summary) || '') + ' The chart may be wrong where those colours are. ' +
+            'You can fix them from the key afterwards.'
+            : offSquares ? comma(res.verify.disagree) + ' of ' + comma(res.verify.cells) + ' squares do not agree (≠ on the chart). ' +
+              'The chart may be wrong there; check them against the paper.'
+              : 'The joined chart is not the size the pattern states. Check its edges against the paper.',
           confirmText: 'Use it anyway',
           cancelText: 'Go back'
         }).then(function (ok) { if (ok) onUse(res); });
@@ -7415,14 +7883,16 @@
       cd.source.warnings = warn.concat(['grid read from the PDF by the beta reader'])
         .concat(res.warnings || []).slice(0, 12);
       if (gridInfo) { cd.source.check = gridInfo; cd.source.kind = 'pdf'; }
-      return X.normalize(cd, null);
+      return startOnCrosses(X.normalize(keepDesigns(cd, res), null));
     });
     forgetCaches();
     C.closeAllSheets();
     C.render();
     fb('done');
-    toast('Grid read · ' + res.w + ' × ' + res.h + ' stitches · ' +
-      plural(palette.length, 'colour'), { ms: 4200 });
+    var kd = res.keepDesign;
+    nameKeptDesign(projectId, kd);
+    toast('Grid read · ' + (kd ? (kd.name || 'one design') + ' kept, ' + kd.w + ' × ' + kd.h : res.w + ' × ' + res.h) + ' stitches · ' +
+      plural(kd ? (dataOf(Store.project(projectId)) || { palette: palette }).palette.length : palette.length, 'colour'), { ms: 4200 });
     checkSize(projectId);
   }
 
@@ -8523,6 +8993,7 @@
       title: key && key.design && key.design.title || '',
       strands: key && key.strandsDefault || null,
       design: declared || {},
+      printedSize: key && key.printedSize || null,
       fabric: key && key.fabric ? { count: key.fabric.count || null, kind: key.fabric.kind || null, over: key.fabric.over || null } : null
     };
     var cands = [];
@@ -8770,7 +9241,9 @@
           box.appendChild(stopBtn);   // round 6: a visible Stop on the join itself
           proceed(b, declared);
         });
-        box2.appendChild(anyway);
+        /* wave M: the printed size is the second choice, after "as it is" (the
+           robin's printed 79 × 40 fits nothing on its page: two designs of
+           23 × 29 and 18 × 19). Appended below the as-found button. */
         /* round 4: or read it as found, and fix the size on the review ("Is the size right?") */
         var asFound = button('btn ghost block xs-read-asfound', 'Read page ' + b.n + ' as it is, and check the size there');
         on(asFound, 'click', function () {
@@ -8781,6 +9254,8 @@
           proceed(b, null, true);
         });
         box2.appendChild(asFound);
+        anyway.textContent = 'Read page ' + b.n + ' as the printed ' + declared.w + ' × ' + declared.h + ' instead';
+        box2.appendChild(anyway);
         var counted = entries.some(function (e) { return e.stitchCount > 0; });
         box2.appendChild(el('p', 'muted xs-import-note', counted
           ? 'The check against the key’s stitch counts will say plainly whether that worked.'
@@ -8833,7 +9308,7 @@
     var LOW = typeof R.LOW_CONF === 'number' ? R.LOW_CONF : LOW_CONF_DEFAULT;
 
     var res = null, lastGood = null, token = null, timer = null, closed = false;
-    var resCounts = null, palSig = '';
+    var resCounts = null, palSig = '', designsPick = null;
     var pic = null, picW = 0, picH = 0, picUrl = null;
     var show = 'picture', pickFabric = false;
     var cols = readColours();
@@ -9171,7 +9646,9 @@
       return {
         crop: o.crop, size: o.size, lattice: o.lattice, key: hasKey() ? o.key : null,
         fabric: o.fabric, mode: o.mode, maxColors: o.maxColors,
-        assign: Object.keys(o.assign).length ? o.assign : null, token: tok
+        assign: Object.keys(o.assign).length ? o.assign : null, token: tok,
+        /* wave M (xs-read §2): only after "Read it anyway" on symbols under 13 px */
+        smallSymbols: o.smallSymbols === true ? true : undefined
       };
     }
 
@@ -9332,6 +9809,19 @@
                 'a photo or a printed key beside it adds colours a chart does not have.'
               : 'Try a bigger picture, or type the size in stitches under “Is the size right?”.'));
         n.results.appendChild(help);
+        /* wave M (xs-read §2): symbols too small to tell apart. The message says
+           why and what picture works; reading anyway is offered, never as the
+           main button, and the read it gives is marked and "Use" demoted. */
+        if (r.reason === 'symbols-too-small') {
+          help.firstChild.textContent = 'Nothing was read, so nothing was changed. A bigger or sharper picture of the chart reads it properly.';
+          var anyway = button('btn ghost block xs-small-anyway', 'Read it anyway (check every symbol against the paper)');
+          on(anyway, 'click', function () {
+            anyway.disabled = true;
+            o.smallSymbols = true;
+            run();
+          });
+          help.appendChild(anyway);
+        }
         if (r.reason === 'looks-like-a-key' && keyReadAvailable()) {
           help.firstChild.textContent = 'This looks like a colour key, not a chart.';
           var kb = button('btn primary block', 'Read it as a colour key');
@@ -9365,9 +9855,20 @@
       verdict.textContent = chk && chk.summary ? chk.summary
         : 'The key gave no stitch counts, so this read cannot be checked. Type the counts from the key below if you have them.';
       n.results.appendChild(verdict);
+      /* wave M: a page of separate designs (the robin) says so, each with its own
+         size and a choice of what to keep; it replaces "the size may be wrong,
+         type another" there, which pointed the stitcher at the printed 79 × 40 */
+      designsPick = designsChoice(designsOfRead(r.cells, r.size && r.size.w, r.size && r.size.h, null),
+        { design: keyMeta.design || {}, printedSize: keyMeta.printedSize || null });
+      if (designsPick) {
+        n.results.appendChild(designsPick.node);
+        (r.sizeVerdict === 'doubtful' ? r.sizeEvidence || [] : []).forEach(function (ev) {
+          if (ev && ev.ok === false && ev.detail) designsPick.node.appendChild(el('p', 'muted xs-read-note', ev.detail));
+        });
+      }
       /* wave K (xs-read 2): a size the lattice's own evidence doubts is said
          plainly, with the reasons, and the size steppers opened to correct it */
-      if (r.sizeVerdict === 'doubtful') {
+      if (r.sizeVerdict === 'doubtful' && !designsPick) {
         var dz = el('div', 'xs-size-doubt');
         dz.setAttribute('role', 'note');
         dz.appendChild(el('p', null, 'The size ' + r.size.w + ' × ' + r.size.h + ' may be wrong. If your chart says ' +
@@ -9462,11 +9963,20 @@
         } catch (e) { /* ignore */ }
       }
       /* a typed size the squares do not fit keeps Use available, not primary (honest, never blocking) */
-      if (n.useBtn && r.sizeCheck && r.sizeCheck.agrees === false) {
+      /* wave M: a read of symbols under 13 px ("Read it anyway") is marked, and Use is not the main button */
+      var smallWhy = o.smallSymbols === true ? 'the symbols were read below the size the reader trusts; check every symbol against the paper' : '';
+      if (smallWhy) {
+        var sn = el('p', 'xs-size-doubt xs-small-read', 'Read from small symbols: about 1 square in 10 may be the wrong symbol. ' +
+          'Check every symbol against the paper before you use it, or read a bigger picture.');
+        sn.setAttribute('role', 'note');
+        n.results.insertBefore(sn, n.results.firstChild);
+      }
+      if (n.useBtn && ((r.sizeCheck && r.sizeCheck.agrees === false) || smallWhy)) {
+        var whyNot = r.sizeCheck && r.sizeCheck.agrees === false ? r.sizeCheck.detail : smallWhy;
         n.useBtn.classList.remove('primary');
         n.useBtn.classList.add('xs-size-demoted');
-        n.useBtn.title = 'Not the main choice yet: ' + r.sizeCheck.detail;
-        n.useBtn.setAttribute('aria-description', 'Not the main choice yet: ' + r.sizeCheck.detail);
+        n.useBtn.title = 'Not the main choice yet: ' + whyNot;
+        n.useBtn.setAttribute('aria-description', 'Not the main choice yet: ' + whyNot);
       } else if (n.useBtn && n.useBtn.classList.contains('xs-size-demoted')) {
         n.useBtn.classList.remove('xs-size-demoted');
         n.useBtn.removeAttribute('title');
@@ -9801,7 +10311,8 @@
       var go = function () {
         applyRead(projectId, res, {
           src: src, o: o, renames: renames, typed: typed, check: chk, keyMeta: keyMeta,
-          data: dataNow(), statusTo: setStatus
+          data: dataNow(), statusTo: setStatus,
+          designsFound: designsPick ? designsPick.designs : null, keepDesign: designsPick ? designsPick.choice() : null
         });
       };
       if (chk && chk.verdict === 'off') {
@@ -10087,9 +10598,10 @@
         warnings: ((res.stats && res.stats.warnings) || []).slice(0, 12),
         check: info, picture: x.src.blob ? keys.pic : undefined
       };
-      return next;
+      return startOnCrosses(keepDesigns(next, { designsFound: x.designsFound, keepDesign: x.keepDesign }));
     });
 
+    nameKeptDesign(projectId, x.keepDesign);
     var after = Store.project(projectId);
     var meta = {
       v: 1, fileName: String(x.src.name || ''), savedAt: Date.now(),
@@ -10110,8 +10622,8 @@
 
     forgetCaches();
     var dd = after ? dataOf(after) : null;
-    var msg = 'Chart read from the picture · ' + (dd ? dd.chart.w + ' × ' + dd.chart.h + ' · ' : '') +
-      plural(pal.length, 'colour');
+    var msg = 'Chart read from the picture · ' + (x.keepDesign ? (x.keepDesign.name || 'one design') + ' kept · ' : '') +
+      (dd ? dd.chart.w + ' × ' + dd.chart.h + ' · ' : '') + plural(dd ? dd.palette.length : pal.length, 'colour');
 
     if (x.src.pdf && x.src.pdf.handle && typeof x.src.pdf.handle.renderPage === 'function') {
       /* keep the PDF's pages too, exactly as a PDF import does */
@@ -10205,12 +10717,26 @@
     return { code: f.code || t, name: f.name || '', hex: f.hex || null };
   }
 
+  /** a key-picture row the reader kept as a Light Effects code (E3852): code null, read.prefix 'E' */
+  function isLightEffects(e) {
+    return !!(e && !e.code && e.read && e.read.prefix === 'E' && e.read.text && /^E\d{3,4}$/i.test(String(e.read.text)));
+  }
+
   /** KeyRead entries + the stitcher's choices -> parseKey-shaped entries to keep. */
   function keyEntriesFrom(res, choices) {
     var out = [], left = 0;
     (res && res.entries || []).forEach(function (e, i) {
       var pick = choices[i] ? confirmCode(choices[i]) : null;
       var exact = e.read && e.read.status === 'exact' && e.code;
+      if (!pick && isLightEffects(e)) {
+        out.push({
+          symbol: '', brand: 'DMC', code: String(e.read.text), name: 'Light Effects', hex: null, hexFrom: 'none',
+          strands: e.strands || null, stitchCount: e.stitchCount || null, skeins: null,
+          kind: e.kind || 'cross', glyph: e.glyph && e.glyph.clean ? e.glyph : null,
+          line: e.line || ('DMC ' + e.read.text + ' (Light Effects, as printed)')
+        });
+        return;
+      }
       if (!pick && !exact) { left++; return; }
       var code = pick ? pick.code : e.code;
       var tab = confirmCode(code) || {};
@@ -10357,7 +10883,10 @@
         var txt = el('div', 'xs-key-text');
         var conf = choices[i] ? confirmCode(choices[i]) : null;
         var tabName = rd.status === 'exact' ? (e.name || (confirmCode(e.code) || {}).name || '') : '';
-        var head = rd.status === 'exact'
+        /* wave M (xs-read §4): a Light Effects code (E3852) is kept as printed; its colour is not in the app's list */
+        var lightFx = isLightEffects(e);
+        var head = lightFx ? 'DMC ' + rd.text + ' · colour not known (Light Effects)'
+          : rd.status === 'exact'
           ? 'DMC ' + e.code + (tabName ? ' · ' + tabName : '')
           : conf ? 'DMC ' + conf.code + (conf.name ? ' · ' + conf.name : '') + ' (you chose)'
             : rd.status === 'partial' ? 'DMC ' + rd.text + ' · check' : 'Not read';
@@ -10369,9 +10898,10 @@
            number never looks like "this colour has no count". */
         else if (rd.countStatus === 'not-read') sub.push('count not read' + (rd.countWhy ? ' (' + rd.countWhy + ')' : ''));
         if (rd.status === 'exact') sub.push('read from the picture');
-        if (rd.why && rd.status !== 'exact') sub.push(rd.why);
+        if (lightFx) sub.push('kept as printed; the swatch stays hatched');
+        else if (rd.why && rd.status !== 'exact') sub.push(rd.why);
         txt.appendChild(el('span', 'xs-key-sub', sub.join(' · ')));
-        if (rd.status !== 'exact') {
+        if (rd.status !== 'exact' && !lightFx) {
           var fix = el('div', 'xs-keyread-fix');
           (rd.candidates || []).forEach(function (cd) {
             var f = confirmCode(cd);
@@ -11463,6 +11993,7 @@
       setCrosshair(clampInt(x, 0, Math.max(0, view.w - 1), 0), clampInt(y, 0, Math.max(0, view.h - 1), 0));
       saveViewState(id, { cx: view.cx, cy: view.cy });
       if (sm.chart) sm.chart.centerOn(view.cx, view.cy, 16);
+      if (sheetChart) sheetChart.centerOn(view.cx, view.cy);
     },
     openSheet: function (name, o) {
       var id = screenProjectId() || (o && o.projectId);
@@ -11508,6 +12039,7 @@
         return stitchModeReadout(p, d);
       },
       view: function () { return view; },
+      smChart: function () { return sm.chart; }, backCounting: backCounting, countedBackStep: countedBackStep, backCountWidths: backCountWidths, colourBarWords: colourBarWords,
       markCellList: markCellList,
       markPageDone: markPageDone,
       openFindSheet: openFindSheet,
@@ -11576,6 +12108,9 @@
       plainWarning: plainWarning,
       itVoice: itVoice,
       strandsOf: strandsOf, skeinBuy: skeinBuy, shoppingListText: shoppingListText, letterPalette: letterPalette,
+      designsOfRead: designsOfRead, designsChoice: designsChoice, keepDesigns: keepDesigns, regionsForDesign: regionsForDesign,
+      startOnCrosses: startOnCrosses, centreWords: centreWords, nameKeptDesign: nameKeptDesign, backStyleOf: backStyleOf,
+      backCasing: backCasing, backFocusWidths: backFocusWidths, contrastOf: contrastOf, sheetChart: function () { return sheetChart; }, markLayerItem: markLayerItem,
       openSummarySheet: openSummarySheet,
       ornamentsOf: ornamentsOf,
       markMilestone: markMilestone,

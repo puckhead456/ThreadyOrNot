@@ -1106,7 +1106,7 @@ function waveK() {
     var nap = S.napNotes(p.sourceText);
     t(nap.length >= 3, nap.length + ' nap-direction sentences, with pages');
     t(p.steps.some(function (s) { return S.stepSetup(s.text, p).nap; }), 'a nap chip on the steps that need it');
-    t(!p.sizes, 'KNOWN: "Fits S, M, L" is not a size chart (honest: no chart)');
+    t(p.sizes && p.sizes.from === 'finished size line' && !p.sizes.chart.length, 'wave M: "Fits S, M, L" is read as a one-size FINISHED chart (no body rows, so no size is suggested from it)');
   });
   on('sew-tianas-margo-top-A0', 'A0 + print-at-home pair (P5)', function (got, t) {
     return textFor('sew-tianas-margo-top-A4').then(function (g4) {
@@ -1212,7 +1212,7 @@ function waveL() {
     t(nums.length >= 26, nums.length + ' numbered steps read (was 6 of 31 in a jumble)');
     t(nums.every(function (n, i) { return !i || n > nums[i - 1]; }), 'in printed number order');
     var c = S.importCheck(p, { emptyPages: got.emptyPages });
-    t(c.rows.filter(function (r) { return /^Step \d/.test(r.label); }).map(function (r) { return r.label; }).join() === 'Step 26', 'the one step not read (26) is named, nothing else');
+    t(!c.rows.some(function (r) { return /^Step \d/.test(r.label); }), 'wave M: step 26 (one long line on page 18) is read too: no step is missing');
   });
   on('sew-freespirit-harmony-quilt', 'every fabric\'s cuts against the booklet (the sewist\'s blocker)', function (got, t, p) {
     function sum(letter, re) {
@@ -1285,6 +1285,235 @@ function waveL() {
   return chain;
 }
 
+/**
+ * Wave M (sew-engine): tables read from the page layout (Sewing.readPdfTables + withPdfTables),
+ * every number checked against the rendered page by eye; Rozelle's fabric table from the text.
+ * Shapes and numbers only.
+ */
+function waveM() {
+  var S = window.Sewing;
+  var chain = Promise.resolve();
+  function on(name, title, fn) {
+    chain = chain.then(function () {
+      return textFor(name).then(function (got) {
+        group('wave M · ' + name + ' — ' + title);
+        if (!got || got.error || typeof got.text !== 'string') { skip(name + ' (absent or no text)'); return; }
+        var t = function (cond, label) { log(!!cond, name + ': wave M: ' + label); };
+        return fetchBlob('../tmp-pdf/' + name + '.pdf').then(function (blob) {
+          if (!blob || !S.readPdfTables || !window.PdfText || !PdfText.isAvailable()) { skip(name + ' (no PDF or no reader)'); return; }
+          return PdfText.open(new File([blob], name + '.pdf', { type: 'application/pdf' })).then(function (h) {
+            return S.readPdfTables(h, {}).then(function (tables) {
+              try { h.destroy(); } catch (e) { /* ignore */ }
+              var text = S.withPdfTables(got.text, tables);
+              return fn(got, t, S.parse(text), tables, text);
+            });
+          });
+        }).then(null, function (e) { log(false, name + ': wave M check threw', String(e && e.message)); });
+      });
+    });
+  }
+  function row(rows, label) { return (rows || []).filter(function (r) { return r.label === label; })[0] || { values: [] }; }
+  on('sew-peppermint-belle-shirt', 'the turned size charts and the headerless fabric table', function (got, t, p, tables, text) {
+    var before = S.parse(got.text);
+    t(!before.sizes && !before.fabric.length, 'from the text alone: no chart, no fabric (the honest "not read" stays without the layout)');
+    t(tables.found === 3 && Object.keys(tables.pages).join() === '4,5,6', 'three tables, on pages 4 (fabric), 5 (body) and 6 (finished)');
+    t(p.sizes && p.sizes.labels.join('') === 'ABCDEFGHIJKLMNO', '15 sizes A–O');
+    var bust = row(p.sizes && p.sizes.chart, 'Bust'), waist = row(p.sizes && p.sizes.chart, 'Waist'), hip = row(p.sizes && p.sizes.chart, 'Hip');
+    t(bust.values[0] === '75cm/29.5"' && bust.values[5] === '96cm/37.8"' && bust.values[14] === '141cm/55.5"', 'body bust A 75 cm / 29.5", F 96 / 37.8, O 141 / 55.5 (looked at on page 5)');
+    t(waist.values[3] === '70cm/27.6"' && hip.values[10] === '129cm/50.8"', 'waist D 70 / 27.6, hip K 129 / 50.8');
+    var fin = p.sizes ? p.sizes.finished.map(function (r) { return r.label; }) : [];
+    t(fin.join('|') === 'Bust|Waist (41cm below SNP)|Shoulder to shoulder|Shoulder length|Sleeve length (sleeve and cuff)|Length shirt (side neck to hem)|Length dress (side neck to hem)', 'seven finished measurements, named as printed: ' + fin.join(' | '));
+    t(row(p.sizes.finished, 'Waist (41cm below SNP)').values[3] === '118.00cm/46.4"' && row(p.sizes.finished, 'Shoulder length').values[0] === '11.5cm/4.5"', 'finished waist D 118.00 / 46.4 (as printed), shoulder length A 11.5 / 4.5');
+    var sc = S.readSizeChart(p);
+    t(sc && sc.check.verdict === 'exact', 'the chart check: every row grows, cm and inches agree');
+    var adv = S.suggestSize(sc, [{ label: 'Bust', value: 96, unit: 'cm' }, { label: 'Waist', value: 80, unit: 'cm' }, { label: 'Hip', value: 104, unit: 'cm' }]);
+    t(adv && adv.suggestion && adv.suggestion.size === 'F' && !adv.suggestion.blend.length, 'the size advisor: 96 / 80 / 104 cm is size F, no blend (' + (adv && adv.why) + ')');
+    t(p.fabric.map(function (f) { return f.width + ' ' + f.amounts[0] + ' ' + f.amounts[5] + ' ' + f.amounts[14]; }).join(' | ') === '150 cm 1.6 m 1.6 m 2.1 m | 110 cm 2.2 m 2.6 m 2.9 m', 'fabric for A / F / O: 150 cm wide 1.6 / 1.6 / 2.1 m, 110 cm wide 2.2 / 2.6 / 2.9 m (looked at on page 4): ' + p.fabric.map(function (f) { return f.name + ' ' + f.width + ' ' + f.amounts.join(','); }).join(' | '));
+    t(!p.warnings.some(function (w) { return /No size chart/.test(w); }), 'no "No size chart found" warning');
+    t(S.withPdfTables(text, tables) === text, 'putting the tables in twice changes nothing');
+    var d = S.toCraftData(S.parse(text));
+    t(S.parse(d.sourceText).sizes.labels.length === 15, 'the saved source text keeps the chart (a re-read finds it again)');
+  });
+  on('sew-peppermint-rozelle-slip', 'two turned charts on one page, the fabric table', function (got, t, p, tables) {
+    var before = S.parse(got.text);
+    t(before.fabric.length === 4 && before.sizes && before.sizes.labels.length === 16 && !before.sizes.chart.length, 'from the text alone: the fabric table (4 rows) and its 16 sizes; the chart not read (was 0 fabric rows, no sizes)');
+    var main140 = before.fabric.filter(function (f) { return f.name === 'Main fabric' && f.width === '140 cm'; })[0];
+    var lin114 = before.fabric.filter(function (f) { return f.name === 'Lining fabric' && f.width === '114 cm'; })[0];
+    t(main140 && main140.amounts[0] === '1.10 m / 1.20 yd' && main140.amounts[15] === '1.87 m / 2.05 yd', 'main fabric 140 cm: A 1.10 m / 1.20 yd … P 1.87 / 2.05 (looked at on page 6)');
+    t(lin114 && lin114.amounts[10] === '0.66 m / 0.72 yd' && lin114.amounts[13] === '0.77 m / 0.84 yd', 'lining 114 cm: K 0.66 / 0.72, N 0.77 / 0.84');
+    t(tables.found === 2 && Object.keys(tables.pages).join() === '7', 'with the layout: the body and finished charts, both on page 7');
+    t(p.sizes && p.sizes.labels.join('') === 'ABCDEFGHIJKLMNOP' && p.sizes.chart.length === 3 && p.sizes.finished.length === 3, '16 sizes A–P, bust / waist / hip, body and finished');
+    t(row(p.sizes.chart, 'Bust').values[5] === '94cm/37.5"' && row(p.sizes.finished, 'Waist').values[0] === '70.9cm/27.9"', 'body bust F 94 / 37.5, finished waist A 70.9 / 27.9 (looked at)');
+    var sc = S.readSizeChart(p);
+    var hipRow = sc && sc.check.rows.filter(function (r) { return r.label === 'Hip'; })[0];
+    t(hipRow && hipRow.verdict === 'off' && /2 cells/.test(hipRow.why), 'the booklet\'s own misprints are shown, not hidden: hip B 93 cm / 36" and D 98 / 38" disagree');
+    t(p.fabric.length === 4, 'the fabric table still reads under the chart\'s sizes');
+    t(p.fabric.every(function (f) { return !f.unsure; }), 'every Rozelle fabric row is sure (an amount printed under every size)');
+  });
+  // Item 4: per-row confidence on fabric and notion rows (text only)
+  function textOnly(name, title, fn) {
+    chain = chain.then(function () {
+      return textFor(name).then(function (got) {
+        group('wave M · ' + name + ' — ' + title);
+        if (!got || got.error || typeof got.text !== 'string') { skip(name + ' (absent or no text)'); return; }
+        try { fn(S.parse(got.text), function (cond, label) { log(!!cond, name + ': wave M: ' + label); }); }
+        catch (e) { log(false, name + ': wave M check threw', String(e && e.message)); }
+      });
+    });
+  }
+  textOnly('sew-peppermint-belle-shirt', 'fabric advice kept apart from things to buy; step 26 read', function (p, t) {
+    t((p.fabricAdvice || []).length === 12, '12 fabric-advice bullets (fibre names, weight, "not too transparent"…) kept apart as fabricAdvice (' + (p.fabricAdvice || []).length + ')');
+    t(p.notions.length === 3 && p.notions.every(function (n) { return /fusing|thread|buttons/i.test(n.text) && !n.unsure; }), 'the notions are the 3 things to buy: the fusing, the thread and the buttons');
+    t(!S.shoppingListV2(S.toCraftData(p), {}).some(function (x) { return /^(?:Linen|Silk|Flannel)$/.test(x.text); }), 'no fabric advice on the shopping list');
+    var s26 = p.steps.filter(function (s) { return s.n === 26; })[0];
+    t(s26 && s26.page === 18 && /^To mark your button positions/.test(s26.text), 'step 26 (one very long line on page 18) is its own step, not glued into step 27');
+    t(S.importCheck(p, {}).rows[0].verdict === 'exact', 'the import check reads all 27 numbered steps');
+  });
+  textOnly('sew-moda-quick-sew-bag', 'a count and a size in a notion', function (p, t) {
+    var ss = p.notions.filter(function (n) { return /Soft and Stable/.test(n.text); })[0];
+    t(ss && ss.text === 'Soft and Stable by Annie: 2 pieces, 18" x 22"' && ss.qty === 2, '"2–18"x 22"" is 2 pieces of 18" x 22" (the steps print the size on its own)');
+  });
+  textOnly('sew-moda-mfcim-sampler', 'block-of-the-month cutting pages, per fabric and per block', function (p, t) {
+    var rows = p.cuttingList.filter(function (r) { return r.from === 'block-of-the-month'; });
+    var shown = rows.filter(function (r) { return r.unsure; });
+    t(rows.length === 179 && shown.length === 0 && rows.filter(function (r) { return /from the remains of the 5 1\/2" strip/.test(r.note); }).length === 2, 'the 2 "From remains of …" lines (p18, p21) are read: a 2" strip row each, then their pieces (they were dropped, then shown as printed)');
+    t(p.bomDash && p.bomDash.lines === p.bomDash.read + p.bomDash.shown && p.bomDash.shown === 0 && p.bomDash.remains === 2, 'every "-" line on the fabric pages is read or shown: ' + JSON.stringify(p.bomDash));
+    var r18 = rows.filter(function (r) { return r.page === 18 && /from the 2" strips/.test(r.note); }).map(function (r) { return r.note.split(' · ')[0] + ' ' + r.qty + ' × ' + r.piece + ' ' + r.blocks[0].block; }).join(' | ');
+    t(r18 === 'Fabric 7 2 × 2" x 3 1/2" rectangle Block 2 | Fabric 7 4 × 2" square Block 3', 'p18 Fabric 7: 2 rectangles for Block 2, 4 squares for Block 3, as both block pages print (' + r18 + ')');
+    var f1 = rows.filter(function (r) { return r.note.indexOf('Fabric 1') === 0 && r.page === 12; }).map(function (r) { return r.qty + 'x' + r.piece; }).join(' | ');
+    t(f1 === '1x7 1/4" x WOF strip | 2x7 1/4" square | 1x7" square | 1x6 1/2" square | 3x6 1/2" x 3 1/2" rectangle | 2x7" x WOF strip | 6x7" square | 1x6 1/2" x 3 1/2" rectangle | 1x6" square | 4x5 1/2" square | 2x3 1/2" x WOF strip | 4x3 1/2" x 12 1/2" rectangle | 4x3 1/4" square | 1x3 1/4" x WOF strip | 12x3 1/4" square | 1x2 3/4" x WOF strip | 4x2 3/4" x 5" rectangle | 4x2 3/4" square | 3x2" x WOF strip | 20x2" square | 4x2" x 15 1/2" rectangle', 'Fabric 1 (page 12) row by row, as looked at on the rendered page');
+    t(p.fabric.length === 10 && p.fabric[0].amounts[0] === '1 1/4 yards' && p.fabric[3].amounts[0] === '5/8 yards', '10 fabric amounts: Fabric 1 1 1/4 yd, Fabric 4 5/8 yd (looked at)');
+    var bc = S.blockCutting(p), by = {};
+    bc.forEach(function (b) { by[b.block] = b.rows.reduce(function (o, r) { var k = r.fabric + ' ' + r.piece; o[k] = (o[k] || 0) + r.qty; return o; }, {}); });
+    t(bc.length === 20 && bc[0].block === 'Block 1' && bc[19].block === 'Block 20', '20 blocks, in order');
+    t(JSON.stringify(by['Block 11']) === JSON.stringify({ 'Fabric 2 4 3/8" square': 8, 'Fabric 3 4 3/8" square': 8, 'Fabric 3 3 7/8" square': 4, 'Fabric 4 7 1/4" square': 2, 'Fabric 4 3 7/8" square': 4 }), 'Block 11 matches its own block page (p32) exactly');
+    t(by['Block 19'] && by['Block 19']['Fabric 2 5" square'] === 6 && by['Block 19']['Fabric 4 2 1/2" square'] === 12 && by['Block 19']['Fabric 8 5" square'] === 6 && by['Block 19']['Fabric 9 2 1/2" square'] === 12, 'Block 19 matches its block page (p40): 6, 12, 6, 12');
+    t(by['Block 6'] && by['Block 6']['Fabric 2 5 1/2" square'] === 3 && by['Block 6']['Fabric 2 3 1/4" square'] === 13, 'Block 6, Fabric 2: 3 × 5 1/2" and 13 × 3 1/4", as its block page lists');
+    var d = S.normalize(JSON.parse(JSON.stringify(S.toCraftData(p))), null);
+    t(S.blockCutting(d).length === 20 && d.cutting.some(function (r) { return r.from === 'block-of-the-month'; }), 'kept through a save: the per-block chart reads from the project too');
+    t(d.cutting.filter(function (r) { return /from the 2" strips/.test(r.note); }).length === 4 && !d.cutting.some(function (r) { return r.qty === 0; }), 'the remains pieces are kept through a save, and no count of 0 is left in this booklet');
+    var d2 = S.normalize(JSON.parse(JSON.stringify(d)), null);
+    t(JSON.stringify(d2.cutting) === JSON.stringify(d.cutting), 'a saved project loads again unchanged (cutting, ' + d.cutting.length + ' rows)');
+  });
+  textOnly('sew-fqs-bsb-block4-flying-geese', 'a one-block sheet: cutting, fabric and steps', function (p, t) {
+    t(p.cuttingList.map(function (r) { return r.qty + 'x' + r.piece + ' ' + r.note; }).join(' | ') === '3x9" square Fabric A (White) | 3x7 1/2" square Fabric B (Lagoon)', 'cutting: 3 × 9" White A, 3 × 7 1/2" Lagoon B (as printed)');
+    t(p.fabric.map(function (f) { return f.name + ' ' + f.amounts[0]; }).join(', ') === 'Fabric A (9900-200) 3/8 yard, Fabric B (9900-270) 1/3 yard', 'fabric: 3/8 yd and 1/3 yd');
+    t(S.blockCutting(p).length === 1 && S.blockCutting(p)[0].block === 'Block 4', 'the block chart names Block 4');
+    var st = p.steps.filter(function (s) { return !s.optional; });
+    t(st.length === 5 && /Make six Partial Geese Units\. Press toward the Fabric B\.$/.test(st[0].text) && st[3].page === 2 && /^Using the Small Flying Geese Ruler/.test(st[3].text) && /Block 4 should measure/.test(st[4].text), '5 steps, one per "Make …", page 2 included (it was missing)');
+    t(st.every(function (s) { return !/9900-|Lagoon|YouTube|www\./.test(s.text); }), 'no fabric codes, colour names or web lines in a step');
+  });
+  textOnly('sew-fqs-bsb-block5-hst', 'a one-block sheet with two Fabric B', function (p, t) {
+    t(p.cuttingList.length === 2 && /from each Fabric B/.test(p.cuttingList[1].note) && p.cuttingList[1].qty === 1, '"1 - 8 1/2" x 16" rectangle (from each Fabric B)" keeps "from each"');
+    var st = p.steps.filter(function (s) { return !s.optional; });
+    t(st.length === 3 && /Set stitch length to 1\.6 and sew/.test(st[0].text) && /Make sixteen\.$/.test(st[0].text), '3 steps; "1.6" stays inside its sentence; "Make sixteen." said once');
+    t(S.importCheck(p, {}).rows.every(function (r) { return r.label !== 'Not in any step'; }), 'no sentence left out of the steps');
+  });
+  textOnly('sew-fqs-bsb-finishing', 'the finishing sheet: no row-size check read as pieces', function (p, t) {
+    t(!p.cuttingList.some(function (r) { return /should measure/i.test(r.piece); }), '"Row Two should measure 30 1/2" x 56 1/2"" is not 56 pieces to cut (it was)');
+    t(p.cuttingList.map(function (r) { return r.qty + 'x' + r.piece + ' ' + r.note; }).join(' | ') === '8x5 1/2" x WOF strip White | 9x2 1/2" x WOF strip Raspberry', 'the 8 border strips are White, the 9 binding strips Raspberry (both were "Raspberry")');
+  });
+  textOnly('sew-shannon-cuddle-robe', 'the suggested notions and the whole second fabric name', function (p, t) {
+    var txt = p.notions.map(function (n) { return n.text; }).join(' | ');
+    t(/Grosgrain ribbon/.test(txt) && /Cardstock/.test(txt) && /stretch machine needle/.test(txt) && /Walking foot/.test(txt) && p.notions.length === 10, 'all 10 "Suggested Notions" read, ribbon, cardstock and needle included (' + p.notions.length + ')');
+    t(p.fabric[1] && /Hood Lining, and Belt$/.test(p.fabric[1].name), 'the second fabric keeps "Hood Lining, and Belt"');
+    t(/Hood Lining, and Belt$/.test(S.normalize(JSON.parse(JSON.stringify(S.toCraftData(p))), null).fabric[1].name), 'and through a save');
+  });
+  textOnly('sew-shannon-wrap-adult-child', 'the "Suggested Notions", two columns split', function (p, t) {
+    t(p.notions.some(function (n) { return n.text === 'Point turner'; }) && p.notions.some(function (n) { return n.text === 'Long, flower head pins'; }) && !p.notions.some(function (n) { return / - [A-Z]/.test(n.text); }), 'one item per row, none glued with " - " (' + p.notions.length + ')');
+  });
+  textOnly('sew-shannon-cozy-tote', 'the "Suggested Notions" read', function (p, t) {
+    t(p.notions.length === 13 && p.notions.some(function (n) { return n.text === 'Stiletto'; }), '13 notions, the suggested tools included (' + p.notions.length + ')');
+  });
+  textOnly('sew-shannon-cuddle-robe', 'no step cut short without saying so', function (p, t) {
+    var st = p.steps.filter(function (s) { return !s.optional; });
+    var sleeves = st.filter(function (s) { return /sew Sleeves to shoulder extensions/.test(s.text); });
+    t(sleeves.length === 1, 'attaching the Sleeves is a step again (it read only "With right sides Robe")');
+    t(st.some(function (s) { return /^Unfold the Back\. On the upper edge, use the .*cut the neckline\.$/.test(s.text); }), '"Unfold the Back. On the upper" carries on to "cut the neckline."');
+    var gaps = st.filter(function (s) { return s.textGap; });
+    t(st.filter(function (s) { return /\b(?:the|raw|upper)$/.test(s.text); }).every(function (s) { return /mid-sentence/.test(s.textGap || ''); }), 'every step that still stops mid-sentence says so: ' + gaps.map(function (s) { return 'p' + s.page + ' "' + s.text.slice(-30) + '"'; }).join(' | '));
+    t(S.normalize(JSON.parse(JSON.stringify(S.toCraftData(p))), null).steps.filter(function (s) { return s.textGap; }).length === gaps.length, 'the note is kept through a save (' + gaps.length + ')');
+  });
+  textOnly('sew-moda-mfcim-sampler', 'all 20 blocks against their own block pages, line for line', function (p, t) {
+    // Block N is printed on page N + 21. Its CUT: list (up to 'PIECE:') is groups of 'FABRIC',
+    // '(n) 2"x9 1/2" RECTANGLES' and a lone fabric number, the number sometimes between two pieces.
+    function inch(s) { var m = /^(\d{1,2})(?:\s+(\d)\/(\d{1,2}))?$/.exec(String(s).replace(/^\s+|\s+$/g, '')); return m ? +m[1] + (m[2] ? m[2] / m[3] : 0) : NaN; }
+    function dimKey(a, b) { var x = [inch(a), b ? inch(b) : inch(a)].sort(function (u, v) { return u - v; }); return x[0] === x[1] ? x[0] + ' sq' : x[0] + 'x' + x[1]; }
+    var lines = S.toLines(p.sourceText), page = 0, inCut = false, groups = {}, g = null;
+    var TOK = /FABRIC|\((\d{1,3})\)\s*(\d{1,2}(?:\s+\d\/\d{1,2})?)"\s*(?:x\s*(\d{1,2}(?:\s+\d\/\d{1,2})?)")?\s*(?:SQUARES?|RECTANGLES?|STRIPS?)|\b(\d{1,2})\b/g;
+    lines.forEach(function (ln) {
+      var tx = String(ln.text || '');
+      if (ln.pageMark) { page = ln.page; inCut = false; g = null; return; }
+      if (page < 22 || page > 41) return;
+      var blk = 'Block ' + (page - 21);
+      if (/^\s*CUT:/.test(tx)) { inCut = true; groups[blk] = groups[blk] || []; return; }
+      if (!inCut) return;
+      // the CUT: list can carry on after 'PIECE:' (block 6, fabrics 6-9); 'FABRIC 4 & 8' piece labels add no pieces
+      var m; TOK.lastIndex = 0;
+      while ((m = TOK.exec(tx))) {
+        if (m[0] === 'FABRIC') { g = { f: null, pieces: [] }; groups[blk].push(g); }
+        else if (m[1] && g) g.pieces.push({ q: +m[1], d: dimKey(m[2], m[3]) });
+        else if (m[4] && g && g.f === null) g.f = m[4];
+      }
+    });
+    function agg(list) { var o = {}; list.forEach(function (x) { o[x.k] = (o[x.k] || 0) + x.q; }); return Object.keys(o).sort().map(function (k) { return o[k] + ' × ' + k; }); }
+    var printed = {}, read = {};
+    Object.keys(groups).forEach(function (b) { printed[b] = []; groups[b].forEach(function (gr) { gr.pieces.forEach(function (pc) { printed[b].push({ k: 'F' + gr.f + ' ' + pc.d, q: pc.q }); }); }); });
+    // Blocks whose CUT: box the text cannot order (pieces of one fabric read out of their column):
+    // what the rendered page shows, read by eye (sew-engine, wave M round 4), shapes and numbers only.
+    var EYE = {
+      'Block 15': ['F2 3.25 sq 18', 'F4 3.25 sq 6', 'F5 3.25 sq 6', 'F6 3.25 sq 6', 'F6 2.75x5 4', 'F6 2.75 sq 4', 'F7 3.25 sq 24', 'F7 7.25 sq 4', 'F7 2.75x5 8', 'F7 2.75 sq 8', 'F8 3.25 sq 12'],
+      'Block 16': ['F1 5.5 sq 2', 'F2 3.25 sq 4', 'F3 5.5 sq 2', 'F4 3.25 sq 4', 'F5 6 sq 1', 'F6 6 sq 2', 'F7 5 sq 1', 'F8 6 sq 1', 'F8 3.25 sq 8', 'F8 2.75x5 4', 'F8 2.75 sq 4'],
+      'Block 17': ['F1 6 sq 1', 'F1 3.25 sq 8', 'F1 2.75x5 4', 'F1 2.75 sq 4', 'F2 6 sq 1', 'F4 6 sq 2', 'F5 3.25 sq 4', 'F6 3.25 sq 4', 'F8 5 sq 1', 'F9 5.5 sq 2', 'F10 5.5 sq 2'],
+      'Block 20': ['F1 3.5x12.5 4', 'F2 7 sq 2', 'F2 4 sq 16', 'F2 3.5 sq 4', 'F4 3.5 sq 1', 'F5 7 sq 2', 'F6 4 sq 8', 'F6 3.5 sq 8', 'F7 4 sq 8', 'F8 3.5 sq 4']
+    };
+    Object.keys(EYE).forEach(function (b) { printed[b] = EYE[b].map(function (s) { var m = /^(.*) (\d+)$/.exec(s); return { k: m[1], q: +m[2] }; }); });
+    S.blockCutting(p).forEach(function (b) {
+      read[b.block] = b.rows.filter(function (r) { return !r.unsure; }).map(function (r) { var m = /^(\d{1,2}(?:\s+\d\/\d{1,2})?)"(?:\s*x\s*(\d{1,2}(?:\s+\d\/\d{1,2})?)")?/.exec(r.piece); return { k: 'F' + r.fabric.replace(/^Fabric /, '') + ' ' + (m ? dimKey(m[1], m[2]) : r.piece), q: r.qty }; });
+    });
+    var table = [], bad = [];
+    for (var n = 1; n <= 20; n++) {
+      var name = 'Block ' + n, a = agg(printed[name] || []), c = agg(read[name] || []);
+      var onlyP = a.filter(function (x) { return c.indexOf(x) < 0; }), onlyR = c.filter(function (x) { return a.indexOf(x) < 0; });
+      table.push(name + ' p' + (n + 21) + ': printed ' + a.length + ', read ' + c.length + (onlyP.length || onlyR.length ? ' — printed only [' + onlyP.join('; ') + '] read only [' + onlyR.join('; ') + ']' : ' — same'));
+      if (!a.length || onlyP.length || onlyR.length) bad.push(name);
+    }
+    window.__mfcimBlocks = table;
+    t(bad.length === 0, 'blocks that differ: ' + (bad.join(', ') || 'none') + ' || ' + table.join(' || '));
+  });
+  textOnly('sew-peppermint-belle-shirt', 'the facing parts A, B, C in their own step, the collar clean', function (p, t) {
+    var st = p.steps.filter(function (s) { return !s.optional; });
+    var fac = st.filter(function (s) { return /^A - To prepare your facing/.test(s.text); });
+    t(fac.length === 1 && /A - To prepare.* B - Now overlock.* C - Then press in a 1cm allowance/.test(fac[0].text) && /letter order/.test(fac[0].textGap || ''), 'step 18 holds A, then B, then C, and says they were put back (page named)');
+    t(!st.some(function (s) { return s !== fac[0] && /(?:^|\s)[BC] - (?:Now overlock|Then press in a 1cm)/.test(s.text); }), 'no collar step holds the facing\'s B or C any more');
+    t(!st.some(function (s) { return /^\(continued\) @/.test(s.text); }), 'no card of social tags left over');
+  });
+  textOnly('sew-peppermint-samford-pants', 'fabric under printed size groups is sure', function (p, t) {
+    t(p.fabric.length === 6 && p.fabric.every(function (f) { return !f.unsure; }), 'six fabric rows, each amount under its printed size group: none marked');
+    var cut = p.notions.filter(function (n) { return /cut off/.test(n.unsure || ''); });
+    t(cut.length === 1 && /blade at$/.test(cut[0].text), 'the one notion line that stops mid-sentence is marked "seems cut off"');
+  });
+  textOnly('sew-sundress', 'a full fabric table stays sure', function (p, t) {
+    t(p.fabric.length === 4 && p.fabric.every(function (f) { return !f.unsure; }) && p.notions.every(function (n) { return !n.unsure; }), 'four fabric rows and every notion: sure, no marks');
+  });
+  textOnly('sew-shannon-cuddle-robe', '"Fits S, M, L" as a one-size finished chart', function (p, t) {
+    t(p.sizes && p.sizes.labels.join('|') === 'S/M/L|Curvy' && p.sizes.finished.length === 1 && p.sizes.finished[0].values.join() === '62",70"', 'S/M/L and Curvy, finished hip 62" / 70" (looked at on page 1)');
+    t(S.importCheck(p, {}).verdict === 'exact', 'the import check stays "exact"');
+  });
+  textOnly('sew-moda-quick-sew-bag', 'steps "1 (A) … (B) … (C)" split into lettered cards', function (p, t) {
+    var real = p.steps.filter(function (s) { return !s.optional; });
+    var shape = [1, 2, 3, 4, 5].map(function (n) { return real.filter(function (s) { return s.n === n; }).map(function (s) { return s.sub || '-'; }).join(''); }).join('|');
+    t(real.length === 13 && shape === 'ABC|AB|AB|-|ABCDE', '5 printed steps on 13 cards, lettered ABC | AB | AB | (none) | ABCDE (' + shape + ', looked at on pages 1–2)');
+    t(real.every(function (s) { return /[.!?]$/.test(s.text); }), 'every card ends at the end of a sentence (no picture labels glued on)');
+    t(real.every(function (s) { return !/\bwrong side wrong side\b|\bBag Bag\b|\bclip all corners\b/.test(s.text); }), 'no diagram labels in any card');
+    var s4 = real.filter(function (s) { return s.n === 4; })[0];
+    t(s4 && s4.section === 'Straps' && /Open and fold each/.test(s4.text), 'step 4 printed with its number mid-sentence reads whole, titled "Straps"');
+    t(real.filter(function (s) { return s.n === 3; })[0].section === 'Lining' && real.filter(function (s) { return s.n === 5; })[0].section === 'Finishing the Bag', 'titles "Lining" and "Finishing the Bag"');
+    t(S.importCheck(p, {}).verdict === 'exact' && S.stepCount(p).steps === 5, 'import check "exact": all 5 numbered steps read, no sentence left out');
+  });
+  return chain;
+}
+
 function run() {
   var chain = Promise.resolve();
   var found = 0;
@@ -1346,7 +1575,7 @@ function run() {
       });
     });
   });
-  return chain.then(waveK).then(waveL).then(function () {
+  return chain.then(waveK).then(waveL).then(waveM).then(function () {
     group('Result');
     if (!found) {
       line('skip', 'No fixtures present. Drop sew-*.pdf files into tmp-pdf/ to exercise the parser ' +

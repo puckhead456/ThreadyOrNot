@@ -1666,9 +1666,28 @@ group('19. wave K (knit-store) P1: stretch phases');
   Store.jumpToRow(pid, prid, 9);
   var si = Store.stretchInfo(prt());
   eq(si && [si.state, si.start, si.end, si.row, si.of, si.count], ['open', 5, null, 5, null, 93], 'stretchInfo on row 9: open, from row 5, its 5th row, 93 sts');
+  // wave M (knit-engine, Knitting 6): the open stretch's line does not move with the working row
+  var linesA = Store.linesFor(prt()), openA = Store.lineForRow(prt(), 9);
+  eq(openA && [openA.row, openA.rowEnd, openA.openEnd], [5, 5, true], 'Knitting 6: the open stretch line is row 5, rowEnd 5 (not the working row), openEnd: true');
+  Store.tapRow(pid, prid); Store.tapRow(pid, prid);
+  ok(Store.linesFor(prt()) === linesA && Store.lineForRow(prt(), 11) === openA, 'Knitting 6: two taps inside the open stretch keep the same lines (partLines unchanged: no 3D rebuild from the parse)');
+  eq([Store.stretchInfo(prt()).row, Store.targetFor(prt(), 11)], [7, 93], '... and stretchInfo still says its 7th row, 93 sts');
+  Store.jumpToRow(pid, prid, 9);
+  // wave M (knit-engine, Knitting 2 / W14): "..., ending on a WS row"
+  var es = Store.stretchInfo(prt()).endSide;
+  eq(es && [es.wanted, es.last, es.lastSide, es.ok], ['ws', 8, 'ws', true], 'Knitting 2: the stretch must end on a WS row; row 8 (the last worked) is WS: ok');
+  Store.jumpToRow(pid, prid, 10);
+  es = Store.stretchInfo(prt()).endSide;
+  eq(es && [es.last, es.lastSide, es.ok], [9, 'rs', false], 'Knitting 2: after row 9 (RS) it is not: ok false');
+  Store.jumpToRow(pid, prid, 9);
   eq(Store.stretchList(prt()).map(function (x) { return x.state; }), ['open'], 'stretchList');
   var res = Store.endStretch(pid, prid);
   eq(res && [res.event, res.start, res.end, res.rows], ['stretchEnd', 5, 8, 4], '"I\'m at the length" with 8 rows done: the stretch was rows 5-8');
+  eq(res && res.wrongSide, undefined, 'Knitting 2: ended after a WS row: no wrongSide');
+  Store.undo(); Store.jumpToRow(pid, prid, 10);
+  var resW = Store.endStretch(pid, prid);
+  eq(resW && resW.wrongSide, { wanted: 'ws', got: 'rs', row: 9 }, 'Knitting 2: ended after row 9 (RS): endStretch says wrongSide (kept, never blocked)');
+  Store.undo(); Store.jumpToRow(pid, prid, 9); res = Store.endStretch(pid, prid);
   eq([txt(8), txt(9), txt(10), txt(11)], ['Cont even in', 'Shape raglan', 'Shape raglan', 'Next row: K3'], 'rows 9-10 are the raglans, 11 the row after');
   eq([Store.targetFor(prt(), 9), Store.targetFor(prt(), 10)], [null, 89], 'the raglan range prints 89 on its last row');
   eq(prt().stretches && Object.keys(prt().stretches).length, 1, 'Part.stretches holds the end');

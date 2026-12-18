@@ -626,7 +626,7 @@ window.setTimeout(restore, 400);
     log(false, 'the app frame booted in time');
     cleanup();
     finish();
-  }, 150000);   // wave L: group 13 walks seven tours on the real screens
+  }, /[?&]real=1\b/.test(location.search) ? 1500000 : 300000);   // wave L: group 13 walks seven tours; wave M: group 14 reads real PDFs
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function cleanup() {
     try {
@@ -1312,6 +1312,254 @@ window.setTimeout(restore, 400);
     App.render();
 
     await waveL(w, d);
+    await waveM(w, d);
+  }
+
+  /* ====================================================================== *
+   * 14. Wave M (shell-ux): real fixtures through the real New project sheet
+   *     ("Which length?", the engine fields reaching the counter).
+   *     Reads ../tmp-pdf at run time; a missing file skips its check.
+   * ====================================================================== */
+  function tx(n) { return n ? String(n.textContent || '').replace(/\s+/g, ' ').trim() : ''; }
+  async function until(fn, ms) {
+    var t0 = Date.now();
+    while (Date.now() - t0 < (ms || 30000)) { var v = null; try { v = fn(); } catch (e) { v = null; } if (v) return v; await sleep(150); }
+    return null;
+  }
+  /** Open New project on `craft`, give it the PDF, wait for the list; -> the sheet, or null (fixture missing). */
+  /** A fixture's bytes, read once per run (the shared dev server dropped repeat fetches), null when missing. */
+  var BLOBS = {};
+  async function fixtureBlob(name) {
+    if (name in BLOBS) return BLOBS[name];
+    for (var tries = 0; tries < 4; tries++) {
+      try {
+        var r = await fetch('../tmp-pdf/' + name);
+        BLOBS[name] = r.ok ? await r.blob() : null;
+        return BLOBS[name];
+      } catch (e) { await sleep(1500 * (tries + 1)); }
+    }
+    throw new Error('could not fetch ' + name + ' four times');
+  }
+  async function sheetWith(w, d, name, craft, watch) {
+    var blob = await fixtureBlob(name);
+    if (!blob) return null;
+    w.App.closeAllSheets();
+    w.App.openProjectEditor(null, { craft: craft });
+    var sheet = await until(function () { return d.querySelector('dialog.sheet[open]'); }, 5000);
+    var input = sheet && await until(function () { return sheet.querySelector('.new-pdf:not(.new-craft-pdf) input[type=file]'); }, 3000);
+    if (!input) { log(false, name + ': the New project sheet takes a PDF'); return null; }
+    var dt = new w.DataTransfer();
+    dt.items.add(new w.File([blob], name, { type: 'application/pdf' }));
+    input.files = dt.files;
+    var t0 = Date.now();
+    input.dispatchEvent(new w.Event('change', { bubbles: true }));
+    await until(function () {
+      // wave M (Every craft 3): while reading, the found list only ever grows at the bottom
+      if (watch) {
+        var now = Array.prototype.map.call(sheet.querySelectorAll('.dz-found li:not(.dz-found-more)'), function (li) { return li.textContent; });
+        if (now.length) {
+          var prefix = watch.last.every(function (x, i) { return now[i] === x; });
+          if (!prefix) watch.shuffled++;
+          watch.last = now;
+          watch.max = Math.max(watch.max, now.length);
+        }
+      }
+      return sheet.querySelector('.imp-item') || sheet.querySelector('.pdf-error, .drop-error');
+    }, 120000);
+    if (watch) watch.ms = Date.now() - t0;
+    await until(function () { return !/still reading|reading page/i.test(tx(sheet.querySelector('.new-pdf'))); }, 120000);
+    await sleep(300);
+    return sheet;
+  }
+  function chipNamed(sheet, sel, text) {
+    return Array.prototype.filter.call(sheet.querySelectorAll(sel), function (c) { return tx(c) === text; })[0] || null;
+  }
+  /** Save, pass the "counts disagree" guard if it asks; -> the project made. */
+  async function saveSheet(w, d, sheet) {
+    var before = w.Store.projects().map(function (p) { return p.id; });
+    var save = Array.prototype.filter.call(sheet.querySelectorAll('.sheet-foot button'), function (b) { return tx(b) === 'Save'; });
+    save[save.length - 1].click();
+    await sleep(500);
+    await sleep(400);
+    var opened = d.querySelectorAll('dialog[open]');
+    var top = opened[opened.length - 1];
+    var guard = top && Array.prototype.filter.call(top.querySelectorAll('.btn'), function (b) { return /anyway/i.test(tx(b)); })[0];
+    if (guard) { guard.click(); await sleep(400); }
+    else if (top && !top.querySelector('.new-pdf')) log(false, 'Save opened something unexpected', tx(top).slice(0, 200));
+    await until(function () { return !d.querySelector('dialog.sheet[open] .new-pdf'); }, 15000);
+    return w.Store.projects().filter(function (p) { return before.indexOf(p.id) < 0; })[0] || null;
+  }
+
+  async function waveM(w, d) {
+    group('14. Wave M: real patterns through the New project sheet (app frame)');
+    var Store = w.Store, App = w.App, made = [];
+    try {
+      /* 1. "Which length?" beside the size (crochet-engine §2): the Wheat Stitch cardigan */
+      var sh = await sheetWith(w, d, 'cardigan.pdf', 'crochet');
+      if (!sh) log(true, 'SKIP cardigan.pdf is not in tmp-pdf');
+      else {
+        var lf = sh.querySelector('.length-field');
+        assertTrue(!!lf && !lf.hidden, 'Wheat Stitch: the sheet asks "Which length?"');
+        var names = lf ? Array.prototype.map.call(lf.querySelectorAll('.size-chip'), tx) : [];
+        assertEqual(names, ['23"', '26"', '28"', 'Decide later'], '… with the pattern’s three lengths and "Decide later"');
+        var later = lf && lf.querySelector('.size-chip.on');
+        assertEqual(tx(later), 'Decide later', '… nothing is picked for the maker (Decide later is on)');
+        var sizeOrder = Array.prototype.indexOf.call(sh.querySelectorAll('.size-field'), lf);
+        assertEqual(sizeOrder, 1, '… it sits right after "Your size"');
+        var s = chipNamed(sh, '.size-field:not(.length-field) .size-chip', 'S');
+        if (s) { s.click(); await sleep(300); }
+        var c26 = chipNamed(sh, '.length-field .size-chip', '26"');
+        if (c26) { c26.click(); await sleep(200); }
+        var on26 = sh.querySelector('.length-field .size-chip.on');
+        assertEqual(tx(on26) + ' ' + (on26 && on26.getAttribute('aria-checked')), '26" true', 'a tap picks 26"');
+        // crocheter #10: the check reads the chosen length, as the counter does
+        var fsItem = Array.prototype.filter.call(sh.querySelectorAll('.imp-item'), function (it) { var n = it.querySelector('.imp-name'); return n && n.value === 'First Section'; })[0];
+        var seeChk = fsItem && Array.prototype.filter.call(fsItem.querySelectorAll('button'), function (b) { return /See the check/.test(tx(b)); })[0];
+        if (seeChk) {
+          seeChk.click(); await sleep(400);
+          var ckd = Array.prototype.slice.call(d.querySelectorAll('dialog[open]')).pop();
+          assertTrue(/208/.test(tx(ckd)) && !/not one per size/.test(tx(ckd)), 'with 26" picked, First Section’s check shows the 208 (it said “not one per size”)', tx(ckd).slice(0, 200));
+          var cx = ckd && (ckd.querySelector('.sheet-close') || Array.prototype.filter.call(ckd.querySelectorAll('button'), function (b) { return /close|done|ok/i.test(tx(b)); })[0]);
+          if (cx) { cx.click(); await sleep(250); }
+        } else log(false, 'First Section offers "See the check"');
+        // crocheter H4: the gauge swatch is offered, not ticked
+        var swItem = Array.prototype.filter.call(sh.querySelectorAll('.imp-item'), function (it) { var n = it.querySelector('.imp-name'); return n && /^Swatch$/i.test(n.value); })[0];
+        assertEqual(swItem && swItem.querySelector('.check').getAttribute('aria-checked'), 'false', 'the Swatch section is listed but not ticked');
+        var p = await saveSheet(w, d, sh);
+        if (p) made.push(p.id);
+        var lc = p ? Store.lengthChoice(p.id) : null;
+        assertEqual(lc && [lc.names, lc.pick], [['23"', '26"', '28"'], 1], 'the project is made at the 26" length');
+        var P = p && Store.project(p.id);
+        var fs = P && P.parts.filter(function (q) { return /^First Section$/.test(q.name); })[0];
+        assertEqual(fs && Store.targetFor(fs, 1), 208, 'First Section rows 1-2 count to the printed 208 (26") on the counter');
+        var toastsNow = Array.prototype.map.call(d.querySelectorAll('.toast'), tx).join(' / ');
+        assertTrue(/26" long/.test(toastsNow), 'the "Created" toast names the length', toastsNow);
+        // ⋯ → Length: change it later, with Undo
+        Store.setActiveProject(p.id);
+        App.render();
+        await sleep(60);
+        d.getElementById('p-menu').click();
+        await sleep(200);
+        var menu = d.querySelector('dialog.sheet[open]');
+        var entry = menu && Array.prototype.filter.call(menu.querySelectorAll('button, [role="menuitem"]'), function (b) { return /Length/.test(tx(b)) && /Making the/.test(tx(b)); })[0];
+        assertTrue(!!entry && /Making the 26" length/.test(tx(entry)), '⋯ has "Length · Making the 26" length"',
+          tx(entry) || (menu ? tx(menu).slice(0, 300) : 'no menu open; screen ' + (d.getElementById('screen-project').hidden ? 'hidden' : 'shown')));
+        if (entry) { entry.click(); await sleep(250); }
+        var ls = d.querySelector('dialog.sheet[open]');
+        assertTrue(!!ls && /Which length\?/.test(tx(ls)), '… it opens "Which length?"');
+        var o28 = ls && Array.prototype.filter.call(ls.querySelectorAll('.status-opt'), function (b) { return /^28" long/.test(tx(b)); })[0];
+        if (o28) { o28.click(); await sleep(150); }
+        assertEqual(Store.lengthChoice(p.id).pick, 2, 'one tap changes it to 28"');
+        assertEqual(Store.undoLabel(), 'Picked the 28" length', '… one undo step');
+        var undoB = Array.prototype.filter.call(d.querySelectorAll('.toast button'), function (b) { return tx(b) === 'Undo'; }).pop();
+        assertTrue(!!undoB, '… and the toast offers Undo');
+        if (undoB) { undoB.click(); await sleep(100); }
+        assertEqual(Store.lengthChoice(p.id).pick, 1, 'Undo puts it back to 26"');
+        App.closeAllSheets();
+        Store.setActiveProject(null);
+        App.render();
+      }
+
+      // The rest reads six more PDFs (several minutes): only with ?real=1 (TIMEOUT=600), as xstitch-app.test does
+      if (!/[?&]real=1\b/.test(location.search)) { log(true, 'wave M: designs and the field check run with ?real=1'); return; }
+
+      /* 2. A book of designs (crochet-engine §5): the AllFree ebook's 12, one taken without unticking the rest */
+      var watch = { last: [], max: 0, shuffled: 0, ms: 0 };
+      sh = await sheetWith(w, d, 'crochet-allfree-stitches-ebook.pdf', 'crochet', watch);
+      if (!sh) log(true, 'SKIP crochet-allfree-stitches-ebook.pdf is not in tmp-pdf');
+      else {
+        assertTrue(watch.max >= 3 && watch.shuffled === 0, 'Every craft 3: while the ebook is read its parts appear one by one, only ever added at the bottom',
+          'up to ' + watch.max + ' shown, ' + watch.shuffled + ' reorders, read in ' + watch.ms + ' ms');
+        assertTrue(!sh.querySelector('.dz-found li'), '… and the found list is gone once the real list is there');
+        var tabs = Array.prototype.map.call(sh.querySelectorAll('.imp-design-tabs .size-tab .size-tab-name'), tx);
+        assertEqual(tabs.length, 12, 'the ebook’s import list is grouped under its 12 designs', tabs.join(' | '));
+        assertTrue(/This book has 12 designs/.test(tx(sh.querySelector('.imp-size-q'))), '… and says so, and that only the open one is imported', tx(sh.querySelector('.imp-size-q')));
+        var sq = Array.prototype.filter.call(sh.querySelectorAll('.imp-design-tabs .size-tab'), function (t) { return /^Squares Throw/.test(tx(t)); })[0];
+        if (sq) { sq.click(); await sleep(250); }
+        var shown = Array.prototype.map.call(sh.querySelectorAll('.imp-item .imp-name'), function (i) { return i.value; });
+        assertEqual(shown, ['Squares Throw', 'Large Sections', 'Border'], 'one tap on "Squares Throw" lists its own three parts only');
+        var p2 = await saveSheet(w, d, sh);
+        if (p2) made.push(p2.id);
+        var P2 = p2 && Store.project(p2.id);
+        assertEqual(P2 && [P2.name, P2.parts.map(function (q) { return q.name; })], ['Squares Throw', ['Squares Throw', 'Large Sections', 'Border']],
+          'Save makes "Squares Throw" with just its parts (no unticking of the other 11; it was held at "Pick your size first" by another design\'s sizes)');
+        var ckN = P2 && Array.isArray(P2.checklist) ? P2.checklist.length : -1;
+        assertTrue(ckN >= 0 && ckN < 17, '… with the checklist suggestions of that design only (17 came from the whole book)', ckN);
+        // two designs: "Take more than one design", tick a second
+        sh = await sheetWith(w, d, 'crochet-allfree-stitches-ebook.pdf', 'crochet');
+        var tabNamed = function (re) { return Array.prototype.filter.call(sh.querySelectorAll('.imp-design-tabs .size-tab'), function (t) { return re.test(tx(t)); })[0]; };
+        var t1 = tabNamed(/^Hello Kitty/); if (t1) { t1.click(); await sleep(250); }
+        var more = sh.querySelector('[data-size-all]'); if (more) { more.click(); await sleep(150); }
+        var t2 = tabNamed(/^Blush Rose/); if (t2) { t2.click(); await sleep(250); }
+        var tk = sh.querySelector('.imp-size-tick .check'); if (tk) { tk.click(); await sleep(150); }
+        var p3 = await saveSheet(w, d, sh);
+        if (p3) made.push(p3.id);
+        var names3 = p3 ? Store.project(p3.id).parts.map(function (q) { return q.name; }) : [];
+        assertTrue(names3.length >= 6 && names3.indexOf('Hello Kitty · Head') >= 0 && names3.indexOf('Blush Rose Afghan · Border') >= 0 &&
+          names3.every(function (n) { return /^(Hello Kitty|Blush Rose Afghan)( · |$)/.test(n); }),
+          'two designs: every part keeps its design in its name in the part list ("Hello Kitty · Head")', names3.join(', '));
+      }
+
+      /* 3. Every field the engines add reaches the counter: the sheet's project against the parser's own sections */
+      var FIELDS = ['targetRows', 'unread', 'refBlock', 'alternatives', 'rowWord', 'proseWhy', 'mirrorOf', 'continues', 'notRead', 'workMode', 'stretches'];
+      async function compareSheet(name, craft, sizeIdx) {
+        var fblob = await fixtureBlob(name);
+        if (!fblob) { log(true, 'SKIP ' + name + ' is not in tmp-pdf'); return; }
+        var sh3 = await sheetWith(w, d, name, craft);
+        if (!sh3) return;
+        var chips = sh3.querySelectorAll('.size-field:not(.length-field) .size-chip');
+        if (chips.length && typeof sizeIdx === 'number' && chips[sizeIdx]) { chips[sizeIdx].click(); await sleep(300); }
+        var pa = await saveSheet(w, d, sh3);
+        if (pa) made.push(pa.id);
+        var ext = await w.PdfText.extract(fblob);
+        var pb = Store.createProject(craft === 'knitting' ? { name: 'WKT direct', craft: 'knitting', templateId: 'knit-blank' } : { name: 'WKT direct', templateId: 'blank' });
+        made.push(pb.id);
+        Store.importPatternSections(pb.id, Store.splitSections(ext.text, craft), { mode: 'parts', text: ext.text, size: chips.length ? sizeIdx : null });
+        var A = pa ? Store.project(pa.id) : null, B = Store.project(pb.id);
+        var diffs = [], compared = 0;
+        (A ? A.parts : []).forEach(function (qa) {
+          var qb = B.parts.filter(function (x) { return x.name === qa.name && x.patternText === qa.patternText; })[0];
+          if (!qb) return;
+          compared++;
+          FIELDS.forEach(function (f) { if (JSON.stringify(qa[f]) !== JSON.stringify(qb[f])) diffs.push(qa.name + '.' + f); });
+          var n = Math.min(Math.max(qa.targetRows || 0, 12), 80);
+          for (var r = 1; r <= n; r++) {
+            var la = Store.lineForRow(qa, r), lb = Store.lineForRow(qb, r);
+            if (JSON.stringify([Store.targetFor(qa, r), la && la.text]) !== JSON.stringify([Store.targetFor(qb, r), lb && lb.text])) { diffs.push(qa.name + ' row ' + r); break; }
+          }
+        });
+        assertTrue(compared >= 2 && !diffs.length, name + ': every part made through the sheet counts as the parser reads it (' + compared + ' parts, rows and fields)', diffs.slice(0, 6).join(', '));
+        return A;
+      }
+      var caron = await compareSheet('crochet-caron-cuff-cardigan.pdf', 'crochet', 2);
+      if (caron) assertTrue(!!Store.project(caron.id).rowPhases, 'Caron through the sheet: the garment row rules are on (stretches count their own rows)');
+      await compareSheet('cardigan.pdf', 'crochet', 1);
+      await compareSheet('knit-bernat-topdown-pullover.pdf', 'knitting', 2);
+      // round 3: the saddle cardigan is told in prose (no numbered rows to preview); the sheet showed
+      // no size chips, so nobody was asked and it imported at 36". Its sizes are 36" (40", 44")
+      var sad = await compareSheet('knit-cascade-saddle-cardigan.pdf', 'knitting', 1);
+      if (sad) {
+        var SP = Store.project(sad.id);
+        assertEqual(SP.size && SP.size.index, 1, 'saddle: the 40" chip is offered and the project is made at 40"', JSON.stringify(SP.size));
+        var bk = SP.parts.filter(function (q) { return q.name === 'Back'; })[0];
+        var ub = bk && typeof Store.untilInfo === 'function' ? Store.untilInfo(bk, 1) : null;
+        assertEqual(ub && [ub.value, ub.rows], [15, 66], 'saddle Back at 40" (knit-engine\'s row): "back measures 14" (15, 16)"" is 15", ≈ 66 rows', JSON.stringify(ub && [ub.value, ub.rows]));
+      }
+      // "Which length?" is crochet's question only (the Northern hat showed it)
+      for (var hc of ['knitting', 'crochet']) {
+        var hs = await sheetWith(w, d, 'knit-patons-northern-fairisle-hat-mittens.pdf', hc);
+        if (!hs) { log(true, 'SKIP knit-patons-northern-fairisle-hat-mittens.pdf'); break; }
+        var hl = hs.querySelector('.length-field');
+        assertTrue(!hl || hl.hidden, 'the Northern hat read under ' + hc + ' never asks "Which length?"');
+        // round 4: not even in the sheet's text (the knitter's walk read the hidden crochet sentence)
+        assertTrue(!/Which length\?/.test(hs.textContent) && !(hl && /starting chain/.test(hl.textContent)),'the Northern hat sheet (' + hc + ') holds no hidden length words');
+      }
+      App.closeAllSheets();
+    } finally {
+      made.forEach(function (id) { try { Store.deleteProject(id); } catch (e) { /* gone */ } });
+      App.closeAllSheets();
+      App.render();
+    }
   }
 
   /* ====================================================================== *
@@ -1533,6 +1781,17 @@ await sleep(400);    if (typeof Store.listSnapshots === 'function') {      var s
     if (typeof Store.canRedo === 'function') {
       log(!!lastToast && /Redo/.test(lastToast.textContent), 'and offers Redo', lastToast && lastToast.textContent);
     }
+    // wave M round 4 (knitter tester): a knitting "Step done" is no bare "Changed <project>"
+    var kp = Store.createProject({ name: 'WKT knit steps', craft: 'knitting' });
+    var kpt = Store.project(kp.id).parts[0];
+    Store.updateCraftData(kp.id, function (cd) { cd.proseAt = {}; cd.proseAt[kpt.id] = 1; }, { undo: false });
+    Store.updateCraftData(kp.id, function (cd) { cd.proseAt[kpt.id] = 2; });
+    App.ctx.undoWithWords();
+    await sleep(40);
+    var kt = Array.prototype.slice.call(d.querySelectorAll('#toasts .toast')).pop();
+    log(!!kt && kt.textContent.indexOf('Undone: Step 2 done on ' + kpt.name) === 0, 'Undo after a knitting "Step done" says which step came back', kt && kt.textContent);
+    Store.deleteProject(kp.id);
+    Store.setActiveProject(up.id);
     App.ctx.openHistorySheet(up.id);
     await sleep(60);
     var hsd = d.querySelector('dialog[open]');
@@ -1561,9 +1820,29 @@ await sleep(400);    if (typeof Store.listSnapshots === 'function') {      var s
     pz.setBusy('', 0);
     assertTrue(pvl.hidden, 'the final result replaces the preview');
     pz.remove();
+    // wave M (Every craft 3): a preview with parts shows them as a list that only grows at the bottom
+    var pz2 = App.ctx.pdfDropZone({ preview: function (pg, soFar) {
+      return /BODY/.test(soFar) ? { said: 'Found: Body, Head', parts: ['Body', 'Head'] } : { said: 'Found: Head', parts: ['Head'] };
+    }, onText: function () {} });
+    d.body.appendChild(pz2);
+    pz2.__page({ page: 1, total: 2, text: 'HEAD', provisional: true });
+    var fl = pz2.querySelector('[data-dz="found"]');
+    var firstLi = fl && fl.firstChild;
+    pz2.__page({ page: 2, total: 2, text: 'BODY', provisional: true });
+    var lis = fl ? Array.prototype.map.call(fl.querySelectorAll('li'), function (li) { return li.textContent; }) : [];
+    assertEqual(lis, ['Head', 'Body'], 'the parts found so far are listed, new ones added at the bottom (never re-sorted under a finger)');
+    assertTrue(fl.firstChild === firstLi && !fl.querySelector('button, input, a'), '… the first item stays where it was, and nothing in the list can be tapped');
+    var order2 = Array.prototype.indexOf.call(pz2.children, fl) > Array.prototype.indexOf.call(pz2.children, pz2.querySelector('.dz-cancel'));
+    assertTrue(order2, '… the list sits below "Stop reading", so the button never moves while it grows');
+    assertTrue(/Parts found so far \(page 2 of 2\): still reading/.test(pz2.querySelector('[data-dz="preview"]').textContent), '… under a line that says it is still reading');
+    pz2.setBusy('', 0);
+    assertTrue(fl.hidden && !fl.children.length, '… and the real list replaces it when the reading ends');
+    pz2.remove();
     var cip = App.__shell.counterImportPreview('crochet')({ page: 1, total: 1 },
       'HEAD\nRnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)\nRnd 3: (sc, inc) x6 (18)\n\nBODY\nRnd 1: 6 sc in MR (6)\nRnd 2: inc x6 (12)\nRnd 3: sc around (12)\n');
-    log(/^Found: /.test(cip || '') && /Head|HEAD/i.test(cip) && /Body/i.test(cip), 'crochet’s own preview names the parts it has seen', cip);
+    var cipSaid = cip && typeof cip === 'object' ? cip.said : cip;   // wave M: { said, parts }
+    log(/^Found: /.test(cipSaid || '') && /Head|HEAD/i.test(cipSaid) && /Body/i.test(cipSaid), 'crochet’s own preview names the parts it has seen', cipSaid);
+    assertEqual(cip && cip.parts && cip.parts.length, 2, 'wave M: … and hands the parts themselves to the drop zone’s list');
     if (typeof Store.isSample === 'function') {
       var sbId = await App.makeSample('crochet', { open: false });
       log(!!Store.isSample(sbId), 'samples are made by the store’s own sample helper (Project.sample)');

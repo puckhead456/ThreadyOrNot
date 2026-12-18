@@ -1463,9 +1463,10 @@
     // ...and the cable columns pulled in to cable gauge
     if (pull) for (var pk = 0; pk < pull.length; pk++) if (pull[pk]) twKey = (twKey * 31 + pk * 3 + 1) | 0;
 
-    if (prev && prev.knit && prev.ref === stitches && prev.count === count && prev.base === base &&
+    if (prev && prev.knit && (prev.ref === stitches || sameRecs(prev.ref, stitches)) && prev.count === count && prev.base === base &&
         prev.height === height && prev.ghost === ghost && prev.padKey === padKey && prev.mir === mir && prev.twKey === twKey &&
         (prev.cap || MAX_SLICES) === _sliceCap) {
+      prev.ref = stitches;
       prev.done = done;
       prev.doneSlices = count > 0 ? prev.heldSlices + Math.round(done / count * prev.workSlices) : 0;
       return prev;
@@ -1643,6 +1644,27 @@
     if (knit) {
       // wave H: knitting records, and the held stitches of a heel flap
       for (var ki = 0; ki < src.length; ki++) if (src[ki]) raw.push(src[ki]);
+      /* wave M (counter-3d, knitting 6): a row tap hands back rows whose stitch
+         lists are equal but new (plain rows get fresh records); point those at
+         the list drawn last time, so the layout's per-list memos, the layout
+         reuse and the per-round reuse below all see the row as unchanged (an
+         open stretch's tap only adds the new row on top) */
+      var pRaw = prev && prev.mode === mode && Array.isArray(prev.geoRaw) ? prev.geoRaw : null;
+      for (ki = 0; pRaw && ki < raw.length && ki < pRaw.length; ki++) {
+        var ra = pRaw[ki], rb = raw[ki];
+        if (!ra || ra === rb || ra.stitches === rb.stitches || !rb.stitches) continue;
+        var known = CANON ? CANON.get(rb.stitches) : null;
+        if (known !== ra.stitches) {
+          if (!sameRecs(ra.stitches, rb.stitches)) continue;
+          if (CANON) CANON.set(rb.stitches, ra.stitches);
+        }
+        var cp = {}, kk;
+        for (kk in rb) if (Object.prototype.hasOwnProperty.call(rb, kk)) cp[kk] = rb[kk];
+        cp.stitches = ra.stitches;
+        if (ra.inc !== rb.inc && sameRecs(ra.inc, rb.inc)) cp.inc = ra.inc;
+        if (ra.dec !== rb.dec && sameRecs(ra.dec, rb.dec)) cp.dec = ra.dec;
+        raw[ki] = cp;
+      }
       var pads = mode === 'rounds' && GeoK.knitPartials ? GeoK.knitPartials(raw) : null;
       var cabs = knitCablesOf(raw, mode, 0), twists = cabs ? cabs.tw : null;
       for (ki = 0; ki < raw.length; ki++) {
@@ -1664,7 +1686,7 @@
        very same round objects with only `done` moved, so reuse it — a 60x60
        piece costs ~0.9 ms to classify and a tap must not pay that. */
     var shape = m.shape || null;
-    var geo = layoutGiven || ((prev && sameGeoInput(prev, mode, raw, shape))
+    var geo = layoutGiven || ((prev && sameGeoInput(prev, mode, raw, shape, knit))
       ? prev.geo
       : geoLayout({
         mode: mode, rounds: raw, current: current, defaultColor: def,
@@ -1736,19 +1758,42 @@
     try { return JSON.stringify(s); } catch (e) { return String(Math.random()); }
   }
 
-  function sameGeoInput(prev, mode, raw, shape) {
+  function sameGeoInput(prev, mode, raw, shape, knitM) {
     if (!prev.geo || prev.mode !== mode || !prev.geoRaw) return false;
     // wave L: Store builds a new (equal) shape record on every row change
     if (prev.geoShape !== shape && shapeKey(prev.geoShape) !== shapeKey(shape)) return false;
     if (prev.geoRaw.length !== raw.length) return false;
     var counts = prev.geoCounts;
     if (!counts || counts.length !== raw.length) return false;
+    // wave M (counter-3d): knitting hands back equal, not identical, arrays on a
+    // row tap (plain rows get fresh generic records); compare those by content
     for (var i = 0; i < raw.length; i++) {
       var a = prev.geoRaw[i], b = raw[i];
       if (counts[i] !== (b.count | 0)) return false;
       if (a === b) continue;
       if (a.height !== b.height) return false;
-      if (a.stitches !== b.stitches || a.inc !== b.inc || a.dec !== b.dec) return false;
+      if (a.stitches === b.stitches && a.inc === b.inc && a.dec === b.dec) continue;
+      if (!knitM || !sameRecs(a.stitches, b.stitches) || !sameRecs(a.inc, b.inc) || !sameRecs(a.dec, b.dec)) return false;
+    }
+    return true;
+  }
+
+  /* wave M: a stitch list the store handed back → the equal list drawn before
+     it, so the next push of the same list costs a lookup, not a compare */
+  var CANON = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  /* wave M: two arrays of numbers or flat stitch records with the same content */
+  function sameRecs(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      var x = a[i], y = b[i];
+      if (x === y) continue;
+      if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return false;
+      var nx = 0, k;
+      for (k in x) { if (x[k] !== y[k]) return false; nx++; }
+      for (k in y) nx--;
+      if (nx !== 0) return false;
     }
     return true;
   }
@@ -2300,6 +2345,17 @@
           a0[j] = acc; aw[j] = w; acc += w;
         }
       }
+      /* wave M (crochet 4): a row turned after rounds (DiagramGeo `openSlices`)
+         covers only `sweep` of the circle, the open slice left empty, and is
+         worked from the far end on every other row (the slices run backwards,
+         as a rows sheet's do, so the done range and follow mode go with it). */
+      if (band.turn) {
+        var sw0 = band.sweep > 0 && band.sweep < 1 ? band.sweep : 1, span = sw0 * TAU;
+        for (j = 0; j < n; j++) {
+          a0[j] *= sw0; aw[j] *= sw0;
+          if (band.turn < 0) { a0[j] = span - a0[j]; aw[j] = -aw[j]; }
+        }
+      }
       /* The scallop may not reach past the band's own edges (06 #6): on a
          round the geometry compressed the mid-row would otherwise sit below
          the bottom ring AND wider than it, which is the overhanging lip. */
@@ -2837,6 +2893,8 @@
         h = hashNum(h, tier + 11);
         // wave H: a knitted piece bent at the heel, or a row field / chevron
         if (b.warpSig) h = hashNum(h, b.warpSig);
+        // wave M: a turned row's open slice and its direction
+        if (b.turn) h = hashNum(h, (b.sweep || 1) * 9973 + b.turn * 7);
         if (state.hashes[i] === h && state.chunks[i]) continue;
         /* NOT `geo`: `var` is function-scoped, so the old name overwrote the
            layout `geo` above with this band's mesh — and a last round that

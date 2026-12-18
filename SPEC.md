@@ -1211,6 +1211,209 @@ bar: `docs/wave-l/BUILD.md`; log and decisions: `docs/wave-l/STATUS.md`; reports
   sample; half-way and finished celebrations ("Finished! 🎉" with a photo of the make); "Welcome back:
   Step 3 of 5" after 8 hours.
 
+## Wave M: closing the left list
+
+The owner's request (2026-12-17): work through HANDOFF "Left after wave L", worst harm to a maker first,
+quality first. Brief: `docs/wave-m/BUILD.md`; log and decisions: `docs/wave-m/STATUS.md`; reports
+`docs/wave-m/<worker>.md`, contracts `docs/wave-m/api/<worker>.md`, fresh-eyes testers
+`docs/wave-m/testers/`. The wave K and wave L rules above still bind. Added in wave M:
+
+- **A fix counts when it is seen through the real import sheet or the real screen**, not only in a
+  parser test (`docs/wave-m/BUILD.md`); engine fields must survive the New project / Add your chart
+  sheets and "Use it".
+- **The pattern's printed words come before the app's own writing.** Where the app writes something out
+  itself (a chart row, a brand-name note, a seam allowance the booklet does not print), it is labelled
+  as the app's.
+- **An unknown stays unknown**: a count the app cannot read is "not read" / "no count", never 0 or 1;
+  a colour it cannot match is "colour not known", never white or a neighbour's colour.
+
+### Shared (every craft)
+
+- While a PDF is read, the drop zone lists the parts found so far under "Stop reading" in a
+  fixed-height box that only adds at the bottom and never reorders; it is provisional and replaced by
+  the ticked list when reading ends (a page reported after the end is ignored). A preview function may
+  return `{ said, parts }`.
+- A card, or a control whose outline is its only edge, uses `var(--edge, var(--border))` (≥ 2:1 on
+  bg, surface and surface-2 in every theme); `--border` stays the decorative hairline for dividers and
+  tables.
+- The size question (and the length question) is asked for any ticked part the store will import,
+  including a knitting part written only as sentences (`importable(r)`); Save never makes a project at
+  a size nobody picked.
+- On the counter the 3D canvas takes the right part of the stitch button whenever the number sits left
+  and never draws under the count or its caption. A press whose release opened a sheet counts nothing;
+  a stale press is ended by the next primary pointer or `lostpointercapture`.
+- The stitch readout adds the row's total to "Before the repeats · stitch N" / "After the repeats ·
+  stitch N" when the row has one ("· 56 sts"), in every counter craft.
+- A garment whose Back or Front has an open "work until it measures" stretch is not assembled in 3D
+  (`lengthOpen` → the pieces board, with a sentence); a knitted open tube is "Tube" / "Tapered tube",
+  a part with `knitRole: 'sleeve'` is "Sleeve".
+
+### Crochet
+
+- **Row rules for older garments**: ⋯ → This project → "Use the new row rules" only when
+  `Store.rowPhasesOffer` returns an offer; switching keeps rows done, the row and the line being worked
+  (a stretch already passed is recorded as ended, `kept`), and is one undo step.
+- **Lengths beside sizes**: a pattern whose second list is lengths (`Patterns.lengths`) asks "Which
+  length?" under "Your size", crochet only and only when the text does not read like another craft;
+  "Decide later" is the default and never blocks Save; ⋯ → Length changes it (one undo). Once picked,
+  that length's numbers are printed counts; before, those rows have no count with the reason "pick your
+  length", and the counter offers the question above the stitch button. The import check uses the
+  picked length.
+- **Every blank count says why**: a crochet row with no count shows "no count" with a "?" that opens
+  `Store.countBlankWhy(prt).text`.
+- **Books of designs**: the import list has one tab per design (`sec.design.name`); the open tab is
+  what is imported, with that design's sizes and checklist only; with two or more designs taken each
+  part is named `Store.sectionLabel(sec)`; a book opens on its first design that is not a how-to; a
+  section of one design never overwrites a same-named part of another; placing / making-up notes stay
+  inside their design. A "Swatch" / "Gauge swatch" section starts unticked. A colour-sequence label
+  ("SQUARES 1 (2 … 10)") is never a size list.
+- **A part made N times**: when its printed groups ("Square N (Make K [More]): X, Y, …") add up exactly
+  to the make count, the piece being made names its group and colours in the pattern's order, and each
+  round names its colour (`lineInfo().pieceColours`, `li.roundColour`); otherwise the counter points to
+  the pattern's list and no round names one square's colours.
+- **Repeated rounds with colours** ("Rnds 3-6: Repeat Rnd 2 with B, D, F, A", "Rep 3rd Rnd 3 times
+  changing colours") show the repeated round with that round's colour (`li.colourSwap`). The next-round
+  preview says "same as this round" only when the lines are identical, "same as this round, with D"
+  when only the colour differs, otherwise the next round's own line. A stretch round's label is "RND 3 ·
+  1 OF 4" (`li.stretchRound`), one count only.
+- **Open repeats** ("Repeat Rows 2-3 around the sleeve edge") are stretches with no last row and no
+  import target; their card and buttons say "until you're all the way round …" / "I'm all the way round"
+  (`ends.kind === 'around'`). Slip stitches the pattern says do not count are left out of the count. A
+  "total of N Rows" that includes the setup row ends the numbered rows at N - 1.
+- A length the pattern's gauge turns into rows keeps a ≈ row target, not a stretch (crochet-engine API
+  §7); body lengths with no gauge-to-rows stay stretches.
+- A crochet round worked in turned rows after rounds (`roundRec.workedIn = 'rows'`) is drawn as an open
+  slice, captioned "Rounds, then rows".
+
+### Knitting
+
+- **Steps before row 1 are steps**: the cast-on (`kind: 'setup'` at row 0) and the sentences of a prose
+  part up to the line that is row 1 are shown one at a time as the line, each with Done (one undo); while
+  one is open + counts nothing (also from Work mode and clicker keys) and says so in a toast with its own
+  Done; − on row 0 goes back a step; steps are kept per piece. The guard applies only while nothing of
+  the part is counted.
+- **Printed words first**: where the pattern prints a chart row in words (`chartInfo.textSource ===
+  'pattern'`) those words are the row; the app's writing-out of a read chart (`chartText`) is offered
+  closed under "From the chart (the app's reading)", and a row with no printed words marks it "(written
+  out from the chart by the app)". A one-side chart key is written as the page writes it ("k14").
+- **Named stitch patterns** ("Pattern Two: (Diamond One)", "Row 1: …") are references, never parts; an
+  order paragraph becomes counted rows only when the printed totals agree with the order read; the tag
+  names the pattern, the working and the row ("DIAMOND TWO, 1ST OF 2 · ROW 4 OF 20").
+- **Ending on the wrong side** (`stretchInfo().endSide`): said on the card before the tap; ending anyway
+  is kept and said once with Undo (`endStretch().wrongSide`), never blocked.
+- **Counted from the words only when they add up**: an increase schedule becomes counted rows only when
+  the cast-on plus the printed increases lands on the printed total; after "at the same time" shaping a
+  stretch shows no count (`stretch.shaping`); short rows are one row each with their side, and each shows
+  its own sentence only when the paragraph cuts into exactly as many rows. Otherwise the line stays a
+  step with no count.
+- **Counts carry into the next part** from the document (`Part.startCounts`), the part's own increase
+  round or a join round; a part whose first row has none still says so.
+- **"From CO / from beginning" lengths** take off every earlier part of the same piece and rows worked
+  before row 1 (`beforeWhy`); when those rows are not known the estimate is blank ("no estimate: the
+  rows before row 1 are not known"). "for ¾"" is measured from its own row. "1-1/2"" is 1½".
+- A part written as sentences gets no repeated "First: …" note on every row; the New project sheet says
+  "written as sentences: the app gives it to you step by step and counts the rows it can" only where
+  the import counts rows, else "kept as text, no rows".
+- An open stretch's line keeps `rowEnd = start` with `openEnd: true`; never cache an open stretch's end.
+
+### Cross-stitch
+
+- **Separate designs on one page** (`XSRead.motifs`, `XStitch.designsFromMotifs`): the review names
+  them with their own sizes; "What to keep" defaults to "Both, as they sit on the page" ("All N, …" for
+  three or more), or one design, which becomes a project of its own box, colours and progress
+  (`cropDesign`), named "<title> · Design N"; both kept saves `data.designs` and shows each design's
+  progress. A printed size that fits no design is said ("… which is not the size of any design on this
+  page") and is never used to resize anything (`data.design.printed`).
+- A key table printed over the grid is never counted as a design (a small swatch piece is dropped only
+  when it lines up with four or more dropped swatches of four or more colours and has text beside it).
+- **Symbol reads**: neighbouring glyphs given as one text item are split only in the chart's own glyph
+  font and size; a clear symbol that the key gives to one row decides the colour, a tint pointing
+  elsewhere only raises a warning; after a symbol-font read the review shows the persistent line "The
+  app uses its own symbols: they are not the ones on your paper" (`.xs-symbols-differ`).
+- **Backstitch read from a PDF is saved with its thread** (key row in `i`, never `p`), its own strands
+  (per "Backstitch in one / two strands" section) and its dashes or dots (`backNote`); rows sharing one
+  ink are told apart by dash style only when the layout proves it. A line with no matched row is -1,
+  "colour not known", never white; ink that matches no row is left out with a warning. Two or more ruled
+  lines of one style each straight over half the chart are grid lines, never backstitch.
+- **Back layer**: unstitched backstitch is drawn full strength in a black or white casing (a halo for
+  mid-tone threads) with at least 3:1 contrast against what lies under it; stitched lines are thinner, so
+  done and to-do differ by width, not colour alone; dashed rows use butt-capped dashes, dotted rows dots.
+  The Crosses layer stays quiet. While the big button counts backstitch (`view.tapLayer === 'back'`,
+  `backCounting()`), the main chart and Stitch mode use the same drawing (from 3 px a square up), and
+  the step the next tap marks (`countedBackStep()`) is drawn last, wider, with a black-and-white ring at
+  each end (shape, not colour); while crosses are counted they stay quiet.
+- **Text over the stitched picture and Stitch mode** sits on solid panels in the theme's button colours
+  (≥ 4.5:1 in every theme).
+- **Quarter stitches** are stored as the renderer and editor draw them: `d` 1 top-left, 2 bottom-right,
+  3 top-right, 4 bottom-left; the readers convert at their edge; `.oxs` passes through; older saves are
+  untouched.
+- **Key rows**: a row whose code is a run of one digit (6666 / 666 / 333) with no real name, symbol or
+  count is dropped; a key row's name ends where the text jumps a wide gap into another font or size.
+  B5200 is read only when the B is clearly a B; Light Effects E-numbers keep the printed code as "colour
+  not known (Light Effects)".
+- **Too small to read**: a black-and-white symbol chart under 13 px a square is refused
+  (`symbols-too-small`); "Read it anyway" (`smallSymbols: true`) is never primary and demotes "Use".
+- Confirms name their real reason; thread names keep their capitals mid-sentence; a fresh chart starts
+  on the first colour with crosses; `XStitchApp.centerOn` moves the open chart sheet's view too.
+
+### Sewing
+
+- **Tables from the page layout** (`Sewing.readPdfTables` / `withPdfTables`) are rebuilt only when every
+  number sits under one column, every row is complete, cm and inches agree within 3 cm and rows grow with
+  the size; otherwise the page stays "not read". Rebuilt tables are labelled "read from the page layout"
+  with the page; a cell the booklet itself misprints shows "?". Ease is said as the finished garment
+  against the sewist's own measurements.
+- **A step's own seam width wins** over the pattern-wide one; a width the booklet does not print is the
+  app's usual and says "(usual; the booklet prints none)" (`chip.guessed`).
+- **A step cut mid-sentence says so** (`step.textGap`) under the step text, with "Show page N" when the
+  page image is kept.
+- **Block-of-the-month cutting** is shown only when `Sewing.bomCuttingVerified` is true; a "-" line not
+  read is a `qty: 0` row shown word for word as not sure. A count of 0 stays "not read" through
+  `normalize`, never "0 ×" or 1.
+- **"Not sure" on fabric and notion rows** (`unsure`), shown with its reason wherever the row appears;
+  fabric advice printed with the notions is `fabricAdvice`, shown as "Fabrics that suit this pattern",
+  never ticked or bought.
+- **Brand-name notes are the app's words**: a fixed list of certain meanings (`brandNote`), italic, "The
+  app's note, not the pattern's: …".
+- **Sizes**: the booklet's between-sizes rule ("closest match", "closest to your hip and waist") is said
+  and only the named measurements choose; no blend the booklet does not ask for; "cut to stretch" only
+  when the booklet names a stretch fabric and the ease is negative beyond 0.5 cm. "Fits S, M, L" is a
+  size note under the size buttons (`d.size.note`), never a size suggestion.
+- **Lettered parts** ("1 (A) … (B) …") are cards of one printed step ("part A, 1 of 3"); a figure
+  reference names its page only when its caption sits on exactly one other page.
+- A quilt-top cell with no printed size takes the one width its cutting row gives, else it is drawn
+  dashed and narrow and said; group headers count pieces, not rows.
+- On a phone both narrow (≤ 360 px) and short (≤ 600 px), upright, the step card shows at least three
+  lines of text and hides the in-card figure (the page chip still opens it).
+
+### Last rounds of wave M (12-18, after the fresh-eyes knitter; details in the workers' final rounds)
+
+- **Knitting, a blank over a wrong number.** No count is shown before row 1 when a line before it
+  shapes ("Increase 1 st at each side"); a sentence starting "When … measures / same as / as long as …"
+  gives no shaping card; heel flaps carry no count unless the pattern prints one; a repeat "until N sts
+  remain" ends on N (heel turn, instep, toe) and shows no count while it is worked (knit-engine round 4,
+  `docs/wave-m/api/knit-engine.md` §8).
+- **Knitting, closing rows.** Finishing lines a part prints after its last numbered row ("BO all sts.",
+  "Bind off, weave in ends.", "BO in rib.", an edge round) are rows at the end of the part, in the
+  pattern's words, with no count, so the part is not done before them; shaping bind-offs ("Bind off 7 …
+  at beginning of next row") are never taken (`closingRows` in `js/knits.js`, knit-engine round 5).
+- **Knitting, the chart row's frame.** A frame (edge stitches and "× N") is put round a chart repeat only
+  when it fits the repeat's stitch count; otherwise the printed words are shown (knit-ux round 5).
+- **The New project sheet's length question** is built empty and gets its words only when it shows, in
+  the craft's words ("starting chain" is crochet only); a knitting part written as sentences counts as
+  importable, so the size question is asked for it (`importable(r)` in `js/app.js`, shell-ux rounds 3-4).
+- **Undo names a knitting step**: "Undone: Step 2 done on Back", from the counter and from the step's
+  own toast (`undoWithWords`).
+- **Gauge**: "= 4 ins [10 cm]" is printed in inches (`readImportGauge`).
+- **Cross-stitch, what is being counted leads.** While backstitch (or knots) is counted, the main chart
+  and Stitch mode draw it with the Back layer's casing from 3 px a square and ring the step the next tap
+  marks; a thread with no crosses left reads "52 backstitch lines left · 0 of 52 done" on the colour bar
+  and in Stitch mode's header (xs-ux rounds 6-7).
+- **Sewing, block-of-the-month cutting.** Every cut row names its block ("for Block 18", "8 for Block 6 ·
+  4 for Block 17", "? (count not read) for Block 6"); "Cutting by block" shows one block's cuts
+  together, rows of the same fabric and size added up, as the block pages print them; quilts without
+  block data show neither (sew-ux round 6).
+
 ## Guided help (tours)
 
 New file `js/tour.js` → `window.Tour`. A spotlight walkthrough engine plus declarative tour definitions. No dependencies.

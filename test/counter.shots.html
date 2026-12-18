@@ -74,6 +74,45 @@ function info(w) {
   return o;
 }
 
+// wave M (counter-3d): where the live 3D piece is really drawn inside the stitch button, read
+// back from the canvas in the frame it was drawn (the renderer draws first in that frame), and
+// whether it overlaps the stitch count. Fills window.__pieceBox; null before the first read.
+function readPiece(w) {
+  var c = w.document.getElementById('stitch-canvas');
+  var h = c && c.diagram;
+  if (!h) { window.__pieceBox = { none: true }; return; }
+  var tries = 0;
+  (function frame() {
+    // ask the renderer for a frame (its own rAF is then queued before ours)
+    try { var ins = h.getStats().insets; h.setSafeInsets({ top: ins.top + 1, right: ins.right, bottom: ins.bottom, left: ins.left }); h.setSafeInsets(ins); } catch (e) { /* ignore */ }
+    w.requestAnimationFrame(function () {
+      var gl = c.getContext('webgl2') || c.getContext('webgl');
+      var W = c.width, H = c.height, x0 = W, y0 = H, x1 = -1, y1 = -1;
+      if (gl && W && H) {
+        var px = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+          if (px[(y * W + x) * 4 + 3] > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; var yy = H - 1 - y; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+        }
+      }
+      if (x1 < 0 && ++tries < 30) return frame();
+      var r = c.getBoundingClientRect(), kx = r.width / W, ky = r.height / H;
+      var piece = x1 < 0 ? null : { x: Math.round(r.left + x0 * kx), y: Math.round(r.top + y0 * ky), w: Math.round((x1 - x0 + 1) * kx), h: Math.round((y1 - y0 + 1) * ky) };
+      var num = w.document.getElementById('stitch-number'), cap = w.document.querySelector('.stitch-caption');
+      var over = function (n) {
+        if (!piece || !n) return 0;
+        var b = n.getBoundingClientRect();
+        var ox = Math.min(b.right, piece.x + piece.w) - Math.max(b.left, piece.x), oy = Math.min(b.bottom, piece.y + piece.h) - Math.max(b.top, piece.y);
+        return ox > 0 && oy > 0 ? Math.round(ox) : 0;
+      };
+      window.__pieceBox = { piece: piece, numberOverlapPx: over(num), captionOverlapPx: over(cap),
+        number: num ? (function (b) { return { x: Math.round(b.left), w: Math.round(b.width) }; })(num.getBoundingClientRect()) : null,
+        clamp: (h.getStats() || {}).fitClamp, side: c.parentNode.classList.contains('diagram-side') };
+    });
+  })();
+}
+function pieceBox() { return window.__pieceBox || null; }
+
 f.onload = function () {
   var w = f.contentWindow;
   (function wait() {
@@ -99,8 +138,15 @@ f.onload = function () {
           var g = qs.group.toLowerCase();
           secs = secs.filter(function (s) { return s.group && String(s.group).toLowerCase().indexOf(g) >= 0; });
         }
+        // &design=<substring>: one design of a book, as the sheet's design pick imports it (wave M)
+        if (qs.design) {
+          var dn = qs.design.toLowerCase();
+          secs = secs.filter(function (s) { return s.design && String(s.design.name).toLowerCase().indexOf(dn) >= 0; });
+        }
         var p = S.createProject({ name: qs.name || qs.file.replace(/\.(pdf|txt)$/, ''), craft: craft });
         S.importPatternSections(p.id, secs, { mode: 'parts', text: text, size: qs.size ? +qs.size : null });
+        // &phases=off: as a crochet garment imported before wave L (no row rules)
+        if (qs.phases === 'off' && S.setRowPhases) { S.setRowPhases(p.id, false); try { S.clearUndo && S.clearUndo(); } catch (e) { /* ignore */ } }
         S.setActiveProject(p.id);
         return S.project(p.id);
       });
@@ -112,7 +158,11 @@ f.onload = function () {
     ready.then(function (p) {
       var parts = p.parts;
       var prt = parts[0];
-      if (qs.part) { var re = new RegExp(qs.part, 'i'); prt = parts.filter(function (q) { return re.test(q.name); })[0] || prt; }
+      if (qs.part) {
+        var re = new RegExp(qs.part, 'i'), hits = parts.filter(function (q) { return re.test(q.name); });
+        // &nth=2: the third part of that name (a booklet imported in every size)
+        prt = hits[qs.nth ? +qs.nth : 0] || hits[0] || prt;
+      }
       S.setActivePart(p.id, prt.id);
       if (qs.row) S.jumpToRow(p.id, prt.id, +qs.row);
       if (qs.stitch) for (var k = 0; k < +qs.stitch; k++) S.tapStitch(p.id, prt.id);
@@ -120,6 +170,22 @@ f.onload = function () {
       var d = w.document;
       if (qs.open === 'work' && App.workMode) App.workMode.open();
       else if (qs.open === 'menu') d.getElementById('p-menu').click();
+      else if (qs.open === 'length') {
+        // wave M: the counter's own "Which length?" buttons, the second one
+        var lb = d.querySelectorAll('#length-ask .length-ask-chip');
+        if (lb[1]) lb[1].click();
+      }
+      else if (qs.open === 'rowrules' || qs.open === 'rowrules-yes') {
+        // wave M: ⋯ → "Use the new row rules" (the real menu entry), then the confirm sheet
+        d.getElementById('p-menu').click();
+        var rr = d.querySelector('dialog[open] [data-menu="crochet-row-phases"]') ||
+          Array.prototype.filter.call(d.querySelectorAll('dialog[open] button'), function (b) { return /new row rules/.test(b.textContent); })[0];
+        if (rr) rr.click();
+        if (qs.open === 'rowrules-yes') {
+          var yes = Array.prototype.filter.call(d.querySelectorAll('dialog[open] .sheet-foot button'), function (b) { return b.textContent === 'Switch'; })[0];
+          if (yes) yes.click();
+        }
+      }
       else if (qs.open === 'part') d.querySelector('#part-tabs .tab.active').click();
       else if (qs.open === 'history' && App.__counterQa) App.__counterQa.openHistory();
       else if (qs.open === 'parts' && App.__counterQa) App.__counterQa.openParts();
@@ -227,11 +293,25 @@ f.onload = function () {
         if (App.__viewerQa && App.__viewerQa.assembled && qs.whole) {
           try { var A = App.__viewerQa.assembled(S.project(p.id)); window.__shotInfo.whole = A ? { kind: A.kind, reason: A.reason, caption: App.__viewerQa.caption(A) } : null; } catch (e) { window.__shotInfo.whole = String(e); }
         }
-        window.__shotReady = true;
-      }, 900);
+        window.__pieceBox = null;
+        if (qs.open) window.__pieceBox = { skipped: true }; else readPiece(w);
+        var t0 = Date.now();
+        (function done() {
+          if (!window.__pieceBox && Date.now() - t0 < 3000) return setTimeout(done, 50);
+          window.__shotInfo.piece = pieceBox();
+          window.__shotReady = true;
+          // wave M: tools/headless-shot.sh waits on the title and prints body[data-report]
+          try {
+            document.body.setAttribute('data-report', JSON.stringify(qs.report === 'full' ? window.__shotInfo
+              : { piece: window.__shotInfo.piece, stitch: window.__shotInfo.boxes['stitch-btn'], parts: window.__shotInfo.parts, perf: window.__shotInfo.perf }));
+          } catch (e) { /* ignore */ }
+          document.title = 'ready: counter';
+        })();
+      }, +(qs.settle || 900));
     }, function (err) {
       window.__shotInfo = { error: String(err && err.message || err) };
       window.__shotReady = true;
+      document.title = 'failed: ' + window.__shotInfo.error;
     });
   })();
 };
